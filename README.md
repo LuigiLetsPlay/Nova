@@ -1,0 +1,80 @@
+# Nova – Varos persönlicher KI-Assistent
+
+Nova ist ein Sprachassistent im Stil von J.A.R.V.I.S. mit eigenem animierten Gesicht. Du sagst
+**„Nova, …“** (oder drückst die Leertaste), Nova antwortet mit eigener Stimme, merkt sich Dinge über
+dich, führt einen eigenen Kalender, erinnert dich ans Trinken und an Geburtstage und meldet sich von
+selbst, wenn ihm etwas Nützliches einfällt.
+
+**Version 0.2 – Windows-App**, gebaut mit **Rust** und **Tauri**.
+
+## Was Nova kann
+
+| Fähigkeit | Wie |
+|---|---|
+| Gesicht | Animiertes Nova-Gesicht: blinzelt, hört zu (grün), denkt (lila), spricht (Mund bewegt sich zur Stimme) |
+| Zuhören | Leertaste / Mikro-Knopf, oder dauerhaft auf „Nova“ hören (Einstellungen → Zuhören) |
+| Denken | Claude (`claude-opus-5-5`) mit eigener Persönlichkeit und Werkzeugen |
+| Stimme | ElevenLabs (Standard: „Adam“, gratis nutzbar). Ohne Schlüssel: Windows-Stimme |
+| Gedächtnis | Merkt sich Vorlieben, Personen, Ziele und deinen aktuellen Fokus – sichtbar im Tab „Gedächtnis“ |
+| Eigener Kalender | Termine, Geburtstage (jährlich), Erinnerungen, Aufgaben, Wiederholungen |
+| Erinnerungen | Termine vorher, Geburtstage morgens, Trinken alle 60 Min. (einstellbar, mit Ruhezeiten) |
+| Mitdenken | Meldet sich alle ~45 Min. von selbst – aber nur, wenn es etwas Sinnvolles gibt |
+| PC | Webseiten öffnen, freigegebene Programme starten, PC herunterfahren (nur nach „Ja“), Wake-on-LAN |
+
+Alle Schlüssel und alles, was Nova über dich weiß, liegen **nur auf deinem PC** in
+`%APPDATA%\de.varo.nova\` (`settings.json`, `nova.db`).
+
+## Installieren
+
+1. `Nova_0.2.0_x64-setup.exe` ausführen (installiert nur für deinen Benutzer, kein Admin nötig).
+2. Nova starten → Tab **Einstellungen**:
+   - **Anthropic API-Schlüssel** von <https://console.anthropic.com/> (getrennt vom Claude-Abo, kostet nach Verbrauch)
+   - **ElevenLabs API-Schlüssel** von <https://elevenlabs.io/> (für Stimme und Spracherkennung)
+   - Mit **„Stimmen anzeigen“** siehst du, welche Stimmen gratis sind.
+3. Speichern – fertig. Leertaste drücken und reden.
+
+### Smart App Control / SmartScreen
+
+Die App ist (noch) **nicht digital signiert**. Windows-SmartScreen zeigt deshalb „Unbekannter
+Herausgeber“ → „Weitere Informationen“ → „Trotzdem ausführen“. **Smart App Control blockiert
+unsignierte Programme komplett.** Lösungen:
+
+- Code-Signatur-Zertifikat (z.B. Microsoft „Trusted Signing“, ca. 10 €/Monat) – dann läuft Nova überall.
+- Oder Smart App Control ausschalten (Windows-Sicherheit → App- & Browsersteuerung).
+  Achtung: Wieder einschalten geht nur durch Neuaufsetzen von Windows.
+
+## Selbst bauen
+
+Voraussetzungen: [Rust](https://rustup.rs/), [Node.js](https://nodejs.org/) (nur für das Tauri-Werkzeug),
+unter Windows die „Visual Studio Build Tools“ (C++).
+
+```bash
+cargo test --workspace                    # Tests
+npx @tauri-apps/cli@2 dev                 # (im Ordner src-tauri) App mit Live-Neuladen starten
+npx @tauri-apps/cli@2 build               # (im Ordner src-tauri) Installer bauen
+```
+
+Von Linux aus für Windows: `npx @tauri-apps/cli@2 build --target x86_64-pc-windows-gnu`
+(braucht `mingw-w64` und `nsis`).
+
+## Aufbau
+
+```
+crates/nova-core/      Rust-Kern (ohne Oberfläche, voll getestet)
+  brain.rs             Claude-Anbindung, Persönlichkeit, Werkzeug-Schleife
+  memory.rs            Langzeitgedächtnis (SQLite)
+  calendar.rs          eigener Kalender mit Wiederholungen
+  scheduler.rs         Erinnerungen & „Mitdenken“
+  voice.rs             ElevenLabs: Stimme, Spracherkennung, Stimmenliste
+  wakeword.rs          Weckwort „Nova“
+  settings.rs          Einstellungen (Schlüssel bleiben lokal)
+  tools/               Fähigkeiten als Plugins: Gedächtnis, Kalender, PC
+src-tauri/             Tauri-App (Fenster, Befehle für die Oberfläche, Hintergrund-Erinnerungen)
+ui/                    Oberfläche (HTML/CSS/JS, keine Build-Schritte)
+```
+
+**Neue Fähigkeit hinzufügen** (z.B. Garmin, Discord, Videoschnitt): In `crates/nova-core/src/tools/`
+ein Struct anlegen, das `Plugin` implementiert, und es in `src-tauri/src/main.rs` registrieren.
+Claude sieht das neue Werkzeug automatisch.
+
+Die Roadmap und die Bewertung der gewünschten Plugins stehen in [docs/ROADMAP.md](docs/ROADMAP.md).

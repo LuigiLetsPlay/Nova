@@ -1,0 +1,153 @@
+<!doctype html>
+<html lang="de">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Nova</title>
+  <link rel="stylesheet" href="style.css" />
+</head>
+<body>
+  <div class="app">
+    <main class="stage">
+      <header class="topbar">
+        <div class="brand"><span class="dot"></span>NOVA</div>
+        <div class="clock" id="clock"></div>
+        <button class="ghost" id="btn-new" title="Neues Gespräch beginnen">Neues Gespräch</button>
+      </header>
+
+      <section class="face-wrap">
+        <canvas id="face" aria-label="Novas Gesicht"></canvas>
+        <div class="status" id="status">Starte …</div>
+        <div class="focus" id="focus"></div>
+      </section>
+
+      <section class="chat" id="chat" aria-live="polite"></section>
+
+      <form class="composer" id="composer">
+        <button type="button" class="mic" id="btn-mic" title="Sprechen (Leertaste)">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 15a3 3 0 0 0 3-3V6a3 3 0 1 0-6 0v6a3 3 0 0 0 3 3Zm5-3a5 5 0 0 1-10 0H5a7 7 0 0 0 6 6.92V21h2v-2.08A7 7 0 0 0 19 12h-2Z"/></svg>
+        </button>
+        <input id="input" type="text" autocomplete="off" placeholder="Schreib Nova etwas … oder drück die Leertaste zum Sprechen" />
+        <button type="submit" class="send" title="Senden">Senden</button>
+      </form>
+    </main>
+
+    <aside class="side">
+      <nav class="tabs" role="tablist">
+        <button class="tab active" data-tab="kalender">Kalender</button>
+        <button class="tab" data-tab="gedaechtnis">Gedächtnis</button>
+        <button class="tab" data-tab="einstellungen">Einstellungen</button>
+      </nav>
+
+      <div class="panel active" id="tab-kalender">
+        <div class="panel-head">
+          <h2>Nächste 30 Tage</h2>
+          <button class="ghost small" id="btn-refresh-cal">Aktualisieren</button>
+        </div>
+        <div id="cal-list" class="list"></div>
+        <details class="card">
+          <summary>Eintrag hinzufügen</summary>
+          <form id="cal-form" class="form">
+            <label>Titel <input name="title" required /></label>
+            <label>Datum &amp; Uhrzeit <input name="start" type="datetime-local" required /></label>
+            <div class="row">
+              <label>Art
+                <select name="kind">
+                  <option value="termin">Termin</option>
+                  <option value="geburtstag">Geburtstag</option>
+                  <option value="erinnerung">Erinnerung</option>
+                  <option value="aufgabe">Aufgabe</option>
+                </select>
+              </label>
+              <label>Wiederholung
+                <select name="recurrence">
+                  <option value="">automatisch</option>
+                  <option value="keine">keine</option>
+                  <option value="taeglich">täglich</option>
+                  <option value="woechentlich">wöchentlich</option>
+                  <option value="monatlich">monatlich</option>
+                  <option value="jaehrlich">jährlich</option>
+                </select>
+              </label>
+            </div>
+            <label>Erinnern (Minuten vorher) <input name="remind" type="number" min="0" placeholder="15" /></label>
+            <button type="submit">Eintragen</button>
+          </form>
+        </details>
+        <p class="hint">Tipp: Sag einfach „Nova, Mama hat am 14. März Geburtstag“.</p>
+      </div>
+
+      <div class="panel" id="tab-gedaechtnis">
+        <div class="panel-head">
+          <h2>Was Nova über dich weiß</h2>
+          <button class="ghost small" id="btn-refresh-mem">Aktualisieren</button>
+        </div>
+        <div class="card focus-card"><span class="label">Aktueller Fokus</span><span id="mem-focus">–</span></div>
+        <div id="mem-list" class="list"></div>
+        <p class="hint">Alles bleibt nur auf deinem PC. Mit ✕ lässt du Nova etwas vergessen.</p>
+      </div>
+
+      <div class="panel" id="tab-einstellungen">
+        <form id="settings-form" class="form">
+          <h3>Du</h3>
+          <label>Dein Name <input name="user_name" /></label>
+
+          <h3>Gehirn (Claude)</h3>
+          <label>Anthropic API-Schlüssel <input name="anthropic_api_key" type="password" autocomplete="off" /></label>
+          <div class="row">
+            <label>Modell <input name="model" /></label>
+            <label>Tempo
+              <select name="effort">
+                <option value="low">schnell</option>
+                <option value="medium">ausgewogen</option>
+                <option value="high">gründlich</option>
+              </select>
+            </label>
+          </div>
+          <label class="check"><input type="checkbox" name="fallbacks" /> Ersatzmodell, falls eine Anfrage abgelehnt wird</label>
+
+          <h3>Stimme &amp; Mikrofon (ElevenLabs)</h3>
+          <label>ElevenLabs API-Schlüssel <input name="elevenlabs_api_key" type="password" autocomplete="off" /></label>
+          <div class="row">
+            <label>Stimmen-ID <input name="elevenlabs_voice_id" /></label>
+            <button type="button" class="ghost small align-end" id="btn-voices">Stimmen anzeigen</button>
+          </div>
+          <div id="voice-list" class="list voices"></div>
+          <div class="row">
+            <label>Zuhören
+              <select name="listen_mode">
+                <option value="taste">Auf Knopfdruck / Leertaste</option>
+                <option value="immer">Immer – auf „Nova“ hören</option>
+              </select>
+            </label>
+            <label>Weckwort <input name="wake_word" /></label>
+          </div>
+
+          <h3>Erinnerungen</h3>
+          <div class="row">
+            <label>Trinken alle (Min., 0 = aus) <input name="water_interval_min" type="number" min="0" /></label>
+            <label>Mitdenken alle (Min., 0 = aus) <input name="proactive_interval_min" type="number" min="0" /></label>
+          </div>
+          <div class="row">
+            <label>Aktiv ab (Uhr) <input name="active_from" type="number" min="0" max="23" /></label>
+            <label>Aktiv bis (Uhr) <input name="active_to" type="number" min="0" max="24" /></label>
+          </div>
+
+          <h3>PC</h3>
+          <label>Programme, die Nova starten darf <small>(eine Zeile: name = Pfad)</small>
+            <textarea name="apps" rows="4" placeholder="discord = C:\Users\Varo\AppData\Local\Discord\Update.exe&#10;spotify = spotify:"></textarea>
+          </label>
+          <label>Geräte für Wake-on-LAN <small>(eine Zeile: name = MAC-Adresse)</small>
+            <textarea name="devices" rows="2" placeholder="server = AA:BB:CC:DD:EE:FF"></textarea>
+          </label>
+
+          <button type="submit">Speichern</button>
+          <p class="hint" id="settings-hint"></p>
+        </form>
+      </div>
+    </aside>
+  </div>
+  <div class="toast" id="toast" role="status"></div>
+  <script src="app.js"></script>
+</body>
+</html>

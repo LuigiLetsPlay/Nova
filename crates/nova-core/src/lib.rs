@@ -1,0 +1,14 @@
+//! Novas Kern. Alles hier ist unabhängig von der Oberfläche und wird getestet.
+
+pub mod brain;
+pub mod calendar;
+pub mod db;
+pub mod memory;
+pub mod scheduler;
+pub mod settings;
+pub mod tools;
+pub mod voice;
+pub mod wakeword;
+
+pub use brain::Brain;
+pub use settings::Settings;

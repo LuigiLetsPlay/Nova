@@ -1,0 +1,157 @@
+//! Einstellungen. Liegen als settings.json im App-Ordner des Nutzers – nie im Repo.
+
+use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
+use std::path::Path;
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(default)]
+pub struct Settings {
+    pub user_name: String,
+    pub anthropic_api_key: String,
+    pub model: String,
+    /// low = schnelle Antworten, medium/high = gründlicher
+    pub effort: String,
+    /// Lehnt ein Modell ab, springt serverseitig ein anderes ein
+    pub fallbacks: bool,
+
+    pub elevenlabs_api_key: String,
+    pub elevenlabs_voice_id: String,
+    pub elevenlabs_model: String,
+    pub stt_model: String,
+    pub language: String,
+    pub wake_word: String,
+    /// "taste" = Leertaste/Klick zum Sprechen, "immer" = hört dauerhaft auf das Weckwort
+    pub listen_mode: String,
+
+    pub water_interval_min: i64,
+    pub proactive_interval_min: i64,
+    pub active_from: u32,
+    pub active_to: u32,
+
+    /// Programme, die Nova starten darf: Name -> Pfad/Befehl
+    pub apps: BTreeMap<String, String>,
+    /// Geräte für Wake-on-LAN: Name -> MAC-Adresse
+    pub devices: BTreeMap<String, String>,
+}
+
+impl Default for Settings {
+    fn default() -> Self {
+        Self {
+            user_name: "Varo".into(),
+            anthropic_api_key: String::new(),
+            model: "claude-opus-5-5".into(),
+            effort: "low".into(),
+            fallbacks: true,
+            elevenlabs_api_key: String::new(),
+            // "Adam" – eine Standardstimme, die auch im Gratis-Tarif über die API geht
+            elevenlabs_voice_id: "pNInz6obpgDQGcFmaJgB".into(),
+            elevenlabs_model: "eleven_multilingual_v2".into(),
+            stt_model: "scribe_v1".into(),
+            language: "de".into(),
+            wake_word: "nova".into(),
+            listen_mode: "taste".into(),
+            water_interval_min: 60,
+            proactive_interval_min: 45,
+            active_from: 8,
+            active_to: 23,
+            apps: BTreeMap::new(),
+            devices: BTreeMap::new(),
+        }
+    }
+}
+
+/// Was die Oberfläche sehen darf: Schlüssel werden nicht zurückgeschickt.
+#[derive(Debug, Clone, Serialize)]
+pub struct PublicSettings {
+    #[serde(flatten)]
+    pub settings: Settings,
+    pub has_anthropic_key: bool,
+    pub has_elevenlabs_key: bool,
+}
+
+impl Settings {
+    pub fn load(path: &Path) -> Self {
+        std::fs::read_to_string(path)
+            .ok()
+            .and_then(|s| serde_json::from_str(&s).ok())
+            .unwrap_or_default()
+    }
+
+    pub fn save(&self, path: &Path) -> anyhow::Result<()> {
+        if let Some(parent) = path.parent() {
+            std::fs::create_dir_all(parent)?;
+        }
+        std::fs::write(path, serde_json::to_string_pretty(self)?)?;
+        Ok(())
+    }
+
+    pub fn public(&self) -> PublicSettings {
+        let mut s = self.clone();
+        s.anthropic_api_key.clear();
+        s.elevenlabs_api_key.clear();
+        PublicSettings {
+            settings: s,
+            has_anthropic_key: !self.anthropic_api_key.is_empty(),
+            has_elevenlabs_key: !self.elevenlabs_api_key.is_empty(),
+        }
+    }
+
+    /// Übernimmt neue Einstellungen aus der Oberfläche. Leere Schlüsselfelder behalten den alten Wert.
+    pub fn merge_from_ui(&self, mut incoming: Settings) -> Settings {
+        if incoming.anthropic_api_key.trim().is_empty() {
+            incoming.anthropic_api_key = self.anthropic_api_key.clone();
+        }
+        if incoming.elevenlabs_api_key.trim().is_empty() {
+            incoming.elevenlabs_api_key = self.elevenlabs_api_key.clone();
+        }
+        incoming.anthropic_api_key = incoming.anthropic_api_key.trim().to_string();
+        incoming.elevenlabs_api_key = incoming.elevenlabs_api_key.trim().to_string();
+        incoming
+    }
+
+    pub fn is_active_hour(&self, hour: u32) -> bool {
+        if self.active_from <= self.active_to {
+            self.active_from <= hour && hour < self.active_to
+        } else {
+            hour >= self.active_from || hour < self.active_to
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn roundtrip_and_partial_json() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("settings.json");
+        assert_eq!(Settings::load(&path), Settings::default());
+        std::fs::write(&path, r#"{"user_name":"V","water_interval_min":30}"#).unwrap();
+        let s = Settings::load(&path);
+        assert_eq!(s.user_name, "V");
+        assert_eq!(s.model, "claude-opus-5-5");
+        s.save(&path).unwrap();
+        assert_eq!(Settings::load(&path), s);
+    }
+
+    #[test]
+    fn keys_hidden_and_kept() {
+        let old = Settings { anthropic_api_key: "sk-geheim".into(), ..Default::default() };
+        let public = old.public();
+        assert!(public.has_anthropic_key);
+        assert!(serde_json::to_string(&public).unwrap().find("sk-geheim").is_none());
+        let merged = old.merge_from_ui(Settings { user_name: "X".into(), ..Default::default() });
+        assert_eq!(merged.anthropic_api_key, "sk-geheim");
+        assert_eq!(merged.user_name, "X");
+    }
+
+    #[test]
+    fn active_hours() {
+        let s = Settings::default();
+        assert!(s.is_active_hour(8) && !s.is_active_hour(23) && !s.is_active_hour(3));
+        let night = Settings { active_from: 20, active_to: 4, ..Default::default() };
+        assert!(night.is_active_hour(22) && night.is_active_hour(2) && !night.is_active_hour(12));
+    }
+}

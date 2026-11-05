@@ -1,0 +1,7 @@
+/target
+node_modules/
+src-tauri/gen/
+# Schlüssel und persönliche Daten liegen im App-Ordner (%APPDATA%\de.varo.nova), nie im Repo
+.env
+settings.json
+*.db
