@@ -56,11 +56,18 @@ impl Memory {
     }
 
     pub fn forget(&self, id: i64) -> anyhow::Result<bool> {
-        Ok(self.db.conn().execute("DELETE FROM facts WHERE id = ?1", [id])? > 0)
+        Ok(self
+            .db
+            .conn()
+            .execute("DELETE FROM facts WHERE id = ?1", [id])?
+            > 0)
     }
 
     pub fn facts(&self) -> anyhow::Result<Vec<Fact>> {
-        self.query_facts("SELECT id, category, content, created_at FROM facts ORDER BY category, id", "")
+        self.query_facts(
+            "SELECT id, category, content, created_at FROM facts ORDER BY category, id",
+            "",
+        )
     }
 
     pub fn search(&self, text: &str) -> anyhow::Result<Vec<Fact>> {
@@ -101,7 +108,9 @@ impl Memory {
     pub fn get_profile(&self, key: &str) -> Option<String> {
         self.db
             .conn()
-            .query_row("SELECT value FROM profile WHERE key = ?1", [key], |r| r.get(0))
+            .query_row("SELECT value FROM profile WHERE key = ?1", [key], |r| {
+                r.get(0)
+            })
             .optional()
             .ok()
             .flatten()
@@ -136,7 +145,11 @@ impl Memory {
             conn.prepare("SELECT role, text, ts FROM conversation_log ORDER BY id DESC LIMIT ?1")?;
         let mut rows = stmt
             .query_map([limit as i64], |r| {
-                Ok(LogLine { role: r.get(0)?, text: r.get(1)?, ts: r.get(2)? })
+                Ok(LogLine {
+                    role: r.get(0)?,
+                    text: r.get(1)?,
+                    ts: r.get(2)?,
+                })
             })?
             .collect::<Result<Vec<_>, _>>()?;
         rows.reverse();
@@ -212,7 +225,12 @@ mod tests {
         for i in 0..5 {
             m.log("Varo", &format!("Satz {i}")).unwrap();
         }
-        let r: Vec<_> = m.recent_log(3).unwrap().into_iter().map(|l| l.text).collect();
+        let r: Vec<_> = m
+            .recent_log(3)
+            .unwrap()
+            .into_iter()
+            .map(|l| l.text)
+            .collect();
         assert_eq!(r, vec!["Satz 2", "Satz 3", "Satz 4"]);
     }
 

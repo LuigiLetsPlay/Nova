@@ -16,14 +16,20 @@ pub fn toolset_definition() -> Value {
 #[derive(Debug, Clone, PartialEq)]
 pub enum ComputerOutput {
     Text(String),
-    Image { media_type: String, data_b64: String },
+    Image {
+        media_type: String,
+        data_b64: String,
+    },
 }
 
 impl ComputerOutput {
     pub fn to_content(&self) -> Value {
         match self {
             ComputerOutput::Text(t) => json!([{"type": "text", "text": t}]),
-            ComputerOutput::Image { media_type, data_b64 } => json!([{
+            ComputerOutput::Image {
+                media_type,
+                data_b64,
+            } => json!([{
                 "type": "image",
                 "source": {"type": "base64", "media_type": media_type, "data": data_b64}
             }]),
@@ -58,7 +64,14 @@ pub const SHOT_MAX_H: u32 = 800;
 impl ScreenMap {
     pub fn new(real_x: i32, real_y: i32, real_w: u32, real_h: u32) -> Self {
         let (shot_w, shot_h) = fit(real_w, real_h, SHOT_MAX_W, SHOT_MAX_H);
-        Self { real_x, real_y, real_w, real_h, shot_w, shot_h }
+        Self {
+            real_x,
+            real_y,
+            real_w,
+            real_h,
+            shot_w,
+            shot_h,
+        }
     }
 
     fn scale(&self) -> f64 {
@@ -76,7 +89,10 @@ impl ScreenMap {
     /// Echte Koordinate -> Screenshot-Koordinate (für cursor_position).
     pub fn to_shot(&self, x: i32, y: i32) -> (i32, i32) {
         let s = self.scale();
-        (((x - self.real_x) as f64 / s).round() as i32, ((y - self.real_y) as f64 / s).round() as i32)
+        (
+            ((x - self.real_x) as f64 / s).round() as i32,
+            ((y - self.real_y) as f64 / s).round() as i32,
+        )
     }
 
     /// Zoom-Bereich [x0,y0,x1,y1] in Screenshot-Koordinaten -> Ausschnitt im echten Bild (x, y, w, h).
@@ -99,8 +115,13 @@ impl ScreenMap {
 
 /// Passt (w, h) in (max_w, max_h) ein, ohne zu vergrößern.
 pub fn fit(w: u32, h: u32, max_w: u32, max_h: u32) -> (u32, u32) {
-    let s = (max_w as f64 / w.max(1) as f64).min(max_h as f64 / h.max(1) as f64).min(1.0);
-    (((w as f64 * s).round() as u32).max(1), ((h as f64 * s).round() as u32).max(1))
+    let s = (max_w as f64 / w.max(1) as f64)
+        .min(max_h as f64 / h.max(1) as f64)
+        .min(1.0);
+    (
+        ((w as f64 * s).round() as u32).max(1),
+        ((h as f64 * s).round() as u32).max(1),
+    )
 }
 
 pub fn coordinate(input: &Value, key: &str) -> Option<(f64, f64)> {
@@ -150,7 +171,9 @@ pub fn parse_key(name: &str) -> Option<Key> {
         "ctrl" | "control" | "control_l" | "control_r" | "strg" => Key::Ctrl,
         "alt" | "alt_l" | "alt_r" | "option" => Key::Alt,
         "shift" | "shift_l" | "shift_r" => Key::Shift,
-        "super" | "super_l" | "super_r" | "win" | "windows" | "meta" | "cmd" | "command" => Key::Super,
+        "super" | "super_l" | "super_r" | "win" | "windows" | "meta" | "cmd" | "command" => {
+            Key::Super
+        }
         "return" | "enter" | "kp_enter" => Key::Enter,
         "tab" => Key::Tab,
         "escape" | "esc" => Key::Escape,
@@ -203,9 +226,22 @@ pub fn parse_combo(combo: &str) -> Result<Vec<Key>, String> {
     parts
         .into_iter()
         .filter(|p| !p.is_empty())
-        .map(|p| if p == "+" { Some(Key::Char('+')) } else { parse_key(p) }.ok_or_else(|| format!("Unbekannte Taste: {p}")))
+        .map(|p| {
+            if p == "+" {
+                Some(Key::Char('+'))
+            } else {
+                parse_key(p)
+            }
+            .ok_or_else(|| format!("Unbekannte Taste: {p}"))
+        })
         .collect::<Result<Vec<_>, _>>()
-        .and_then(|keys| if keys.is_empty() { Err("Keine Taste angegeben".into()) } else { Ok(keys) })
+        .and_then(|keys| {
+            if keys.is_empty() {
+                Err("Keine Taste angegeben".into())
+            } else {
+                Ok(keys)
+            }
+        })
 }
 
 #[cfg(test)]
@@ -223,16 +259,25 @@ mod tests {
         let small = ScreenMap::new(100, 0, 1024, 768);
         assert_eq!((small.shot_w, small.shot_h), (1024, 768));
         assert_eq!(small.to_real(10.0, 10.0), (110, 10));
-        assert_eq!(m.region_to_real(&[100.0, 100.0, 200.0, 150.0]), Some((200, 200, 200, 100)));
+        assert_eq!(
+            m.region_to_real(&[100.0, 100.0, 200.0, 150.0]),
+            Some((200, 200, 200, 100))
+        );
         assert_eq!(m.region_to_real(&[1.0, 1.0, 1.0, 1.0]), None);
     }
 
     #[test]
     fn parses_keys() {
-        assert_eq!(parse_combo("ctrl+s").unwrap(), vec![Key::Ctrl, Key::Char('s')]);
+        assert_eq!(
+            parse_combo("ctrl+s").unwrap(),
+            vec![Key::Ctrl, Key::Char('s')]
+        );
         assert_eq!(parse_combo("Return").unwrap(), vec![Key::Enter]);
         assert_eq!(parse_combo("alt+Tab").unwrap(), vec![Key::Alt, Key::Tab]);
-        assert_eq!(parse_combo("ctrl++").unwrap(), vec![Key::Ctrl, Key::Char('+')]);
+        assert_eq!(
+            parse_combo("ctrl++").unwrap(),
+            vec![Key::Ctrl, Key::Char('+')]
+        );
         assert_eq!(parse_combo("F5").unwrap(), vec![Key::F(5)]);
         assert_eq!(parse_combo("super").unwrap(), vec![Key::Super]);
         assert!(parse_combo("hyperdrive").is_err());
@@ -240,8 +285,15 @@ mod tests {
 
     #[test]
     fn content_shapes() {
-        let img = ComputerOutput::Image { media_type: "image/jpeg".into(), data_b64: "AAA".into() }.to_content();
+        let img = ComputerOutput::Image {
+            media_type: "image/jpeg".into(),
+            data_b64: "AAA".into(),
+        }
+        .to_content();
         assert_eq!(img[0]["source"]["media_type"], "image/jpeg");
-        assert_eq!(ComputerOutput::Text("OK".into()).to_content()[0]["text"], "OK");
+        assert_eq!(
+            ComputerOutput::Text("OK".into()).to_content()[0]["text"],
+            "OK"
+        );
     }
 }

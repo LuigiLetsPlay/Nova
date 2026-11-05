@@ -81,7 +81,11 @@ impl Plugin for CalendarPlugin {
                 if occ.is_empty() {
                     return Ok("Keine Einträge in diesem Zeitraum.".into());
                 }
-                Ok(occ.iter().map(|o| o.describe()).collect::<Vec<_>>().join("\n"))
+                Ok(occ
+                    .iter()
+                    .map(|o| o.describe())
+                    .collect::<Vec<_>>()
+                    .join("\n"))
             }
             "kalender_suchen" => {
                 let hits = c.find(arg_str(args, "suchbegriff").unwrap_or(""))?;
@@ -90,7 +94,16 @@ impl Plugin for CalendarPlugin {
                 }
                 Ok(hits
                     .iter()
-                    .map(|e| format!("[{}] {} – {} ({}, {})", e.id, e.start.format("%d.%m.%Y %H:%M"), e.title, e.kind, e.recurrence))
+                    .map(|e| {
+                        format!(
+                            "[{}] {} – {} ({}, {})",
+                            e.id,
+                            e.start.format("%d.%m.%Y %H:%M"),
+                            e.title,
+                            e.kind,
+                            e.recurrence
+                        )
+                    })
                     .collect::<Vec<_>>()
                     .join("\n"))
             }
@@ -107,7 +120,10 @@ impl Plugin for CalendarPlugin {
     }
 
     fn context(&self) -> String {
-        let occ = self.calendar.upcoming(Local::now().naive_local(), 7).unwrap_or_default();
+        let occ = self
+            .calendar
+            .upcoming(Local::now().naive_local(), 7)
+            .unwrap_or_default();
         if occ.is_empty() {
             return "Kalender nächste 7 Tage: leer.".into();
         }
@@ -123,14 +139,33 @@ mod tests {
 
     #[test]
     fn add_show_delete() {
-        let p = CalendarPlugin { calendar: Calendar::new(Db::in_memory().unwrap()) };
+        let p = CalendarPlugin {
+            calendar: Calendar::new(Db::in_memory().unwrap()),
+        };
         let out = p
-            .handle("kalender_eintragen", &json!({"titel": "Opa", "start": "1950-06-01", "art": "geburtstag"}))
+            .handle(
+                "kalender_eintragen",
+                &json!({"titel": "Opa", "start": "1950-06-01", "art": "geburtstag"}),
+            )
             .unwrap();
         assert!(out.contains("Eingetragen"));
-        assert!(p.handle("kalender_anzeigen", &json!({"von": "2027-05-30", "tage": 5})).unwrap().contains("Opa"));
-        assert!(p.handle("kalender_eintragen", &json!({"titel": "x", "start": "kein datum"})).is_err());
-        assert!(p.handle("kalender_suchen", &json!({"suchbegriff": "opa"})).unwrap().contains("[1]"));
+        assert!(p
+            .handle(
+                "kalender_anzeigen",
+                &json!({"von": "2027-05-30", "tage": 5})
+            )
+            .unwrap()
+            .contains("Opa"));
+        assert!(p
+            .handle(
+                "kalender_eintragen",
+                &json!({"titel": "x", "start": "kein datum"})
+            )
+            .is_err());
+        assert!(p
+            .handle("kalender_suchen", &json!({"suchbegriff": "opa"}))
+            .unwrap()
+            .contains("[1]"));
         assert!(p.handle("kalender_loeschen", &json!({"id": 1})).is_ok());
         assert!(p.handle("kalender_loeschen", &json!({"id": 1})).is_err());
     }

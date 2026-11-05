@@ -57,13 +57,17 @@ pub struct SkillsPlugin {
 
 pub fn valid_name(name: &str) -> bool {
     (2..=40).contains(&name.len())
-        && name.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_')
+        && name
+            .chars()
+            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_')
         && name.starts_with(|c: char| c.is_ascii_lowercase())
 }
 
 fn skill_dir(dir: &Path, name: &str) -> Result<PathBuf, ToolError> {
     if !valid_name(name) {
-        return Err(ToolError::new("Name: nur kleine Buchstaben, Ziffern und _, 2 bis 40 Zeichen."));
+        return Err(ToolError::new(
+            "Name: nur kleine Buchstaben, Ziffern und _, 2 bis 40 Zeichen.",
+        ));
     }
     Ok(dir.join(name))
 }
@@ -88,7 +92,10 @@ pub fn list(dir: &Path) -> Vec<SkillInfo> {
                 (Some(_), _) => "aktiv",
                 (None, _) => "wartet",
             };
-            Some(SkillInfo { meta, status: status.into() })
+            Some(SkillInfo {
+                meta,
+                status: status.into(),
+            })
         })
         .collect();
     out.sort_by(|a, b| a.meta.name.cmp(&b.meta.name));
@@ -98,7 +105,8 @@ pub fn list(dir: &Path) -> Vec<SkillInfo> {
 /// Gibt den aktuellen Entwurf frei (vom Nutzer per Klick ausgelöst, nie von Claude).
 pub fn approve(dir: &Path, name: &str) -> Result<(), ToolError> {
     let path = skill_dir(dir, name)?;
-    let draft = std::fs::read_to_string(path.join("entwurf.ps1")).map_err(|_| ToolError::new("Keinen Entwurf gefunden."))?;
+    let draft = std::fs::read_to_string(path.join("entwurf.ps1"))
+        .map_err(|_| ToolError::new("Keinen Entwurf gefunden."))?;
     std::fs::write(path.join("aktiv.ps1"), draft).map_err(|e| ToolError::new(e.to_string()))
 }
 
@@ -122,19 +130,31 @@ fn truncate(s: &str, max: usize) -> String {
 
 impl SkillsPlugin {
     fn auto_approve(&self) -> bool {
-        self.settings.read().map(|s| s.skills_auto_approve).unwrap_or(false)
+        self.settings
+            .read()
+            .map(|s| s.skills_auto_approve)
+            .unwrap_or(false)
     }
 
     fn create(&self, args: &Value) -> Result<String, ToolError> {
-        let name = arg_str(args, "name").ok_or_else(|| ToolError::new("name fehlt"))?.to_lowercase();
+        let name = arg_str(args, "name")
+            .ok_or_else(|| ToolError::new("name fehlt"))?
+            .to_lowercase();
         let path = skill_dir(&self.dir, &name)?;
-        let beschreibung = arg_str(args, "beschreibung").ok_or_else(|| ToolError::new("beschreibung fehlt"))?;
-        let script = args.get("skript").and_then(Value::as_str).unwrap_or("").trim();
+        let beschreibung =
+            arg_str(args, "beschreibung").ok_or_else(|| ToolError::new("beschreibung fehlt"))?;
+        let script = args
+            .get("skript")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .trim();
         if script.is_empty() {
             return Err(ToolError::new("skript fehlt"));
         }
         if script.chars().count() > MAX_SCRIPT {
-            return Err(ToolError::new(format!("Skript zu lang (max. {MAX_SCRIPT} Zeichen). Teile es auf.")));
+            return Err(ToolError::new(format!(
+                "Skript zu lang (max. {MAX_SCRIPT} Zeichen). Teile es auf."
+            )));
         }
         let parameter = match args.get("parameter") {
             Some(Value::Object(o)) => Value::Object(o.clone()),
@@ -143,12 +163,25 @@ impl SkillsPlugin {
         let pflicht = args
             .get("pflicht")
             .and_then(Value::as_array)
-            .map(|a| a.iter().filter_map(|v| v.as_str().map(String::from)).collect())
+            .map(|a| {
+                a.iter()
+                    .filter_map(|v| v.as_str().map(String::from))
+                    .collect()
+            })
             .unwrap_or_default();
-        let meta = SkillMeta { name: name.clone(), beschreibung: beschreibung.to_string(), parameter, pflicht };
+        let meta = SkillMeta {
+            name: name.clone(),
+            beschreibung: beschreibung.to_string(),
+            parameter,
+            pflicht,
+        };
         let io = |e: std::io::Error| ToolError::new(e.to_string());
         std::fs::create_dir_all(&path).map_err(io)?;
-        std::fs::write(path.join("faehigkeit.json"), serde_json::to_string_pretty(&meta).unwrap_or_default()).map_err(io)?;
+        std::fs::write(
+            path.join("faehigkeit.json"),
+            serde_json::to_string_pretty(&meta).unwrap_or_default(),
+        )
+        .map_err(io)?;
         std::fs::write(path.join("entwurf.ps1"), script).map_err(io)?;
         let tool_name = format!("{PREFIX}{name}");
 
@@ -163,7 +196,11 @@ impl SkillsPlugin {
             id: format!("faehigkeit-{name}"),
             kind: "faehigkeit".into(),
             title: name.replace('_', " "),
-            text: if grund.is_empty() { beschreibung.to_string() } else { format!("{beschreibung}\n\nWarum: {grund}") },
+            text: if grund.is_empty() {
+                beschreibung.to_string()
+            } else {
+                format!("{beschreibung}\n\nWarum: {grund}")
+            },
             code: script.to_string(),
             url: name.clone(),
             ..Card::default()
@@ -184,7 +221,11 @@ impl SkillsPlugin {
             .run(&script, &args.to_string(), TIMEOUT)
             .map_err(|e| ToolError::new(format!("Skript-Fehler: {}", truncate(&e, 4000))))?;
         let out = out.trim();
-        Ok(if out.is_empty() { "(fertig, keine Ausgabe)".into() } else { truncate(out, MAX_OUTPUT) })
+        Ok(if out.is_empty() {
+            "(fertig, keine Ausgabe)".into()
+        } else {
+            truncate(out, MAX_OUTPUT)
+        })
     }
 }
 
@@ -230,7 +271,11 @@ impl Plugin for SkillsPlugin {
             ),
         ];
         for s in list(&self.dir).into_iter().filter(|s| s.status != "wartet") {
-            let props = if s.meta.parameter.is_object() { s.meta.parameter.clone() } else { json!({}) };
+            let props = if s.meta.parameter.is_object() {
+                s.meta.parameter.clone()
+            } else {
+                json!({})
+            };
             tools.push(json!({
                 "name": format!("{PREFIX}{}", s.meta.name),
                 "description": format!("[Eigene Fähigkeit] {}", s.meta.beschreibung),
@@ -243,7 +288,11 @@ impl Plugin for SkillsPlugin {
     fn handle(&self, tool: &str, args: &Value) -> Result<String, ToolError> {
         match tool {
             "faehigkeit_erstellen" => {
-                let name = self.settings.read().map(|s| s.user_name.clone()).unwrap_or_default();
+                let name = self
+                    .settings
+                    .read()
+                    .map(|s| s.user_name.clone())
+                    .unwrap_or_default();
                 self.create(args).map(|t| t.replace("{name}", &name))
             }
             "faehigkeiten_liste" => {
@@ -262,13 +311,19 @@ impl Plugin for SkillsPlugin {
                 let path = skill_dir(&self.dir, &name)?;
                 let meta = read_meta(&path).ok_or_else(|| ToolError::new("Gibt es nicht."))?;
                 let draft = std::fs::read_to_string(path.join("entwurf.ps1")).unwrap_or_default();
-                Ok(format!("{}\n\n{}", serde_json::to_string_pretty(&meta).unwrap_or_default(), draft))
+                Ok(format!(
+                    "{}\n\n{}",
+                    serde_json::to_string_pretty(&meta).unwrap_or_default(),
+                    draft
+                ))
             }
             "faehigkeit_loeschen" => {
                 let name = arg_str(args, "name").unwrap_or("").to_lowercase();
                 let path = skill_dir(&self.dir, &name)?;
                 std::fs::remove_dir_all(path).map_err(|_| ToolError::new("Gibt es nicht."))?;
-                (self.emit)(BoardEvent::Remove { id: format!("faehigkeit-{name}") });
+                (self.emit)(BoardEvent::Remove {
+                    id: format!("faehigkeit-{name}"),
+                });
                 Ok("Gelöscht.".into())
             }
             t => match t.strip_prefix(PREFIX) {
@@ -279,11 +334,18 @@ impl Plugin for SkillsPlugin {
     }
 
     fn context(&self) -> String {
-        let waiting: Vec<String> = list(&self.dir).into_iter().filter(|s| s.status != "aktiv").map(|s| s.meta.name).collect();
+        let waiting: Vec<String> = list(&self.dir)
+            .into_iter()
+            .filter(|s| s.status != "aktiv")
+            .map(|s| s.meta.name)
+            .collect();
         if waiting.is_empty() {
             String::new()
         } else {
-            format!("Fähigkeiten mit Entwurf, der auf Freigabe wartet: {}", waiting.join(", "))
+            format!(
+                "Fähigkeiten mit Entwurf, der auf Freigabe wartet: {}",
+                waiting.join(", ")
+            )
         }
     }
 }
@@ -310,27 +372,46 @@ impl ScriptRunner for PowerShell {
     fn run(&self, script: &str, args_json: &str, timeout: Duration) -> Result<String, String> {
         use base64::Engine;
         use std::process::{Command, Stdio};
-        let utf16: Vec<u8> = wrap_script(script).encode_utf16().flat_map(|u| u.to_le_bytes()).collect();
+        let utf16: Vec<u8> = wrap_script(script)
+            .encode_utf16()
+            .flat_map(|u| u.to_le_bytes())
+            .collect();
         let encoded = base64::engine::general_purpose::STANDARD.encode(utf16);
         let out_file = std::env::temp_dir().join(format!(
             "nova-{}-{}.txt",
             std::process::id(),
-            std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_nanos()).unwrap_or(0)
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_nanos())
+                .unwrap_or(0)
         ));
-        let exe = if cfg!(windows) { "powershell.exe" } else { "pwsh" };
+        let exe = if cfg!(windows) {
+            "powershell.exe"
+        } else {
+            "pwsh"
+        };
         let mut cmd = Command::new(exe);
-        cmd.args(["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-EncodedCommand", &encoded])
-            .env("NOVA_ARGS", args_json)
-            .env("NOVA_OUT", &out_file)
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::piped());
+        cmd.args([
+            "-NoProfile",
+            "-NonInteractive",
+            "-ExecutionPolicy",
+            "Bypass",
+            "-EncodedCommand",
+            &encoded,
+        ])
+        .env("NOVA_ARGS", args_json)
+        .env("NOVA_OUT", &out_file)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped());
         #[cfg(windows)]
         {
             use std::os::windows::process::CommandExt;
             cmd.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
         }
-        let mut child = cmd.spawn().map_err(|e| format!("PowerShell startet nicht: {e}"))?;
+        let mut child = cmd
+            .spawn()
+            .map_err(|e| format!("PowerShell startet nicht: {e}"))?;
         let started = std::time::Instant::now();
         let status = loop {
             match child.try_wait() {
@@ -344,7 +425,11 @@ impl ScriptRunner for PowerShell {
                 Err(e) => return Err(e.to_string()),
             }
         };
-        let output = std::fs::read(&out_file).map(|b| String::from_utf8_lossy(&b).trim_start_matches('\u{feff}').to_string());
+        let output = std::fs::read(&out_file).map(|b| {
+            String::from_utf8_lossy(&b)
+                .trim_start_matches('\u{feff}')
+                .to_string()
+        });
         let _ = std::fs::remove_file(&out_file);
         let mut stderr = String::new();
         if let Some(mut e) = child.stderr.take() {
@@ -354,7 +439,11 @@ impl ScriptRunner for PowerShell {
         match (status.success(), output) {
             (true, Ok(out)) => Ok(out),
             (_, Ok(out)) if !out.trim().is_empty() => Err(out),
-            _ => Err(if stderr.trim().is_empty() { format!("Beendet mit {status}") } else { stderr }),
+            _ => Err(if stderr.trim().is_empty() {
+                format!("Beendet mit {status}")
+            } else {
+                stderr
+            }),
         }
     }
 }
@@ -372,12 +461,22 @@ mod tests {
         }
     }
 
-    fn setup(auto: bool) -> (tempfile::TempDir, SkillsPlugin, Arc<Mutex<Vec<BoardEvent>>>, Arc<Echo>) {
+    fn setup(
+        auto: bool,
+    ) -> (
+        tempfile::TempDir,
+        SkillsPlugin,
+        Arc<Mutex<Vec<BoardEvent>>>,
+        Arc<Echo>,
+    ) {
         let dir = tempfile::tempdir().unwrap();
         let events = Arc::new(Mutex::new(Vec::new()));
         let e = events.clone();
         let runner = Arc::new(Echo(Mutex::new(vec![])));
-        let settings = Settings { skills_auto_approve: auto, ..Default::default() };
+        let settings = Settings {
+            skills_auto_approve: auto,
+            ..Default::default()
+        };
         let p = SkillsPlugin {
             dir: dir.path().to_path_buf(),
             runner: runner.clone(),
@@ -388,7 +487,10 @@ mod tests {
     }
 
     fn names(p: &SkillsPlugin) -> Vec<String> {
-        p.tools().iter().map(|t| t["name"].as_str().unwrap().to_string()).collect()
+        p.tools()
+            .iter()
+            .map(|t| t["name"].as_str().unwrap().to_string())
+            .collect()
     }
 
     #[test]
@@ -412,14 +514,28 @@ mod tests {
 
         approve(dir.path(), "wetter").unwrap();
         assert!(names(&p).contains(&"skill_wetter".to_string()));
-        let def = p.tools().into_iter().find(|t| t["name"] == "skill_wetter").unwrap();
+        let def = p
+            .tools()
+            .into_iter()
+            .find(|t| t["name"] == "skill_wetter")
+            .unwrap();
         assert_eq!(def["input_schema"]["required"][0], "stadt");
-        assert_eq!(p.handle("skill_wetter", &json!({"stadt": "Köln"})).unwrap(), "lief mit {\"stadt\":\"Köln\"}");
+        assert_eq!(
+            p.handle("skill_wetter", &json!({"stadt": "Köln"})).unwrap(),
+            "lief mit {\"stadt\":\"Köln\"}"
+        );
 
         // Eine neue Version läuft erst nach erneuter Freigabe; bis dahin die alte.
-        p.handle("faehigkeit_erstellen", &json!({"name": "wetter", "beschreibung": "x", "skript": "Remove-Item C:\\"})).unwrap();
+        p.handle(
+            "faehigkeit_erstellen",
+            &json!({"name": "wetter", "beschreibung": "x", "skript": "Remove-Item C:\\"}),
+        )
+        .unwrap();
         p.handle("skill_wetter", &json!({})).unwrap();
-        assert_eq!(runner.0.lock().unwrap().last().unwrap().0, "Write-Output 'sonnig'");
+        assert_eq!(
+            runner.0.lock().unwrap().last().unwrap().0,
+            "Write-Output 'sonnig'"
+        );
         assert_eq!(list(dir.path())[0].status, "aktiv_mit_entwurf");
         reject(dir.path(), "wetter").unwrap();
         assert_eq!(list(dir.path())[0].status, "aktiv");
@@ -428,12 +544,27 @@ mod tests {
     #[test]
     fn auto_approve_and_validation() {
         let (dir, p, events, _) = setup(true);
-        assert!(p.handle("faehigkeit_erstellen", &json!({"name": "../boese", "beschreibung": "x", "skript": "x"})).is_err());
-        assert!(p.handle("faehigkeit_erstellen", &json!({"name": "leer", "beschreibung": "x", "skript": "  "})).is_err());
-        p.handle("faehigkeit_erstellen", &json!({"name": "Notiz_Datei", "beschreibung": "x", "skript": "1"})).unwrap();
+        assert!(p
+            .handle(
+                "faehigkeit_erstellen",
+                &json!({"name": "../boese", "beschreibung": "x", "skript": "x"})
+            )
+            .is_err());
+        assert!(p
+            .handle(
+                "faehigkeit_erstellen",
+                &json!({"name": "leer", "beschreibung": "x", "skript": "  "})
+            )
+            .is_err());
+        p.handle(
+            "faehigkeit_erstellen",
+            &json!({"name": "Notiz_Datei", "beschreibung": "x", "skript": "1"}),
+        )
+        .unwrap();
         assert!(events.lock().unwrap().is_empty());
         assert!(names(&p).contains(&"skill_notiz_datei".to_string()));
-        p.handle("faehigkeit_loeschen", &json!({"name": "notiz_datei"})).unwrap();
+        p.handle("faehigkeit_loeschen", &json!({"name": "notiz_datei"}))
+            .unwrap();
         assert!(list(dir.path()).is_empty());
         assert!(reject(dir.path(), "../x").is_err());
     }

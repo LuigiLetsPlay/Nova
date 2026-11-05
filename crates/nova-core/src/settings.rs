@@ -156,11 +156,20 @@ mod tests {
 
     #[test]
     fn keys_hidden_and_kept() {
-        let old = Settings { anthropic_api_key: "sk-geheim".into(), ..Default::default() };
+        let old = Settings {
+            anthropic_api_key: "sk-geheim".into(),
+            ..Default::default()
+        };
         let public = old.public();
         assert!(public.has_anthropic_key);
-        assert!(serde_json::to_string(&public).unwrap().find("sk-geheim").is_none());
-        let merged = old.merge_from_ui(Settings { user_name: "X".into(), ..Default::default() });
+        assert!(serde_json::to_string(&public)
+            .unwrap()
+            .find("sk-geheim")
+            .is_none());
+        let merged = old.merge_from_ui(Settings {
+            user_name: "X".into(),
+            ..Default::default()
+        });
         assert_eq!(merged.anthropic_api_key, "sk-geheim");
         assert_eq!(merged.user_name, "X");
     }
@@ -169,7 +178,11 @@ mod tests {
     fn active_hours() {
         let s = Settings::default();
         assert!(s.is_active_hour(8) && !s.is_active_hour(23) && !s.is_active_hour(3));
-        let night = Settings { active_from: 20, active_to: 4, ..Default::default() };
+        let night = Settings {
+            active_from: 20,
+            active_to: 4,
+            ..Default::default()
+        };
         assert!(night.is_active_hour(22) && night.is_active_hour(2) && !night.is_active_hour(12));
     }
 }

@@ -880,6 +880,7 @@ listen("nova-control", (e) => {
   statusEl.textContent = e.payload ? "steuert den PC · Esc stoppt" : STATUS[state]();
 });
 listen("nova-stopped", () => toast("Gestoppt.", 2500));
+listen("nova-closing", () => { setState("thinking"); statusEl.textContent = "speichert, was ich gelernt habe …"; });
 
 // Nova hat im PC-Ton (z.B. Discord-Call) etwas gehört und antwortet
 const overheard = [];

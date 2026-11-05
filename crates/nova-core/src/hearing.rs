@@ -51,7 +51,12 @@ pub struct Resampler {
 
 impl Resampler {
     pub fn new(rate: u32, channels: u16) -> Self {
-        Self { channels: channels.max(1) as usize, step: rate as f64 / RATE as f64, pos: 0.0, last: 0.0 }
+        Self {
+            channels: channels.max(1) as usize,
+            step: rate as f64 / RATE as f64,
+            pos: 0.0,
+            last: 0.0,
+        }
     }
 
     pub fn process(&mut self, interleaved: &[f32], out: &mut Vec<f32>) {
@@ -161,7 +166,9 @@ impl Segmenter {
     }
 
     fn finish_if_done(&mut self) -> Option<Vec<f32>> {
-        if !self.in_speech || (self.silent_frames < END_SILENCE_FRAMES && self.speech.len() < MAX_SAMPLES) {
+        if !self.in_speech
+            || (self.silent_frames < END_SILENCE_FRAMES && self.speech.len() < MAX_SAMPLES)
+        {
             return None;
         }
         let enough = self.loud_frames >= MIN_LOUD_FRAMES;
@@ -212,7 +219,8 @@ impl HearingPlugin {
             return;
         }
         let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<Vec<f32>>();
-        let (capture, active, busy) = (self.capture.clone(), self.active.clone(), self.busy.clone());
+        let (capture, active, busy) =
+            (self.capture.clone(), self.active.clone(), self.busy.clone());
         std::thread::spawn(move || {
             let mut seg = Segmenter::default();
             let result = capture.capture(&mut |s| {
@@ -282,13 +290,21 @@ impl Plugin for HearingPlugin {
                 if !loud {
                     return Ok("(Auf dem PC war nichts zu hören.)".into());
                 }
-                let text = voice::transcribe(&self.settings(), wav(&samples), "audio/wav").await.map_err(ToolError::from)?;
-                Ok(if text.trim().is_empty() { "(Ton, aber keine Sprache erkannt.)".into() } else { format!("Gehört: {text}") })
+                let text = voice::transcribe(&self.settings(), wav(&samples), "audio/wav")
+                    .await
+                    .map_err(ToolError::from)?;
+                Ok(if text.trim().is_empty() {
+                    "(Ton, aber keine Sprache erkannt.)".into()
+                } else {
+                    format!("Gehört: {text}")
+                })
             }
             "mithoeren" => {
                 if args.get("an").and_then(Value::as_bool).unwrap_or(true) {
                     if self.settings().elevenlabs_api_key.is_empty() {
-                        return Err(ToolError::new("Für die Spracherkennung fehlt der ElevenLabs-Schlüssel."));
+                        return Err(ToolError::new(
+                            "Für die Spracherkennung fehlt der ElevenLabs-Schlüssel.",
+                        ));
                     }
                     self.start_listening();
                     Ok("Ich höre jetzt den PC-Ton mit.".into())
@@ -328,7 +344,7 @@ mod tests {
         got.extend(seg.push(&tone(16_000, 0.0)));
         assert_eq!(got.len(), 1);
         assert!(got[0].len() > 16_000 && got[0].len() < 40_000); // Sprache + Vorlauf + Stille am Ende
-        // ein kurzes Knacken zählt nicht
+                                                                 // ein kurzes Knacken zählt nicht
         assert!(seg.push(&tone(960, 0.5)).is_empty());
         assert!(seg.push(&tone(32_000, 0.0)).is_empty());
         // leere Stücke (Loopback-Stille) beenden eine Äußerung auch

@@ -39,8 +39,12 @@ pub struct SelfEditPlugin {
 const BASIS: &str = ".basis";
 
 pub fn valid_file(name: &str) -> bool {
-    let ok_chars = name.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | '.'));
-    let ext_ok = [".html", ".css", ".js", ".svg", ".json"].iter().any(|e| name.ends_with(e));
+    let ok_chars = name
+        .chars()
+        .all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | '.'));
+    let ext_ok = [".html", ".css", ".js", ".svg", ".json"]
+        .iter()
+        .any(|e| name.ends_with(e));
     ok_chars && ext_ok && !name.starts_with('.') && !name.contains("..") && name.len() <= 60
 }
 
@@ -51,7 +55,11 @@ pub fn active_dir(ui_dir: &Path) -> Option<PathBuf> {
 }
 
 /// Eine Datei so, wie die App sie gerade ausliefert.
-pub fn serve(ui_dir: &Path, bundled: &dyn Fn(&str) -> Option<Vec<u8>>, file: &str) -> Option<Vec<u8>> {
+pub fn serve(
+    ui_dir: &Path,
+    bundled: &dyn Fn(&str) -> Option<Vec<u8>>,
+    file: &str,
+) -> Option<Vec<u8>> {
     if !valid_file(file) {
         return None;
     }
@@ -179,20 +187,34 @@ impl SelfEditPlugin {
     fn change(&self, args: &Value) -> Result<String, ToolError> {
         let file = arg_str(args, "datei").ok_or_else(|| ToolError::new("datei fehlt"))?;
         if !valid_file(file) {
-            return Err(ToolError::new("Ungültiger Dateiname (nur .html/.css/.js/.svg/.json, keine Ordner)."));
+            return Err(ToolError::new(
+                "Ungültiger Dateiname (nur .html/.css/.js/.svg/.json, keine Ordner).",
+            ));
         }
         let new_content = if let Some(full) = args.get("inhalt").and_then(Value::as_str) {
             full.to_string()
         } else {
-            let mut text = self.read(file).ok_or_else(|| ToolError::new("Datei gibt es nicht. Für eine neue Datei: inhalt angeben."))?;
-            let changes = args.get("ersetzungen").and_then(Value::as_array).cloned().unwrap_or_default();
+            let mut text = self.read(file).ok_or_else(|| {
+                ToolError::new("Datei gibt es nicht. Für eine neue Datei: inhalt angeben.")
+            })?;
+            let changes = args
+                .get("ersetzungen")
+                .and_then(Value::as_array)
+                .cloned()
+                .unwrap_or_default();
             if changes.is_empty() {
-                return Err(ToolError::new("Gib ersetzungen [{alt, neu}] oder den kompletten inhalt an."));
+                return Err(ToolError::new(
+                    "Gib ersetzungen [{alt, neu}] oder den kompletten inhalt an.",
+                ));
             }
             for (i, c) in changes.iter().enumerate() {
                 let old = c["alt"].as_str().unwrap_or("");
                 let new = c["neu"].as_str().unwrap_or("");
-                let n = if old.is_empty() { 0 } else { text.matches(old).count() };
+                let n = if old.is_empty() {
+                    0
+                } else {
+                    text.matches(old).count()
+                };
                 if n != 1 {
                     return Err(ToolError::new(format!(
                         "Ersetzung {}: der alte Text kommt {n}-mal vor, muss aber genau einmal vorkommen. Lies die Datei \
@@ -206,7 +228,9 @@ impl SelfEditPlugin {
         };
         let draft = self.ensure_draft()?;
         std::fs::write(draft.join(file), new_content).map_err(|e| ToolError::new(e.to_string()))?;
-        Ok(format!("{file} im Entwurf geändert. Wenn alles fertig ist: oberflaeche_fertig."))
+        Ok(format!(
+            "{file} im Entwurf geändert. Wenn alles fertig ist: oberflaeche_fertig."
+        ))
     }
 
     fn finish(&self, args: &Value) -> Result<String, ToolError> {
@@ -216,15 +240,26 @@ impl SelfEditPlugin {
         if !self.draft_dir().join("index.html").is_file() {
             return Err(ToolError::new("Im Entwurf fehlt index.html."));
         }
-        if args.get("neuerungen_uebernommen").and_then(Value::as_bool).unwrap_or(false) {
-            std::fs::write(self.draft_dir().join(BASIS), &self.version).map_err(|e| ToolError::new(e.to_string()))?;
+        if args
+            .get("neuerungen_uebernommen")
+            .and_then(Value::as_bool)
+            .unwrap_or(false)
+        {
+            std::fs::write(self.draft_dir().join(BASIS), &self.version)
+                .map_err(|e| ToolError::new(e.to_string()))?;
         }
         let what = arg_str(args, "beschreibung").unwrap_or("Neues Aussehen");
-        let auto = self.settings.read().map(|s| s.skills_auto_approve).unwrap_or(false);
+        let auto = self
+            .settings
+            .read()
+            .map(|s| s.skills_auto_approve)
+            .unwrap_or(false);
         if auto {
             approve(&self.ui_dir).map_err(|e| ToolError::new(e.to_string()))?;
             (self.reload)();
-            return Ok("Übernommen. Die Oberfläche lädt neu, sobald du fertig gesprochen hast.".into());
+            return Ok(
+                "Übernommen. Die Oberfläche lädt neu, sobald du fertig gesprochen hast.".into(),
+            );
         }
         (self.emit)(BoardEvent::Show(Card {
             id: "oberflaeche-entwurf".into(),
@@ -241,14 +276,28 @@ impl SelfEditPlugin {
     fn set_setting(&self, args: &Value) -> Result<String, ToolError> {
         let key = arg_str(args, "name").ok_or_else(|| ToolError::new("name fehlt"))?;
         if !EDITABLE.contains(&key) {
-            return Err(ToolError::new(format!("Darf ich nicht ändern. Erlaubt: {}", EDITABLE.join(", "))));
+            return Err(ToolError::new(format!(
+                "Darf ich nicht ändern. Erlaubt: {}",
+                EDITABLE.join(", ")
+            )));
         }
         let value = args.get("wert").cloned().unwrap_or(Value::Null);
-        let mut s = self.settings.read().map(|s| s.clone()).map_err(|_| ToolError::new("Einstellungen gesperrt"))?;
+        let mut s = self
+            .settings
+            .read()
+            .map(|s| s.clone())
+            .map_err(|_| ToolError::new("Einstellungen gesperrt"))?;
         let mut v = serde_json::to_value(&s).map_err(|e| ToolError::new(e.to_string()))?;
         let typed = match (&v[key], &value) {
-            (Value::Number(_), Value::String(t)) => t.trim().parse::<i64>().map(Value::from).map_err(|_| ToolError::new("Zahl erwartet"))?,
-            (Value::Bool(_), Value::String(t)) => Value::Bool(matches!(t.to_lowercase().as_str(), "true" | "ja" | "an" | "1")),
+            (Value::Number(_), Value::String(t)) => t
+                .trim()
+                .parse::<i64>()
+                .map(Value::from)
+                .map_err(|_| ToolError::new("Zahl erwartet"))?,
+            (Value::Bool(_), Value::String(t)) => Value::Bool(matches!(
+                t.to_lowercase().as_str(),
+                "true" | "ja" | "an" | "1"
+            )),
             (Value::String(_), Value::Number(n)) => Value::String(n.to_string()),
             _ => value,
         };
@@ -260,8 +309,12 @@ impl SelfEditPlugin {
         if key == "effort" && !["low", "medium", "high"].contains(&s.effort.as_str()) {
             return Err(ToolError::new("effort: low, medium oder high"));
         }
-        s.save(&self.settings_path).map_err(|e| ToolError::new(e.to_string()))?;
-        *self.settings.write().map_err(|_| ToolError::new("Einstellungen gesperrt"))? = s;
+        s.save(&self.settings_path)
+            .map_err(|e| ToolError::new(e.to_string()))?;
+        *self
+            .settings
+            .write()
+            .map_err(|_| ToolError::new("Einstellungen gesperrt"))? = s;
         Ok("Geändert.".into())
     }
 }
@@ -335,19 +388,32 @@ impl Plugin for SelfEditPlugin {
     fn handle(&self, tool: &str, args: &Value) -> Result<String, ToolError> {
         let io = |e: std::io::Error| ToolError::new(e.to_string());
         match tool {
-            "oberflaeche_lesen" if args.get("original").and_then(Value::as_bool).unwrap_or(false) => match arg_str(args, "datei") {
-                None => Ok(self.bundled_files.join("\n")),
-                Some(f) if valid_file(f) => (self.bundled)(f)
-                    .map(|b| String::from_utf8_lossy(&b).into_owned())
-                    .ok_or_else(|| ToolError::new("Gibt es im Original nicht.")),
-                Some(_) => Err(ToolError::new("Ungültiger Dateiname")),
-            },
+            "oberflaeche_lesen"
+                if args
+                    .get("original")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(false) =>
+            {
+                match arg_str(args, "datei") {
+                    None => Ok(self.bundled_files.join("\n")),
+                    Some(f) if valid_file(f) => (self.bundled)(f)
+                        .map(|b| String::from_utf8_lossy(&b).into_owned())
+                        .ok_or_else(|| ToolError::new("Gibt es im Original nicht.")),
+                    Some(_) => Err(ToolError::new("Ungültiger Dateiname")),
+                }
+            }
             "oberflaeche_lesen" => match arg_str(args, "datei") {
                 None => {
-                    let files = if self.draft_dir().is_dir() { Self::files_in(&self.draft_dir()) } else { self.files_current() };
+                    let files = if self.draft_dir().is_dir() {
+                        Self::files_in(&self.draft_dir())
+                    } else {
+                        self.files_current()
+                    };
                     Ok(files.join("\n"))
                 }
-                Some(f) if valid_file(f) => self.read(f).ok_or_else(|| ToolError::new("Gibt es nicht.")),
+                Some(f) if valid_file(f) => {
+                    self.read(f).ok_or_else(|| ToolError::new("Gibt es nicht."))
+                }
                 Some(_) => Err(ToolError::new("Ungültiger Dateiname")),
             },
             "oberflaeche_aendern" => self.change(args),
@@ -358,7 +424,9 @@ impl Plugin for SelfEditPlugin {
                     "letzte" => reset(&self.ui_dir, true).map_err(io)?,
                     _ => {
                         reject(&self.ui_dir).map_err(io)?;
-                        (self.emit)(BoardEvent::Remove { id: "oberflaeche-entwurf".into() });
+                        (self.emit)(BoardEvent::Remove {
+                            id: "oberflaeche-entwurf".into(),
+                        });
                         return Ok("Entwurf verworfen.".into());
                     }
                 }
@@ -374,7 +442,9 @@ impl Plugin for SelfEditPlugin {
                     list.remove(n as usize - 1);
                 } else if let Some(rule) = arg_str(args, "regel") {
                     if list.len() >= MAX_RULES {
-                        return Err(ToolError::new("Zu viele Regeln. Fasse ähnliche zusammen oder entferne alte."));
+                        return Err(ToolError::new(
+                            "Zu viele Regeln. Fasse ähnliche zusammen oder entferne alte.",
+                        ));
                     }
                     list.push(rule.chars().take(300).collect());
                 }
@@ -384,7 +454,11 @@ impl Plugin for SelfEditPlugin {
                 Ok(if list.is_empty() {
                     "Keine eigenen Regeln.".into()
                 } else {
-                    list.iter().enumerate().map(|(i, r)| format!("{}. {r}", i + 1)).collect::<Vec<_>>().join("\n")
+                    list.iter()
+                        .enumerate()
+                        .map(|(i, r)| format!("{}. {r}", i + 1))
+                        .collect::<Vec<_>>()
+                        .join("\n")
                 })
             }
             "einstellung_aendern" => self.set_setting(args),
@@ -397,7 +471,13 @@ impl Plugin for SelfEditPlugin {
         let mut out = String::new();
         if !list.is_empty() {
             out.push_str("Deine eigenen Regeln (vom Nutzer gewünscht, haben Vorrang vor deinem Standardverhalten):\n");
-            out.push_str(&list.iter().map(|r| format!("- {r}")).collect::<Vec<_>>().join("\n"));
+            out.push_str(
+                &list
+                    .iter()
+                    .map(|r| format!("- {r}"))
+                    .collect::<Vec<_>>()
+                    .join("\n"),
+            );
         }
         if let Some(d) = active_dir(&self.ui_dir) {
             let basis = std::fs::read_to_string(d.join(BASIS)).unwrap_or_default();
@@ -458,11 +538,19 @@ mod tests {
                 r.fetch_add(1, Ordering::SeqCst);
             }),
             memory: Memory::new(Db::in_memory().unwrap()),
-            settings: Arc::new(RwLock::new(Settings { skills_auto_approve: auto, ..Default::default() })),
+            settings: Arc::new(RwLock::new(Settings {
+                skills_auto_approve: auto,
+                ..Default::default()
+            })),
             settings_path: dir.path().join("settings.json"),
             version: "1.0".into(),
         };
-        T { _dir: dir, p, events, reloads }
+        T {
+            _dir: dir,
+            p,
+            events,
+            reloads,
+        }
     }
 
     fn served(t: &T, f: &str) -> String {
@@ -473,31 +561,64 @@ mod tests {
     fn ui_change_needs_approval_and_can_be_undone() {
         let t = setup(false);
         let p = &t.p;
-        assert!(p.handle("oberflaeche_aendern", &json!({"datei": "style.css", "ersetzungen": [{"alt": "nix", "neu": "x"}]})).is_err());
-        p.handle("oberflaeche_aendern", &json!({"datei": "style.css", "ersetzungen": [{"alt": "blue", "neu": "red"}]})).unwrap();
-        p.handle("oberflaeche_aendern", &json!({"datei": "extra.js", "inhalt": "console.log(1)"})).unwrap();
-        assert_eq!(p.handle("oberflaeche_lesen", &json!({"datei": "style.css"})).unwrap(), "body { color: red; }");
+        assert!(p
+            .handle(
+                "oberflaeche_aendern",
+                &json!({"datei": "style.css", "ersetzungen": [{"alt": "nix", "neu": "x"}]})
+            )
+            .is_err());
+        p.handle(
+            "oberflaeche_aendern",
+            &json!({"datei": "style.css", "ersetzungen": [{"alt": "blue", "neu": "red"}]}),
+        )
+        .unwrap();
+        p.handle(
+            "oberflaeche_aendern",
+            &json!({"datei": "extra.js", "inhalt": "console.log(1)"}),
+        )
+        .unwrap();
+        assert_eq!(
+            p.handle("oberflaeche_lesen", &json!({"datei": "style.css"}))
+                .unwrap(),
+            "body { color: red; }"
+        );
         // noch nicht übernommen: die App liefert weiter das Original
         assert_eq!(served(&t, "style.css"), "body { color: blue; }");
-        p.handle("oberflaeche_fertig", &json!({"beschreibung": "Rot"})).unwrap();
-        assert!(matches!(&t.events.lock().unwrap()[0], BoardEvent::Show(c) if c.kind == "aenderung"));
+        p.handle("oberflaeche_fertig", &json!({"beschreibung": "Rot"}))
+            .unwrap();
+        assert!(
+            matches!(&t.events.lock().unwrap()[0], BoardEvent::Show(c) if c.kind == "aenderung")
+        );
 
         assert!(approve(&p.ui_dir).unwrap());
         assert_eq!(served(&t, "style.css"), "body { color: red; }");
         assert!(!p.context().contains("aktualisiert"));
         assert!(serve(&p.ui_dir, &*p.bundled, ".basis").is_none());
-        assert_eq!(p.handle("oberflaeche_lesen", &json!({"datei": "style.css", "original": true})).unwrap(), "body { color: blue; }");
+        assert_eq!(
+            p.handle(
+                "oberflaeche_lesen",
+                &json!({"datei": "style.css", "original": true})
+            )
+            .unwrap(),
+            "body { color: blue; }"
+        );
         assert_eq!(served(&t, "index.html"), "<h1>Nova</h1>");
         assert_eq!(served(&t, "extra.js"), "console.log(1)");
         assert!(serve(&p.ui_dir, &*p.bundled, "../settings.json").is_none());
 
         // zweite Änderung, dann „letzte rückgängig“
-        p.handle("oberflaeche_aendern", &json!({"datei": "style.css", "ersetzungen": [{"alt": "red", "neu": "green"}]})).unwrap();
+        p.handle(
+            "oberflaeche_aendern",
+            &json!({"datei": "style.css", "ersetzungen": [{"alt": "red", "neu": "green"}]}),
+        )
+        .unwrap();
         approve(&p.ui_dir).unwrap();
         assert_eq!(served(&t, "style.css"), "body { color: green; }");
-        p.handle("oberflaeche_zuruecksetzen", &json!({"wie": "letzte"})).unwrap();
+        p.handle("oberflaeche_zuruecksetzen", &json!({"wie": "letzte"}))
+            .unwrap();
         assert_eq!(served(&t, "style.css"), "body { color: red; }");
-        p.handle("oberflaeche_zuruecksetzen", &json!({"wie": "ganz"})).unwrap();
+        p.handle("oberflaeche_zuruecksetzen", &json!({"wie": "ganz"}))
+            .unwrap();
         assert_eq!(served(&t, "style.css"), "body { color: blue; }");
         assert_eq!(t.reloads.load(Ordering::SeqCst), 2);
     }
@@ -505,21 +626,39 @@ mod tests {
     #[test]
     fn notices_outdated_custom_ui() {
         let mut t = setup(true);
-        t.p.handle("oberflaeche_aendern", &json!({"datei": "style.css", "inhalt": "x"})).unwrap();
-        t.p.handle("oberflaeche_fertig", &json!({"beschreibung": "x"})).unwrap();
+        t.p.handle(
+            "oberflaeche_aendern",
+            &json!({"datei": "style.css", "inhalt": "x"}),
+        )
+        .unwrap();
+        t.p.handle("oberflaeche_fertig", &json!({"beschreibung": "x"}))
+            .unwrap();
         assert!(!t.p.context().contains("aktualisiert"));
         t.p.version = "1.1".into(); // Update installiert
         assert!(t.p.context().contains("aktualisiert"));
-        t.p.handle("oberflaeche_aendern", &json!({"datei": "style.css", "inhalt": "y"})).unwrap();
-        t.p.handle("oberflaeche_fertig", &json!({"beschreibung": "x", "neuerungen_uebernommen": true})).unwrap();
+        t.p.handle(
+            "oberflaeche_aendern",
+            &json!({"datei": "style.css", "inhalt": "y"}),
+        )
+        .unwrap();
+        t.p.handle(
+            "oberflaeche_fertig",
+            &json!({"beschreibung": "x", "neuerungen_uebernommen": true}),
+        )
+        .unwrap();
         assert!(!t.p.context().contains("aktualisiert"));
     }
 
     #[test]
     fn auto_approve_reloads() {
         let t = setup(true);
-        t.p.handle("oberflaeche_aendern", &json!({"datei": "index.html", "inhalt": "<h1>Neu</h1>"})).unwrap();
-        t.p.handle("oberflaeche_fertig", &json!({"beschreibung": "x"})).unwrap();
+        t.p.handle(
+            "oberflaeche_aendern",
+            &json!({"datei": "index.html", "inhalt": "<h1>Neu</h1>"}),
+        )
+        .unwrap();
+        t.p.handle("oberflaeche_fertig", &json!({"beschreibung": "x"}))
+            .unwrap();
         assert_eq!(served(&t, "index.html"), "<h1>Neu</h1>");
         assert_eq!(t.reloads.load(Ordering::SeqCst), 1);
     }
@@ -528,16 +667,37 @@ mod tests {
     fn rules_and_settings() {
         let t = setup(false);
         let p = &t.p;
-        p.handle("verhalten_anpassen", &json!({"regel": "Sprich kürzer"})).unwrap();
-        p.handle("verhalten_anpassen", &json!({"regel": "Nenn mich Chef"})).unwrap();
+        p.handle("verhalten_anpassen", &json!({"regel": "Sprich kürzer"}))
+            .unwrap();
+        p.handle("verhalten_anpassen", &json!({"regel": "Nenn mich Chef"}))
+            .unwrap();
         assert!(p.context().contains("Nenn mich Chef"));
-        p.handle("verhalten_anpassen", &json!({"entfernen": 1})).unwrap();
+        p.handle("verhalten_anpassen", &json!({"entfernen": 1}))
+            .unwrap();
         assert_eq!(rules(&p.memory), vec!["Nenn mich Chef".to_string()]);
 
-        p.handle("einstellung_aendern", &json!({"name": "water_interval_min", "wert": "30"})).unwrap();
-        p.handle("einstellung_aendern", &json!({"name": "computer_use", "wert": false})).unwrap();
-        assert!(p.handle("einstellung_aendern", &json!({"name": "anthropic_api_key", "wert": "x"})).is_err());
-        assert!(p.handle("einstellung_aendern", &json!({"name": "effort", "wert": "max"})).is_err());
+        p.handle(
+            "einstellung_aendern",
+            &json!({"name": "water_interval_min", "wert": "30"}),
+        )
+        .unwrap();
+        p.handle(
+            "einstellung_aendern",
+            &json!({"name": "computer_use", "wert": false}),
+        )
+        .unwrap();
+        assert!(p
+            .handle(
+                "einstellung_aendern",
+                &json!({"name": "anthropic_api_key", "wert": "x"})
+            )
+            .is_err());
+        assert!(p
+            .handle(
+                "einstellung_aendern",
+                &json!({"name": "effort", "wert": "max"})
+            )
+            .is_err());
         let s = Settings::load(&p.settings_path);
         assert_eq!(s.water_interval_min, 30);
         assert!(!s.computer_use);

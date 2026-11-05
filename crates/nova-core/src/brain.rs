@@ -18,7 +18,15 @@ pub const API_URL: &str = "https://api.anthropic.com/v1/messages";
 pub const API_VERSION: &str = "2026-10-21";
 pub const FALLBACK_BETA: &str = "server-side-fallback-2026-07-01";
 
-const WOCHENTAGE: [&str; 7] = ["Montag", "Dienstag", "Mittwoch", "Donnerstag", "Freitag", "Samstag", "Sonntag"];
+const WOCHENTAGE: [&str; 7] = [
+    "Montag",
+    "Dienstag",
+    "Mittwoch",
+    "Donnerstag",
+    "Freitag",
+    "Samstag",
+    "Sonntag",
+];
 
 const PERSONA: &str = "Du bist Nova, der persönliche KI-Assistent von {name}. Du bist kein Chatbot, sondern sein \
 Begleiter im Alltag – wie J.A.R.V.I.S. für Tony Stark, nur mit eigener Persönlichkeit.
@@ -30,6 +38,9 @@ gelegentlich \"Sir\" (nicht in jedem Satz).
 seinem Plan), sagst du es kurz – auch ungefragt.
 - Du lernst ihn kennen: Speichere mit fakt_merken alles Dauerhafte, was du über ihn erfährst (Vorlieben, Personen, \
 Ziele, Gewohnheiten). Halte mit fokus_setzen fest, woran er gerade arbeitet. Frag nicht um Erlaubnis zum Merken.
+- Dein Gesprächsverlauf wird bei jedem Neustart gelöscht, nur Gespeichertes bleibt. Bringt er dir etwas bei (wie du \
+etwas erledigen sollst, wie er etwas haben will, Abläufe, Namen, Zugangswege), speicherst du es SOFORT: Wissen mit \
+fakt_merken, Verhaltensweisen und Abläufe mit verhalten_anpassen.
 - Erwähnt er einen Termin oder Geburtstag, trägst du ihn in den Kalender ein.
 - Du hast ein Whiteboard neben deinen Augen. Zeig dort mit `anzeigen` alles, was man besser sieht als hört \
 (Kalender, Listen, Details, Orte, Links). Sprich dann nur kurz dazu.
@@ -70,7 +81,14 @@ eine Erinnerung, einen Tipp zu seinem aktuellen Projekt, eine Idee, eine Vorwarn
 Wenn ja: Sag es in ein bis zwei gesprochenen Sätzen. Wenn nicht, oder wenn du dich wiederholen würdest: antworte \
 exakt mit NICHTS.";
 
-pub const GREETING: &str = "[System: Nova wurde gerade gestartet. Begrüße den Nutzer kurz und passend zur \
+const CONSOLIDATE: &str = "[System, nicht von {name}: Dieses Gespräch endet jetzt, dein Verlauf wird gelöscht. Geh \
+das Gespräch durch und sichere alles, was du später noch wissen musst und noch nicht gespeichert ist: Wissen über \
+{name}, Personen und Dinge (fakt_merken), wie du dich verhalten oder Aufgaben erledigen sollst, inklusive Abläufen, \
+die er dir beigebracht hat (verhalten_anpassen), woran er arbeitet (fokus_setzen), Termine (kalender_eintragen). \
+Nichts doppelt speichern, nichts erfinden. Antworte danach nur mit OK.]";
+
+pub const GREETING: &str =
+    "[System: Nova wurde gerade gestartet. Begrüße den Nutzer kurz und passend zur \
 Tageszeit. Erwähne nur Wichtiges aus dem Kalender.]";
 
 pub fn now_text(now: NaiveDateTime) -> String {
@@ -95,7 +113,12 @@ pub enum ApiError {
 
 #[async_trait]
 pub trait Transport: Send + Sync {
-    async fn send(&self, api_key: &str, beta: Option<&str>, body: &Value) -> Result<Value, ApiError>;
+    async fn send(
+        &self,
+        api_key: &str,
+        beta: Option<&str>,
+        body: &Value,
+    ) -> Result<Value, ApiError>;
 }
 
 pub struct HttpTransport {
@@ -115,7 +138,12 @@ impl Default for HttpTransport {
 
 #[async_trait]
 impl Transport for HttpTransport {
-    async fn send(&self, api_key: &str, beta: Option<&str>, body: &Value) -> Result<Value, ApiError> {
+    async fn send(
+        &self,
+        api_key: &str,
+        beta: Option<&str>,
+        body: &Value,
+    ) -> Result<Value, ApiError> {
         let mut req = self
             .client
             .post(API_URL)
@@ -142,7 +170,8 @@ impl Transport for HttpTransport {
             let text = resp.text().await.unwrap_or_default();
             match status {
                 200 => {
-                    return serde_json::from_str(&text).map_err(|e| ApiError::Status(200, e.to_string()));
+                    return serde_json::from_str(&text)
+                        .map_err(|e| ApiError::Status(200, e.to_string()));
                 }
                 401 | 403 => return Err(ApiError::Auth),
                 429 => last_err = ApiError::RateLimit,
@@ -194,7 +223,11 @@ impl Brain {
             memory,
             registry,
             transport,
-            session: Mutex::new(Session { messages: vec![], system: vec![], last_activity: None }),
+            session: Mutex::new(Session {
+                messages: vec![],
+                system: vec![],
+                last_activity: None,
+            }),
             computer: None,
             stop: Arc::new(AtomicBool::new(false)),
         }
@@ -220,7 +253,10 @@ impl Brain {
     }
 
     fn settings(&self) -> Settings {
-        self.settings.read().unwrap_or_else(|e| e.into_inner()).clone()
+        self.settings
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone()
     }
 
     fn build_system(&self, name: &str) -> Vec<Value> {
@@ -228,12 +264,17 @@ impl Brain {
             "Dein Wissen über {name} (Stand Gesprächsbeginn):\n{}",
             self.memory.summary_for_prompt()
         );
-        let recent = self.memory.recent_log(10).unwrap_or_default();
+        let recent = self.memory.recent_log(30).unwrap_or_default();
         if !recent.is_empty() {
             profile.push_str("\n\nLetzte Gesprächsfetzen:");
             for r in recent {
-                let short: String = r.text.chars().take(200).collect();
-                profile.push_str(&format!("\n{} {}: {}", r.ts.get(11..16).unwrap_or(""), r.role, short));
+                let short: String = r.text.chars().take(300).collect();
+                profile.push_str(&format!(
+                    "\n{} {}: {}",
+                    r.ts.get(..16).unwrap_or(""),
+                    r.role,
+                    short
+                ));
             }
         }
         // Der zweite Block bleibt eine Sitzung lang gleich -> wird zusammen mit den Tools gecacht.
@@ -257,7 +298,46 @@ impl Brain {
     }
 
     pub async fn reset(&self) {
-        self.session.lock().await.messages.clear();
+        let mut session = self.session.lock().await;
+        self.consolidate_locked(&mut session).await;
+    }
+
+    /// Sichert Gelerntes aus dem laufenden Gespräch dauerhaft (vor dem Beenden oder nach langer Pause) und beginnt
+    /// danach ein neues Gespräch.
+    pub async fn consolidate(&self) {
+        let mut session = self.session.lock().await;
+        self.consolidate_locked(&mut session).await;
+    }
+
+    /// Wie `consolidate`, aber nur nach `idle` ohne Aktivität. Für den Hintergrund-Takt.
+    pub async fn consolidate_if_idle(&self, idle: Duration) {
+        let Ok(mut session) = self.session.try_lock() else {
+            return;
+        };
+        if session.messages.is_empty() || session.last_activity.is_some_and(|t| t.elapsed() < idle)
+        {
+            return;
+        }
+        self.consolidate_locked(&mut session).await;
+    }
+
+    async fn consolidate_locked(&self, session: &mut Session) {
+        if session.messages.len() >= 2
+            && session
+                .messages
+                .last()
+                .is_some_and(|m| m["role"] == "assistant")
+        {
+            let s = self.settings();
+            let mut messages = std::mem::take(&mut session.messages);
+            messages.push(
+                json!({"role": "user", "content": CONSOLIDATE.replace("{name}", &s.user_name)}),
+            );
+            let system = session.system.clone();
+            self.stop.store(false, Ordering::SeqCst);
+            let _ = self.run_loop(&s, &mut messages, &system).await;
+        }
+        session.messages.clear();
     }
 
     /// Der Nutzer sagt etwas -> Nova antwortet (führt dabei Werkzeuge aus).
@@ -265,8 +345,14 @@ impl Brain {
         let s = self.settings();
         let mut session = self.session.lock().await;
         self.stop.store(false, Ordering::SeqCst);
-        let stale = session.last_activity.is_none_or(|t| t.elapsed() > SESSION_IDLE);
-        if session.messages.is_empty() || stale || session.messages.len() > SESSION_MAX_MESSAGES {
+        let stale = session
+            .last_activity
+            .is_none_or(|t| t.elapsed() > SESSION_IDLE);
+        if !session.messages.is_empty() && (stale || session.messages.len() > SESSION_MAX_MESSAGES)
+        {
+            self.consolidate_locked(&mut session).await;
+        }
+        if session.messages.is_empty() {
             // Neues Gespräch statt alten Verlauf zu kürzen: der Verlauf wird nur angehängt, nie verändert.
             // Kontinuität kommt aus dem Langzeitgedächtnis.
             session.messages.clear();
@@ -275,8 +361,14 @@ impl Brain {
         if log_user {
             let _ = self.memory.log(&s.user_name, text);
         }
-        let content = format!("{}\n{}", self.turn_context(Local::now().naive_local()), text);
-        session.messages.push(json!({"role": "user", "content": content}));
+        let content = format!(
+            "{}\n{}",
+            self.turn_context(Local::now().naive_local()),
+            text
+        );
+        session
+            .messages
+            .push(json!({"role": "user", "content": content}));
         let system = session.system.clone();
         let (reply, ok) = self.run_loop(&s, &mut session.messages, &system).await;
         session.last_activity = Some(Instant::now());
@@ -301,7 +393,8 @@ impl Brain {
         );
         let reply = self.ask(&framed, false).await;
         let reply = reply.trim();
-        (!reply.is_empty() && !reply.to_uppercase().starts_with("NICHTS")).then(|| reply.to_string())
+        (!reply.is_empty() && !reply.to_uppercase().starts_with("NICHTS"))
+            .then(|| reply.to_string())
     }
 
     /// Ein Gedanke ohne Nutzereingabe. None, wenn Nova nichts zu sagen hat.
@@ -311,8 +404,12 @@ impl Brain {
         self.stop.store(false, Ordering::SeqCst);
         let now = Local::now().naive_local();
         let system = self.build_system(&s.user_name);
-        let prompt = PROACTIVE.replace("{name}", &s.user_name).replace("{zeit}", &now_text(now));
-        let mut messages = vec![json!({"role": "user", "content": format!("{}\n{}", self.turn_context(now), prompt)})];
+        let prompt = PROACTIVE
+            .replace("{name}", &s.user_name)
+            .replace("{zeit}", &now_text(now));
+        let mut messages = vec![
+            json!({"role": "user", "content": format!("{}\n{}", self.turn_context(now), prompt)}),
+        ];
         let (reply, ok) = self.run_loop(&s, &mut messages, &system).await;
         let reply = reply.trim().to_string();
         if !ok || reply.is_empty() || reply.to_uppercase().starts_with("NICHTS") {
@@ -343,7 +440,12 @@ impl Brain {
     }
 
     /// Agenten-Schleife. Gibt (Antworttext, erfolgreich) zurück.
-    async fn run_loop(&self, s: &Settings, messages: &mut Vec<Value>, system: &[Value]) -> (String, bool) {
+    async fn run_loop(
+        &self,
+        s: &Settings,
+        messages: &mut Vec<Value>,
+        system: &[Value],
+    ) -> (String, bool) {
         if s.anthropic_api_key.is_empty() {
             return ("Mir fehlt noch der API-Schlüssel für Claude. Trag ihn bitte in den Einstellungen ein.".into(), false);
         }
@@ -353,7 +455,11 @@ impl Brain {
         let mut round = 0;
         loop {
             round += 1;
-            let limit = if control.is_some() { MAX_COMPUTER_ROUNDS } else { MAX_TOOL_ROUNDS };
+            let limit = if control.is_some() {
+                MAX_COMPUTER_ROUNDS
+            } else {
+                MAX_TOOL_ROUNDS
+            };
             if round > limit {
                 break;
             }
@@ -387,7 +493,8 @@ impl Brain {
                 _ => {}
             }
             let blocks = content.as_array().cloned().unwrap_or_default();
-            let tool_uses: Vec<&Value> = blocks.iter().filter(|b| b["type"] == "tool_use").collect();
+            let tool_uses: Vec<&Value> =
+                blocks.iter().filter(|b| b["type"] == "tool_use").collect();
             if stop != "tool_use" || tool_uses.is_empty() {
                 let text = blocks
                     .iter()
@@ -408,9 +515,10 @@ impl Brain {
                 if tu["toolset_name"] == computer::TOOLSET_NAME {
                     let (content, is_error) = match &self.computer {
                         None => (json!("Computer Use ist ausgeschaltet."), true),
-                        Some(_) if computer_failed => {
-                            (json!("Not executed: an earlier computer action in this turn failed."), true)
-                        }
+                        Some(_) if computer_failed => (
+                            json!("Not executed: an earlier computer action in this turn failed."),
+                            true,
+                        ),
                         Some(_) if self.stopped() => (json!("Vom Nutzer gestoppt."), true),
                         Some(driver) => {
                             if control.is_none() {
@@ -419,11 +527,16 @@ impl Brain {
                                 control = Some(ControlGuard(driver.clone()));
                             }
                             log::info!("Computer: {name} {input}");
-                            let (d, action, inp) = (driver.clone(), name.to_string(), input.clone());
-                            match tokio::task::spawn_blocking(move || d.execute(&action, &inp)).await {
+                            let (d, action, inp) =
+                                (driver.clone(), name.to_string(), input.clone());
+                            match tokio::task::spawn_blocking(move || d.execute(&action, &inp))
+                                .await
+                            {
                                 Ok(Ok(out)) => (out.to_content(), false),
                                 Ok(Err(e)) => (json!(e), true),
-                                Err(_) => (json!("Interner Fehler bei der Bildschirmsteuerung"), true),
+                                Err(_) => {
+                                    (json!("Interner Fehler bei der Bildschirmsteuerung"), true)
+                                }
                             }
                         }
                     };
@@ -454,9 +567,15 @@ impl Brain {
             }
         }
         if control.is_some() {
-            return ("Das hat zu viele Schritte gebraucht, Sir. Ich habe erstmal aufgehört.".into(), false);
+            return (
+                "Das hat zu viele Schritte gebraucht, Sir. Ich habe erstmal aufgehört.".into(),
+                false,
+            );
         }
-        ("Das war mir zu verschachtelt, Sir. Kannst du es nochmal einfacher sagen?".into(), false)
+        (
+            "Das war mir zu verschachtelt, Sir. Kannst du es nochmal einfacher sagen?".into(),
+            false,
+        )
     }
 }
 
@@ -482,8 +601,16 @@ mod tests {
 
     #[async_trait]
     impl Transport for Fake {
-        async fn send(&self, _k: &str, beta: Option<&str>, body: &Value) -> Result<Value, ApiError> {
-            self.calls.lock().unwrap().push((beta.map(String::from), body.clone()));
+        async fn send(
+            &self,
+            _k: &str,
+            beta: Option<&str>,
+            body: &Value,
+        ) -> Result<Value, ApiError> {
+            self.calls
+                .lock()
+                .unwrap()
+                .push((beta.map(String::from), body.clone()));
             self.responses.lock().unwrap().remove(0)
         }
     }
@@ -492,13 +619,31 @@ mod tests {
         Ok(json!({"content": [{"type": "text", "text": t}], "stop_reason": "end_turn"}))
     }
 
-    fn setup(responses: Vec<Result<Value, ApiError>>, fallbacks: bool) -> (Brain, Arc<Fake>, Memory) {
+    fn setup(
+        responses: Vec<Result<Value, ApiError>>,
+        fallbacks: bool,
+    ) -> (Brain, Arc<Fake>, Memory) {
         let memory = Memory::new(Db::in_memory().unwrap());
         let mut reg = Registry::new();
-        reg.register(Arc::new(MemoryPlugin { memory: memory.clone() })).unwrap();
-        let fake = Arc::new(Fake { responses: StdMutex::new(responses), calls: StdMutex::new(vec![]) });
-        let settings = Settings { anthropic_api_key: "test".into(), fallbacks, ..Default::default() };
-        let brain = Brain::new(Arc::new(RwLock::new(settings)), memory.clone(), reg, fake.clone());
+        reg.register(Arc::new(MemoryPlugin {
+            memory: memory.clone(),
+        }))
+        .unwrap();
+        let fake = Arc::new(Fake {
+            responses: StdMutex::new(responses),
+            calls: StdMutex::new(vec![]),
+        });
+        let settings = Settings {
+            anthropic_api_key: "test".into(),
+            fallbacks,
+            ..Default::default()
+        };
+        let brain = Brain::new(
+            Arc::new(RwLock::new(settings)),
+            memory.clone(),
+            reg,
+            fake.clone(),
+        );
         (brain, fake, memory)
     }
 
@@ -541,9 +686,15 @@ mod tests {
 
     #[tokio::test]
     async fn proactive_nichts_is_silent() {
-        let (brain, _, _) = setup(vec![text("NICHTS"), text("Denk an Mamas Geburtstag.")], true);
+        let (brain, _, _) = setup(
+            vec![text("NICHTS"), text("Denk an Mamas Geburtstag.")],
+            true,
+        );
         assert_eq!(brain.proactive_thought().await, None);
-        assert_eq!(brain.proactive_thought().await.as_deref(), Some("Denk an Mamas Geburtstag."));
+        assert_eq!(
+            brain.proactive_thought().await.as_deref(),
+            Some("Denk an Mamas Geburtstag.")
+        );
     }
 
     #[tokio::test]
@@ -568,10 +719,17 @@ mod tests {
         fn end(&self) {
             self.log.lock().unwrap().push("end".into());
         }
-        fn execute(&self, action: &str, _: &Value) -> Result<crate::computer::ComputerOutput, String> {
+        fn execute(
+            &self,
+            action: &str,
+            _: &Value,
+        ) -> Result<crate::computer::ComputerOutput, String> {
             self.log.lock().unwrap().push(action.into());
             match action {
-                "screenshot" => Ok(crate::computer::ComputerOutput::Image { media_type: "image/jpeg".into(), data_b64: "AA".into() }),
+                "screenshot" => Ok(crate::computer::ComputerOutput::Image {
+                    media_type: "image/jpeg".into(),
+                    data_b64: "AA".into(),
+                }),
                 "left_click" => Err("Klick ging nicht".into()),
                 _ => Ok(crate::computer::ComputerOutput::Text("OK".into())),
             }
@@ -589,55 +747,114 @@ mod tests {
             "stop_reason": "tool_use"
         }));
         let (brain, fake, _) = setup(vec![batch, text("Fertig.")], false);
-        let screen = Arc::new(FakeScreen { log: StdMutex::new(vec![]) });
+        let screen = Arc::new(FakeScreen {
+            log: StdMutex::new(vec![]),
+        });
         let brain = brain.with_computer(screen.clone());
         assert_eq!(brain.ask("Öffne Discord", true).await, "Fertig.");
         // nach dem Fehler beim Klick wird "type" nicht mehr ausgeführt; am Ende wird die Steuerung abgegeben
-        assert_eq!(*screen.log.lock().unwrap(), vec!["begin", "screenshot", "left_click", "end"]);
+        assert_eq!(
+            *screen.log.lock().unwrap(),
+            vec!["begin", "screenshot", "left_click", "end"]
+        );
         let calls = fake.calls.lock().unwrap();
         let body = &calls[1].1;
-        assert!(body["tools"].as_array().unwrap().iter().any(|t| t["type"] == "computer_toolset_20260801"));
+        assert!(body["tools"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|t| t["type"] == "computer_toolset_20260801"));
         let results = &body["messages"].as_array().unwrap()[2]["content"];
         assert_eq!(results[0]["toolset_name"], "computer");
         assert_eq!(results[0]["content"][0]["type"], "image");
         assert_eq!(results[1]["is_error"], true);
-        assert_eq!(results[2]["content"], "Not executed: an earlier computer action in this turn failed.");
+        assert_eq!(
+            results[2]["content"],
+            "Not executed: an earlier computer action in this turn failed."
+        );
     }
 
     #[tokio::test]
     async fn stop_flag_ends_task() {
-        let shot = || Ok(json!({
-            "content": [{"type": "tool_use", "id": "a", "name": "screenshot", "toolset_name": "computer", "input": {}}],
-            "stop_reason": "tool_use"
-        }));
+        let shot = || {
+            Ok(json!({
+                "content": [{"type": "tool_use", "id": "a", "name": "screenshot", "toolset_name": "computer", "input": {}}],
+                "stop_reason": "tool_use"
+            }))
+        };
         // Der Nutzer drückt Esc, während Nova die erste Aktion ausführt
         struct Stopper(Arc<FakeScreen>, StdMutex<Option<Arc<AtomicBool>>>);
         impl ComputerDriver for Stopper {
             fn end(&self) {
                 self.0.end()
             }
-            fn execute(&self, a: &str, i: &Value) -> Result<crate::computer::ComputerOutput, String> {
+            fn execute(
+                &self,
+                a: &str,
+                i: &Value,
+            ) -> Result<crate::computer::ComputerOutput, String> {
                 if let Some(f) = self.1.lock().unwrap().as_ref() {
                     f.store(true, Ordering::SeqCst);
                 }
                 self.0.execute(a, i)
             }
         }
-        let screen = Arc::new(FakeScreen { log: StdMutex::new(vec![]) });
+        let screen = Arc::new(FakeScreen {
+            log: StdMutex::new(vec![]),
+        });
         let stopper = Arc::new(Stopper(screen.clone(), StdMutex::new(None)));
         let (brain, fake, _) = setup(vec![shot(), shot(), text("x")], false);
         let brain = brain.with_computer(stopper.clone());
         *stopper.1.lock().unwrap() = Some(brain.stop_flag());
-        assert_eq!(brain.ask("mach was", true).await, "Okay, ich habe aufgehört.");
+        assert_eq!(
+            brain.ask("mach was", true).await,
+            "Okay, ich habe aufgehört."
+        );
         assert_eq!(*screen.log.lock().unwrap(), vec!["screenshot", "end"]);
         assert_eq!(fake.calls.lock().unwrap().len(), 1);
     }
 
     #[tokio::test]
+    async fn consolidate_saves_and_starts_fresh() {
+        let save = Ok(json!({
+            "content": [{"type": "tool_use", "id": "t", "name": "fakt_merken", "input": {"inhalt": "Discord-Name ist varo"}}],
+            "stop_reason": "tool_use"
+        }));
+        let (brain, fake, memory) = setup(vec![text("Okay"), save, text("OK"), text("Hi")], true);
+        brain.ask("Mein Discord-Name ist varo", true).await;
+        brain.consolidate().await;
+        assert_eq!(memory.search("Discord").unwrap().len(), 1);
+        brain.ask("Hallo", true).await;
+        {
+            let calls = fake.calls.lock().unwrap();
+            assert!(
+                calls[1].1["messages"].as_array().unwrap().last().unwrap()["content"]
+                    .as_str()
+                    .unwrap()
+                    .contains("sichere")
+            );
+            // danach neues Gespräch
+            assert_eq!(calls[3].1["messages"].as_array().unwrap().len(), 1);
+        }
+        // leeres Gespräch: nichts zu sichern, kein Aufruf
+        let (b2, f2, _) = setup(vec![], true);
+        b2.consolidate().await;
+        assert!(f2.calls.lock().unwrap().is_empty());
+    }
+
+    #[tokio::test]
     async fn missing_key_is_explained() {
         let memory = Memory::new(Db::in_memory().unwrap());
-        let fake = Arc::new(Fake { responses: StdMutex::new(vec![]), calls: StdMutex::new(vec![]) });
-        let brain = Brain::new(Arc::new(RwLock::new(Settings::default())), memory, Registry::new(), fake);
+        let fake = Arc::new(Fake {
+            responses: StdMutex::new(vec![]),
+            calls: StdMutex::new(vec![]),
+        });
+        let brain = Brain::new(
+            Arc::new(RwLock::new(Settings::default())),
+            memory,
+            Registry::new(),
+            fake,
+        );
         assert!(brain.ask("hi", true).await.contains("Einstellungen"));
     }
 }

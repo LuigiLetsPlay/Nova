@@ -268,6 +268,8 @@ fn start_scheduler(app: tauri::AppHandle) {
             let state = app.state::<AppState>();
             let settings = state.settings();
             let busy = state.busy.load(Ordering::Relaxed);
+            // Nach 10 Minuten Pause: Gelerntes sichern, dann frisches Gespräch
+            state.brain.consolidate_if_idle(std::time::Duration::from_secs(10 * 60)).await;
             let result = scheduler.tick(Local::now().naive_local(), &settings, &state.memory, &state.calendar, busy);
             for notice in result.notices {
                 let _ = app.emit("nova-notice", notice);
@@ -399,12 +401,31 @@ fn main() {
                 ui_fallback: Arc::new(AtomicBool::new(false)),
             });
 
-            WebviewWindowBuilder::new(app, "main", WebviewUrl::CustomProtocol(ui_url()))
+            let main = WebviewWindowBuilder::new(app, "main", WebviewUrl::CustomProtocol(ui_url()))
                 .title("Nova")
                 .inner_size(1180.0, 760.0)
                 .min_inner_size(820.0, 560.0)
                 .background_color(tauri::window::Color(2, 3, 5, 255))
                 .build()?;
+            // Beim Schließen erst alles Gelernte sichern, dann die ganze App beenden.
+            let close_handle = app.handle().clone();
+            let closing = Arc::new(AtomicBool::new(false));
+            main.on_window_event(move |event| {
+                if let tauri::WindowEvent::CloseRequested { api, .. } = event {
+                    api.prevent_close();
+                    if closing.swap(true, Ordering::SeqCst) {
+                        return;
+                    }
+                    let app = close_handle.clone();
+                    let _ = app.emit("nova-closing", ());
+                    tauri::async_runtime::spawn(async move {
+                        let brain = app.state::<AppState>().brain.clone();
+                        brain.stop();
+                        let _ = tokio::time::timeout(std::time::Duration::from_secs(25), brain.consolidate()).await;
+                        app.exit(0);
+                    });
+                }
+            });
             watch_ui(app.handle().clone());
             // Kleine Leiste, solange Nova den PC steuert. Für Screenshots unsichtbar (content_protected).
             WebviewWindowBuilder::new(app, "control", WebviewUrl::App("control.html".into()))

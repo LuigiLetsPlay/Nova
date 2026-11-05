@@ -24,7 +24,10 @@ impl System for RealSystem {
     fn run(&self, program: &str, args: &[&str]) -> std::io::Result<()> {
         let mut cmd = std::process::Command::new(program);
         cmd.args(args);
-        if let Some(dir) = std::path::Path::new(program).parent().filter(|p| p.is_dir()) {
+        if let Some(dir) = std::path::Path::new(program)
+            .parent()
+            .filter(|p| p.is_dir())
+        {
             cmd.current_dir(dir); // manche Programme (z.B. OBS) brauchen ihren eigenen Ordner
         }
         cmd.spawn().map(|_| ())
@@ -40,11 +43,14 @@ impl System for RealSystem {
 
 pub fn magic_packet(mac: &str) -> Result<Vec<u8>, ToolError> {
     let hex: String = mac.chars().filter(|c| *c != ':' && *c != '-').collect();
-    let valid = hex.len() == 12 && hex.chars().all(|c| c.is_ascii_hexdigit()) && mac.trim().len() == 17;
+    let valid =
+        hex.len() == 12 && hex.chars().all(|c| c.is_ascii_hexdigit()) && mac.trim().len() == 17;
     if !valid {
         return Err(ToolError::new(format!("Ungültige MAC-Adresse: {mac}")));
     }
-    let bytes: Vec<u8> = (0..6).map(|i| u8::from_str_radix(&hex[i * 2..i * 2 + 2], 16).unwrap()).collect();
+    let bytes: Vec<u8> = (0..6)
+        .map(|i| u8::from_str_radix(&hex[i * 2..i * 2 + 2], 16).unwrap())
+        .collect();
     let mut packet = vec![0xFF; 6];
     for _ in 0..16 {
         packet.extend_from_slice(&bytes);
@@ -60,12 +66,18 @@ pub struct PcPlugin {
 impl PcPlugin {
     fn apps(&self) -> std::collections::BTreeMap<String, String> {
         let s = self.settings.read().unwrap_or_else(|e| e.into_inner());
-        s.apps.iter().map(|(k, v)| (k.to_lowercase(), v.clone())).collect()
+        s.apps
+            .iter()
+            .map(|(k, v)| (k.to_lowercase(), v.clone()))
+            .collect()
     }
 
     fn devices(&self) -> std::collections::BTreeMap<String, String> {
         let s = self.settings.read().unwrap_or_else(|e| e.into_inner());
-        s.devices.iter().map(|(k, v)| (k.to_lowercase(), v.clone())).collect()
+        s.devices
+            .iter()
+            .map(|(k, v)| (k.to_lowercase(), v.clone()))
+            .collect()
     }
 }
 
@@ -140,7 +152,11 @@ impl Plugin for PcPlugin {
             }
             "geraet_aufwecken" => {
                 let dev = arg_str(args, "geraet").unwrap_or("");
-                let mac = self.devices().get(&dev.to_lowercase()).cloned().unwrap_or_else(|| dev.to_string());
+                let mac = self
+                    .devices()
+                    .get(&dev.to_lowercase())
+                    .cloned()
+                    .unwrap_or_else(|| dev.to_string());
                 let packet = magic_packet(&mac)?;
                 self.system.send_udp_broadcast(&packet).map_err(io)?;
                 Ok(format!("Weckpaket an {dev} gesendet."))
@@ -160,11 +176,17 @@ impl Plugin for PcPlugin {
                         "Nicht bestätigt. Frag den Nutzer zuerst, ob du wirklich herunterfahren sollst.",
                     ));
                 }
-                let delay = arg_i64(args, "verzoegerung_sekunden").unwrap_or(60).clamp(0, 86_400);
+                let delay = arg_i64(args, "verzoegerung_sekunden")
+                    .unwrap_or(60)
+                    .clamp(0, 86_400);
                 if windows {
-                    self.system.run("shutdown", &["/s", "/t", &delay.to_string()]).map_err(io)?;
+                    self.system
+                        .run("shutdown", &["/s", "/t", &delay.to_string()])
+                        .map_err(io)?;
                 } else {
-                    self.system.run("shutdown", &["-h", &format!("+{}", (delay / 60).max(1))]).map_err(io)?;
+                    self.system
+                        .run("shutdown", &["-h", &format!("+{}", (delay / 60).max(1))])
+                        .map_err(io)?;
                 }
                 Ok(format!("PC fährt in {delay} Sekunden herunter."))
             }
@@ -177,7 +199,11 @@ impl Plugin for PcPlugin {
         let devices: Vec<_> = self.devices().into_keys().collect();
         let mut s = format!(
             "Freigegebene Programme: {}.",
-            if apps.is_empty() { "keine".to_string() } else { apps.join(", ") }
+            if apps.is_empty() {
+                "keine".to_string()
+            } else {
+                apps.join(", ")
+            }
         );
         if !devices.is_empty() {
             s.push_str(&format!(" Weckbare Geräte: {}.", devices.join(", ")));
@@ -199,7 +225,10 @@ mod tests {
             Ok(())
         }
         fn run(&self, p: &str, a: &[&str]) -> std::io::Result<()> {
-            self.0.lock().unwrap().push(format!("run {p} {}", a.join(" ")));
+            self.0
+                .lock()
+                .unwrap()
+                .push(format!("run {p} {}", a.join(" ")));
             Ok(())
         }
         fn send_udp_broadcast(&self, p: &[u8]) -> std::io::Result<()> {
@@ -211,37 +240,62 @@ mod tests {
     fn plugin() -> (PcPlugin, Arc<Fake>) {
         let mut s = Settings::default();
         s.apps.insert("Spotify".into(), "spotify:".into());
-        s.devices.insert("server".into(), "AA:BB:CC:DD:EE:FF".into());
+        s.devices
+            .insert("server".into(), "AA:BB:CC:DD:EE:FF".into());
         let fake = Arc::new(Fake::default());
-        (PcPlugin { settings: Arc::new(RwLock::new(s)), system: fake.clone() }, fake)
+        (
+            PcPlugin {
+                settings: Arc::new(RwLock::new(s)),
+                system: fake.clone(),
+            },
+            fake,
+        )
     }
 
     #[test]
     fn only_whitelisted_apps_and_http() {
         let (p, fake) = plugin();
         assert!(p.context().contains("spotify"));
-        p.handle("programm_starten", &json!({"name": "spotify"})).unwrap();
-        assert!(p.handle("programm_starten", &json!({"name": "cmd /c del"})).is_err());
-        assert!(p.handle("webseite_oeffnen", &json!({"url": "file:///C:/Windows"})).is_err());
-        p.handle("webseite_oeffnen", &json!({"url": "https://youtube.com"})).unwrap();
-        assert_eq!(*fake.0.lock().unwrap(), vec!["open spotify:", "open https://youtube.com"]);
+        p.handle("programm_starten", &json!({"name": "spotify"}))
+            .unwrap();
+        assert!(p
+            .handle("programm_starten", &json!({"name": "cmd /c del"}))
+            .is_err());
+        assert!(p
+            .handle("webseite_oeffnen", &json!({"url": "file:///C:/Windows"}))
+            .is_err());
+        p.handle("webseite_oeffnen", &json!({"url": "https://youtube.com"}))
+            .unwrap();
+        assert_eq!(
+            *fake.0.lock().unwrap(),
+            vec!["open spotify:", "open https://youtube.com"]
+        );
     }
 
     #[test]
     fn shutdown_needs_confirmation() {
         let (p, fake) = plugin();
-        assert!(p.handle("pc_herunterfahren", &json!({"bestaetigt": false})).is_err());
+        assert!(p
+            .handle("pc_herunterfahren", &json!({"bestaetigt": false}))
+            .is_err());
         assert!(fake.0.lock().unwrap().is_empty());
-        p.handle("pc_herunterfahren", &json!({"bestaetigt": true, "verzoegerung_sekunden": 120})).unwrap();
+        p.handle(
+            "pc_herunterfahren",
+            &json!({"bestaetigt": true, "verzoegerung_sekunden": 120}),
+        )
+        .unwrap();
         assert!(fake.0.lock().unwrap()[0].starts_with("run shutdown"));
     }
 
     #[test]
     fn wake_on_lan() {
         let (p, fake) = plugin();
-        p.handle("geraet_aufwecken", &json!({"geraet": "Server"})).unwrap();
+        p.handle("geraet_aufwecken", &json!({"geraet": "Server"}))
+            .unwrap();
         assert_eq!(fake.0.lock().unwrap()[0], "wol 102");
-        assert!(p.handle("geraet_aufwecken", &json!({"geraet": "kaputt"})).is_err());
+        assert!(p
+            .handle("geraet_aufwecken", &json!({"geraet": "kaputt"}))
+            .is_err());
         let pkt = magic_packet("aa-bb-cc-dd-ee-ff").unwrap();
         assert_eq!(&pkt[..6], &[0xFF; 6]);
         assert_eq!(pkt[6], 0xAA);

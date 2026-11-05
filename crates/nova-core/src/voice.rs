@@ -8,7 +8,10 @@ const TTS_URL: &str = "https://api.elevenlabs.io/v1/text-to-speech";
 const STT_URL: &str = "https://api.elevenlabs.io/v1/speech-to-text";
 
 fn client() -> reqwest::Client {
-    reqwest::Client::builder().timeout(Duration::from_secs(60)).build().expect("HTTP-Client")
+    reqwest::Client::builder()
+        .timeout(Duration::from_secs(60))
+        .build()
+        .expect("HTTP-Client")
 }
 
 fn explain(status: u16, body: &str) -> String {
@@ -22,7 +25,10 @@ fn explain(status: u16, body: &str) -> String {
 
 /// Gibt MP3-Bytes zurück.
 pub async fn speak(settings: &Settings, text: &str) -> anyhow::Result<Vec<u8>> {
-    anyhow::ensure!(!settings.elevenlabs_api_key.is_empty(), "Kein ElevenLabs-Schlüssel");
+    anyhow::ensure!(
+        !settings.elevenlabs_api_key.is_empty(),
+        "Kein ElevenLabs-Schlüssel"
+    );
     let resp = client()
         .post(format!("{TTS_URL}/{}", settings.elevenlabs_voice_id))
         .query(&[("output_format", "mp3_44100_128")])
@@ -39,9 +45,20 @@ pub async fn speak(settings: &Settings, text: &str) -> anyhow::Result<Vec<u8>> {
 
 /// Wandelt eine Aufnahme (z.B. audio/webm vom Mikrofon) in Text um.
 pub async fn transcribe(settings: &Settings, audio: Vec<u8>, mime: &str) -> anyhow::Result<String> {
-    anyhow::ensure!(!settings.elevenlabs_api_key.is_empty(), "Kein ElevenLabs-Schlüssel für die Spracherkennung");
-    let ext = if mime.contains("ogg") { "ogg" } else if mime.contains("wav") { "wav" } else { "webm" };
-    let part = multipart::Part::bytes(audio).file_name(format!("aufnahme.{ext}")).mime_str(mime)?;
+    anyhow::ensure!(
+        !settings.elevenlabs_api_key.is_empty(),
+        "Kein ElevenLabs-Schlüssel für die Spracherkennung"
+    );
+    let ext = if mime.contains("ogg") {
+        "ogg"
+    } else if mime.contains("wav") {
+        "wav"
+    } else {
+        "webm"
+    };
+    let part = multipart::Part::bytes(audio)
+        .file_name(format!("aufnahme.{ext}"))
+        .mime_str(mime)?;
     let form = multipart::Form::new()
         .text("model_id", settings.stt_model.clone())
         .text("language_code", settings.language.clone())
@@ -71,7 +88,10 @@ pub struct Voice {
 
 /// Stimmen, die der Schlüssel nutzen darf. "premade" geht auch im Gratis-Tarif.
 pub async fn list_voices(settings: &Settings) -> anyhow::Result<Vec<Voice>> {
-    anyhow::ensure!(!settings.elevenlabs_api_key.is_empty(), "Kein ElevenLabs-Schlüssel");
+    anyhow::ensure!(
+        !settings.elevenlabs_api_key.is_empty(),
+        "Kein ElevenLabs-Schlüssel"
+    );
     let resp = client()
         .get("https://api.elevenlabs.io/v1/voices")
         .header("xi-api-key", &settings.elevenlabs_api_key)
@@ -103,6 +123,8 @@ pub async fn list_voices(settings: &Settings) -> anyhow::Result<Vec<Voice>> {
             }
         })
         .collect();
-    voices.sort_by(|a, b| (a.category != "premade", &a.name).cmp(&(b.category != "premade", &b.name)));
+    voices.sort_by(|a, b| {
+        (a.category != "premade", &a.name).cmp(&(b.category != "premade", &b.name))
+    });
     Ok(voices)
 }

@@ -6,7 +6,13 @@ use rusqlite::params;
 use serde::Serialize;
 
 pub const KINDS: [&str; 4] = ["termin", "geburtstag", "erinnerung", "aufgabe"];
-pub const RECURRENCES: [&str; 5] = ["keine", "taeglich", "woechentlich", "monatlich", "jaehrlich"];
+pub const RECURRENCES: [&str; 5] = [
+    "keine",
+    "taeglich",
+    "woechentlich",
+    "monatlich",
+    "jaehrlich",
+];
 /// Höchstens 30 Tage vorher erinnern.
 pub const MAX_REMIND_MIN: i64 = 60 * 24 * 30;
 /// Verpasste Erinnerungen (App war zu) bis 6 Stunden später nachholen.
@@ -167,7 +173,11 @@ impl Calendar {
         let title = e.title.trim();
         anyhow::ensure!(!title.is_empty(), "Titel fehlt");
         let kind = e.kind.unwrap_or_else(|| "termin".into()).to_lowercase();
-        anyhow::ensure!(KINDS.contains(&kind.as_str()), "Unbekannte Art '{kind}'. Erlaubt: {}", KINDS.join(", "));
+        anyhow::ensure!(
+            KINDS.contains(&kind.as_str()),
+            "Unbekannte Art '{kind}'. Erlaubt: {}",
+            KINDS.join(", ")
+        );
         let mut start = parse_dt(&e.start)?;
         let mut recurrence = e.recurrence.map(|r| r.to_lowercase());
         let mut remind = e.remind_minutes_before;
@@ -219,18 +229,36 @@ impl Calendar {
         let mut out = Vec::new();
         for row in rows {
             let (id, title, start, kind, recurrence, remind, notes) = row?;
-            let Ok(start) = parse_dt(&start) else { continue };
-            out.push(Event { id, title, start, kind, recurrence, remind_minutes_before: remind, notes });
+            let Ok(start) = parse_dt(&start) else {
+                continue;
+            };
+            out.push(Event {
+                id,
+                title,
+                start,
+                kind,
+                recurrence,
+                remind_minutes_before: remind,
+                notes,
+            });
         }
         Ok(out)
     }
 
     pub fn find(&self, text: &str) -> anyhow::Result<Vec<Event>> {
         let needle = text.to_lowercase();
-        Ok(self.events()?.into_iter().filter(|e| e.title.to_lowercase().contains(&needle)).collect())
+        Ok(self
+            .events()?
+            .into_iter()
+            .filter(|e| e.title.to_lowercase().contains(&needle))
+            .collect())
     }
 
-    pub fn occurrences(&self, lo: NaiveDateTime, hi: NaiveDateTime) -> anyhow::Result<Vec<Occurrence>> {
+    pub fn occurrences(
+        &self,
+        lo: NaiveDateTime,
+        hi: NaiveDateTime,
+    ) -> anyhow::Result<Vec<Occurrence>> {
         let mut out = Vec::new();
         for e in self.events()? {
             for start in occurrence_starts(e.start, &e.recurrence, lo, hi) {
@@ -298,13 +326,21 @@ mod tests {
     }
 
     fn ev(title: &str, start: &str) -> NewEvent {
-        NewEvent { title: title.into(), start: start.into(), ..Default::default() }
+        NewEvent {
+            title: title.into(),
+            start: start.into(),
+            ..Default::default()
+        }
     }
 
     #[test]
     fn single_reminder_once() {
         let c = cal();
-        c.add(NewEvent { remind_minutes_before: Some(30), ..ev("Zahnarzt", "2026-11-10T14:00") }).unwrap();
+        c.add(NewEvent {
+            remind_minutes_before: Some(30),
+            ..ev("Zahnarzt", "2026-11-10T14:00")
+        })
+        .unwrap();
         assert!(c.due_reminders(dt("2026-11-10T13:29")).unwrap().is_empty());
         let due = c.due_reminders(dt("2026-11-10T13:30")).unwrap();
         assert_eq!(due.len(), 1);
@@ -315,7 +351,11 @@ mod tests {
     #[test]
     fn missed_reminder_caught_up_within_grace() {
         let c = cal();
-        c.add(NewEvent { remind_minutes_before: Some(0), ..ev("Training", "2026-11-10T18:00") }).unwrap();
+        c.add(NewEvent {
+            remind_minutes_before: Some(0),
+            ..ev("Training", "2026-11-10T18:00")
+        })
+        .unwrap();
         assert_eq!(c.due_reminders(dt("2026-11-10T20:00")).unwrap().len(), 1);
         assert!(c.due_reminders(dt("2026-11-11T09:00")).unwrap().is_empty());
     }
@@ -323,7 +363,11 @@ mod tests {
     #[test]
     fn birthday_yearly_at_nine() {
         let c = cal();
-        c.add(NewEvent { kind: Some("geburtstag".into()), ..ev("Mama", "1975-03-14") }).unwrap();
+        c.add(NewEvent {
+            kind: Some("geburtstag".into()),
+            ..ev("Mama", "1975-03-14")
+        })
+        .unwrap();
         let occ = c.occurrences(dt("2027-01-01"), dt("2028-12-31")).unwrap();
         let starts: Vec<_> = occ.iter().map(|o| o.start).collect();
         assert_eq!(starts, vec![dt("2027-03-14T09:00"), dt("2028-03-14T09:00")]);
@@ -333,20 +377,43 @@ mod tests {
     #[test]
     fn leap_day_birthday() {
         let c = cal();
-        c.add(NewEvent { kind: Some("geburtstag".into()), ..ev("Lea", "2004-02-29") }).unwrap();
+        c.add(NewEvent {
+            kind: Some("geburtstag".into()),
+            ..ev("Lea", "2004-02-29")
+        })
+        .unwrap();
         let occ = c.occurrences(dt("2027-01-01"), dt("2027-12-31")).unwrap();
-        assert_eq!(occ[0].start.date(), NaiveDate::from_ymd_opt(2027, 2, 28).unwrap());
+        assert_eq!(
+            occ[0].start.date(),
+            NaiveDate::from_ymd_opt(2027, 2, 28).unwrap()
+        );
     }
 
     #[test]
     fn daily_weekly_monthly() {
         let c = cal();
-        c.add(NewEvent { recurrence: Some("taeglich".into()), ..ev("Vitamine", "2026-11-01T08:00") }).unwrap();
-        c.add(NewEvent { recurrence: Some("woechentlich".into()), ..ev("Stream", "2026-11-02T20:00") }).unwrap();
-        c.add(NewEvent { recurrence: Some("monatlich".into()), ..ev("Miete", "2026-01-31T10:00") }).unwrap();
+        c.add(NewEvent {
+            recurrence: Some("taeglich".into()),
+            ..ev("Vitamine", "2026-11-01T08:00")
+        })
+        .unwrap();
+        c.add(NewEvent {
+            recurrence: Some("woechentlich".into()),
+            ..ev("Stream", "2026-11-02T20:00")
+        })
+        .unwrap();
+        c.add(NewEvent {
+            recurrence: Some("monatlich".into()),
+            ..ev("Miete", "2026-01-31T10:00")
+        })
+        .unwrap();
         let occ = c.occurrences(dt("2026-11-10"), dt("2026-11-17")).unwrap();
         assert_eq!(occ.iter().filter(|o| o.title == "Vitamine").count(), 7);
-        let stream: Vec<_> = occ.iter().filter(|o| o.title == "Stream").map(|o| o.start).collect();
+        let stream: Vec<_> = occ
+            .iter()
+            .filter(|o| o.title == "Stream")
+            .map(|o| o.start)
+            .collect();
         assert_eq!(stream, vec![dt("2026-11-16T20:00")]);
         let miete: Vec<_> = c
             .occurrences(dt("2026-02-01"), dt("2026-04-01"))
@@ -360,8 +427,18 @@ mod tests {
     #[test]
     fn invalid_input_and_delete() {
         let c = cal();
-        assert!(c.add(NewEvent { kind: Some("party".into()), ..ev("x", "2026-01-01") }).is_err());
-        assert!(c.add(NewEvent { recurrence: Some("stuendlich".into()), ..ev("x", "2026-01-01") }).is_err());
+        assert!(c
+            .add(NewEvent {
+                kind: Some("party".into()),
+                ..ev("x", "2026-01-01")
+            })
+            .is_err());
+        assert!(c
+            .add(NewEvent {
+                recurrence: Some("stuendlich".into()),
+                ..ev("x", "2026-01-01")
+            })
+            .is_err());
         assert!(c.add(ev("x", "kein datum")).is_err());
         let id = c.add(ev("Friseur", "2026-11-12 11:00")).unwrap();
         assert_eq!(c.find("fris").unwrap()[0].id, id);

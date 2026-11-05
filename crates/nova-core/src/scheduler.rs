@@ -35,7 +35,12 @@ pub struct Scheduler {
 
 impl Scheduler {
     pub fn new(now: NaiveDateTime) -> Self {
-        Self { started: now, last_water_note: None, last_proactive: now, water_index: 0 }
+        Self {
+            started: now,
+            last_water_note: None,
+            last_proactive: now,
+            water_index: 0,
+        }
     }
 
     pub fn tick(
@@ -46,7 +51,10 @@ impl Scheduler {
         calendar: &Calendar,
         busy: bool,
     ) -> TickResult {
-        let mut result = TickResult { notices: self.calendar_notices(now, calendar), think: false };
+        let mut result = TickResult {
+            notices: self.calendar_notices(now, calendar),
+            think: false,
+        };
         if settings.is_active_hour(now.hour()) {
             if let Some(n) = self.water_notice(now, settings, memory) {
                 result.notices.push(n);
@@ -62,14 +70,26 @@ impl Scheduler {
         let mut out = Vec::new();
         for occ in calendar.due_reminders(now).unwrap_or_default() {
             let text = if occ.kind == "geburtstag" {
-                format!("Sir, heute hat {} Geburtstag. Vergiss nicht zu gratulieren.", occ.title)
+                format!(
+                    "Sir, heute hat {} Geburtstag. Vergiss nicht zu gratulieren.",
+                    occ.title
+                )
             } else {
                 let minutes = (occ.start - now).num_minutes();
                 if minutes > 90 {
                     if occ.start.date() == now.date() {
-                        format!("Erinnerung: {} um {} Uhr.", occ.title, occ.start.format("%H:%M"))
+                        format!(
+                            "Erinnerung: {} um {} Uhr.",
+                            occ.title,
+                            occ.start.format("%H:%M")
+                        )
                     } else {
-                        format!("Erinnerung: {} am {} um {} Uhr.", occ.title, occ.start.format("%d.%m."), occ.start.format("%H:%M"))
+                        format!(
+                            "Erinnerung: {} am {} um {} Uhr.",
+                            occ.title,
+                            occ.start.format("%d.%m."),
+                            occ.start.format("%H:%M")
+                        )
                     }
                 } else if minutes > 0 {
                     format!("Erinnerung: {} in {minutes} Minuten.", occ.title)
@@ -78,24 +98,43 @@ impl Scheduler {
                 }
             };
             let _ = calendar.mark_notified(&occ);
-            out.push(Notice { kind: if occ.kind == "geburtstag" { "geburtstag" } else { "termin" }.into(), text });
+            out.push(Notice {
+                kind: if occ.kind == "geburtstag" {
+                    "geburtstag"
+                } else {
+                    "termin"
+                }
+                .into(),
+                text,
+            });
         }
         out
     }
 
-    pub fn water_notice(&mut self, now: NaiveDateTime, settings: &Settings, memory: &Memory) -> Option<Notice> {
+    pub fn water_notice(
+        &mut self,
+        now: NaiveDateTime,
+        settings: &Settings,
+        memory: &Memory,
+    ) -> Option<Notice> {
         if settings.water_interval_min <= 0 {
             return None;
         }
         let last_drink = memory
             .get_profile("_letztes_trinken")
             .and_then(|s| NaiveDateTime::parse_from_str(&s, "%Y-%m-%dT%H:%M:%S").ok());
-        let reference = [Some(self.started), last_drink, self.last_water_note].into_iter().flatten().max()?;
+        let reference = [Some(self.started), last_drink, self.last_water_note]
+            .into_iter()
+            .flatten()
+            .max()?;
         if now - reference >= Duration::minutes(settings.water_interval_min) {
             self.last_water_note = Some(now);
             let text = WATER_LINES[self.water_index % WATER_LINES.len()].to_string();
             self.water_index += 1;
-            return Some(Notice { kind: "trinken".into(), text });
+            return Some(Notice {
+                kind: "trinken".into(),
+                text,
+            });
         }
         None
     }
@@ -120,7 +159,11 @@ mod tests {
 
     fn setup() -> (Settings, Memory, Calendar) {
         let db = Db::in_memory().unwrap();
-        let s = Settings { water_interval_min: 60, proactive_interval_min: 30, ..Default::default() };
+        let s = Settings {
+            water_interval_min: 60,
+            proactive_interval_min: 30,
+            ..Default::default()
+        };
         (s, Memory::new(db.clone()), Calendar::new(db))
     }
 
@@ -135,7 +178,8 @@ mod tests {
         assert!(sch.water_notice(dt("2026-11-05T10:30"), &s, &m).is_none());
         assert!(sch.water_notice(dt("2026-11-05T11:01"), &s, &m).is_some());
         assert!(sch.water_notice(dt("2026-11-05T11:30"), &s, &m).is_none());
-        m.set_profile("_letztes_trinken", "2026-11-05T11:40:00").unwrap();
+        m.set_profile("_letztes_trinken", "2026-11-05T11:40:00")
+            .unwrap();
         assert!(sch.water_notice(dt("2026-11-05T12:30"), &s, &m).is_none());
         assert!(sch.water_notice(dt("2026-11-05T12:41"), &s, &m).is_some());
     }
@@ -144,16 +188,29 @@ mod tests {
     fn quiet_hours() {
         let (s, m, c) = setup();
         let mut sch = Scheduler::new(dt("2026-11-05T01:00"));
-        assert_eq!(sch.tick(dt("2026-11-05T03:00"), &s, &m, &c, false), TickResult::default());
+        assert_eq!(
+            sch.tick(dt("2026-11-05T03:00"), &s, &m, &c, false),
+            TickResult::default()
+        );
     }
 
     #[test]
     fn calendar_once_and_birthday() {
         let (_, _, c) = setup();
-        c.add(NewEvent { title: "Meeting".into(), start: "2026-11-10T14:00".into(), remind_minutes_before: Some(10), ..Default::default() })
-            .unwrap();
-        c.add(NewEvent { title: "Mama".into(), start: "1975-03-14".into(), kind: Some("geburtstag".into()), ..Default::default() })
-            .unwrap();
+        c.add(NewEvent {
+            title: "Meeting".into(),
+            start: "2026-11-10T14:00".into(),
+            remind_minutes_before: Some(10),
+            ..Default::default()
+        })
+        .unwrap();
+        c.add(NewEvent {
+            title: "Mama".into(),
+            start: "1975-03-14".into(),
+            kind: Some("geburtstag".into()),
+            ..Default::default()
+        })
+        .unwrap();
         let mut sch = Scheduler::new(dt("2026-11-10T08:00"));
         let n = sch.calendar_notices(dt("2026-11-10T13:50"), &c);
         assert_eq!(n[0].text, "Erinnerung: Meeting in 10 Minuten.");

@@ -5,7 +5,15 @@ use serde::Serialize;
 use serde_json::{json, Value};
 use std::sync::Arc;
 
-pub const CARD_TYPES: [&str; 7] = ["notiz", "liste", "kalender", "gedaechtnis", "ort", "hinweis", "link"];
+pub const CARD_TYPES: [&str; 7] = [
+    "notiz",
+    "liste",
+    "kalender",
+    "gedaechtnis",
+    "ort",
+    "hinweis",
+    "link",
+];
 
 #[derive(Debug, Clone, Default, Serialize, PartialEq)]
 pub struct Card {
@@ -43,7 +51,10 @@ fn slug(s: &str) -> String {
         .chars()
         .map(|c| if c.is_alphanumeric() { c } else { '-' })
         .collect();
-    s.split('-').filter(|p| !p.is_empty()).collect::<Vec<_>>().join("-")
+    s.split('-')
+        .filter(|p| !p.is_empty())
+        .collect::<Vec<_>>()
+        .join("-")
 }
 
 impl Plugin for DisplayPlugin {
@@ -85,7 +96,10 @@ impl Plugin for DisplayPlugin {
             "anzeigen" => {
                 let kind = arg_str(args, "typ").unwrap_or("notiz").to_lowercase();
                 if !CARD_TYPES.contains(&kind.as_str()) {
-                    return Err(ToolError::new(format!("Unbekannter Typ. Erlaubt: {}", CARD_TYPES.join(", "))));
+                    return Err(ToolError::new(format!(
+                        "Unbekannter Typ. Erlaubt: {}",
+                        CARD_TYPES.join(", ")
+                    )));
                 }
                 let title = arg_str(args, "titel").unwrap_or("").to_string();
                 let url = arg_str(args, "url").unwrap_or("").to_string();
@@ -99,10 +113,18 @@ impl Plugin for DisplayPlugin {
                 let items = args
                     .get("punkte")
                     .and_then(Value::as_array)
-                    .map(|a| a.iter().filter_map(|v| v.as_str().map(String::from)).collect())
+                    .map(|a| {
+                        a.iter()
+                            .filter_map(|v| v.as_str().map(String::from))
+                            .collect()
+                    })
                     .unwrap_or_default();
                 let id = arg_str(args, "id").map(slug).unwrap_or_else(|| {
-                    let base = if title.is_empty() { kind.clone() } else { slug(&title) };
+                    let base = if title.is_empty() {
+                        kind.clone()
+                    } else {
+                        slug(&title)
+                    };
                     format!("{kind}-{base}")
                 });
                 let card = Card {
@@ -139,14 +161,27 @@ mod tests {
     fn plugin() -> (DisplayPlugin, Arc<Mutex<Vec<BoardEvent>>>) {
         let events = Arc::new(Mutex::new(Vec::new()));
         let e = events.clone();
-        (DisplayPlugin { emit: Arc::new(move |ev| e.lock().unwrap().push(ev)) }, events)
+        (
+            DisplayPlugin {
+                emit: Arc::new(move |ev| e.lock().unwrap().push(ev)),
+            },
+            events,
+        )
     }
 
     #[test]
     fn shows_and_replaces_by_id() {
         let (p, ev) = plugin();
-        p.handle("anzeigen", &json!({"typ": "liste", "titel": "Einkauf", "punkte": ["Milch", "Eier"]})).unwrap();
-        p.handle("anzeigen", &json!({"typ": "liste", "titel": "Einkauf", "punkte": ["Milch"]})).unwrap();
+        p.handle(
+            "anzeigen",
+            &json!({"typ": "liste", "titel": "Einkauf", "punkte": ["Milch", "Eier"]}),
+        )
+        .unwrap();
+        p.handle(
+            "anzeigen",
+            &json!({"typ": "liste", "titel": "Einkauf", "punkte": ["Milch"]}),
+        )
+        .unwrap();
         let ev = ev.lock().unwrap();
         let ids: Vec<_> = ev
             .iter()
@@ -165,13 +200,28 @@ mod tests {
     #[test]
     fn validates_and_clears() {
         let (p, ev) = plugin();
-        assert!(p.handle("anzeigen", &json!({"typ": "video", "titel": "x"})).is_err());
-        assert!(p.handle("anzeigen", &json!({"typ": "link", "titel": "x", "url": "javascript:alert(1)"})).is_err());
-        assert!(p.handle("anzeigen", &json!({"typ": "ort", "titel": "x"})).is_err());
+        assert!(p
+            .handle("anzeigen", &json!({"typ": "video", "titel": "x"}))
+            .is_err());
+        assert!(p
+            .handle(
+                "anzeigen",
+                &json!({"typ": "link", "titel": "x", "url": "javascript:alert(1)"})
+            )
+            .is_err());
+        assert!(p
+            .handle("anzeigen", &json!({"typ": "ort", "titel": "x"}))
+            .is_err());
         p.handle("karte_entfernen", &json!({})).unwrap();
-        p.handle("karte_entfernen", &json!({"id": "Liste Einkauf"})).unwrap();
+        p.handle("karte_entfernen", &json!({"id": "Liste Einkauf"}))
+            .unwrap();
         let ev = ev.lock().unwrap();
         assert_eq!(ev[0], BoardEvent::Clear);
-        assert_eq!(ev[1], BoardEvent::Remove { id: "liste-einkauf".into() });
+        assert_eq!(
+            ev[1],
+            BoardEvent::Remove {
+                id: "liste-einkauf".into()
+            }
+        );
     }
 }
