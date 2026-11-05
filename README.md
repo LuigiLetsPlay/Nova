@@ -1,21 +1,22 @@
 # Nova – Varos persönlicher KI-Assistent
 
-Nova ist ein Sprachassistent im Stil von J.A.R.V.I.S. mit eigenem animierten Gesicht. Du sagst
+Nova ist ein Sprachassistent im Stil von J.A.R.V.I.S.: minimalistisch, nur zwei Augen mit einem Strahlenkranz, und ein Whiteboard, auf das Nova alles schiebt, was man sehen soll. Du sagst
 **„Nova, …“** (oder drückst die Leertaste), Nova antwortet mit eigener Stimme, merkt sich Dinge über
 dich, führt einen eigenen Kalender, erinnert dich ans Trinken und an Geburtstage und meldet sich von
 selbst, wenn ihm etwas Nützliches einfällt.
 
-**Version 0.2 – Windows-App**, gebaut mit **Rust** und **Tauri**.
+**Version 0.3 – Windows-App**, gebaut mit **Rust** und **Tauri**.
 
 ## Was Nova kann
 
 | Fähigkeit | Wie |
 |---|---|
-| Gesicht | Animiertes Nova-Gesicht: blinzelt, hört zu (grün), denkt (lila), spricht (Mund bewegt sich zur Stimme) |
+| Gesicht | Zwei Augen und ein Strahlenkranz, der mit der Stimme schwingt. Nova blinzelt, schaut sich um, schaut zu neuen Karten und dann wieder zu dir |
+| Whiteboard | Nova schiebt Karten rein: Kalender, Listen, Notizen, Orte (Karte), Hinweise, Links, Gedächtnis |
 | Zuhören | Leertaste / Mikro-Knopf, oder dauerhaft auf „Nova“ hören (Einstellungen → Zuhören) |
 | Denken | Claude (`claude-opus-5-5`) mit eigener Persönlichkeit und Werkzeugen |
 | Stimme | ElevenLabs (Standard: „Adam“, gratis nutzbar). Ohne Schlüssel: Windows-Stimme |
-| Gedächtnis | Merkt sich Vorlieben, Personen, Ziele und deinen aktuellen Fokus – sichtbar im Tab „Gedächtnis“ |
+| Gedächtnis | Merkt sich Vorlieben, Personen, Ziele und deinen aktuellen Fokus (Bildschirm-Symbol oben rechts zeigt es an) |
 | Eigener Kalender | Termine, Geburtstage (jährlich), Erinnerungen, Aufgaben, Wiederholungen |
 | Erinnerungen | Termine vorher, Geburtstage morgens, Trinken alle 60 Min. (einstellbar, mit Ruhezeiten) |
 | Mitdenken | Meldet sich alle ~45 Min. von selbst – aber nur, wenn es etwas Sinnvolles gibt |
@@ -26,8 +27,8 @@ Alle Schlüssel und alles, was Nova über dich weiß, liegen **nur auf deinem PC
 
 ## Installieren
 
-1. `Nova_0.2.0_x64-setup.exe` ausführen (installiert nur für deinen Benutzer, kein Admin nötig).
-2. Nova starten → Tab **Einstellungen**:
+1. `Nova_0.3.0_x64-setup.exe` ausführen (installiert nur für deinen Benutzer, kein Admin nötig).
+2. Nova starten → Zahnrad oben rechts (**Einstellungen**):
    - **Anthropic API-Schlüssel** von <https://console.anthropic.com/> (getrennt vom Claude-Abo, kostet nach Verbrauch)
    - **ElevenLabs API-Schlüssel** von <https://elevenlabs.io/> (für Stimme und Spracherkennung)
    - Mit **„Stimmen anzeigen“** siehst du, welche Stimmen gratis sind.
@@ -68,7 +69,7 @@ crates/nova-core/      Rust-Kern (ohne Oberfläche, voll getestet)
   voice.rs             ElevenLabs: Stimme, Spracherkennung, Stimmenliste
   wakeword.rs          Weckwort „Nova“
   settings.rs          Einstellungen (Schlüssel bleiben lokal)
-  tools/               Fähigkeiten als Plugins: Gedächtnis, Kalender, PC
+  tools/               Fähigkeiten als Plugins: Gedächtnis, Kalender, PC, Whiteboard
 src-tauri/             Tauri-App (Fenster, Befehle für die Oberfläche, Hintergrund-Erinnerungen)
 ui/                    Oberfläche (HTML/CSS/JS, keine Build-Schritte)
 ```

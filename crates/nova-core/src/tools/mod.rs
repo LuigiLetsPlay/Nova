@@ -7,6 +7,7 @@
 //! Claude sieht das neue Werkzeug dann automatisch.
 
 pub mod calendar;
+pub mod display;
 pub mod memory;
 pub mod pc;
 

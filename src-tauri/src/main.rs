@@ -9,7 +9,9 @@ use nova_core::db::Db;
 use nova_core::memory::{Fact, Memory};
 use nova_core::scheduler::{Notice, Scheduler};
 use nova_core::settings::{PublicSettings, Settings};
-use nova_core::tools::{calendar::CalendarPlugin, memory::MemoryPlugin, pc::PcPlugin, pc::RealSystem, Registry};
+use nova_core::tools::{
+    calendar::CalendarPlugin, display::DisplayPlugin, memory::MemoryPlugin, pc::PcPlugin, pc::RealSystem, Registry,
+};
 use nova_core::{voice, wakeword, Brain};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -138,6 +140,15 @@ fn forget_fact(state: State<'_, AppState>, id: i64) -> CmdResult<bool> {
     state.memory.forget(id).map_err(err)
 }
 
+/// Öffnet einen Link von einer Whiteboard-Karte im Standardbrowser (nur https).
+#[tauri::command]
+fn open_url(url: String) -> CmdResult<()> {
+    if !url.to_lowercase().starts_with("https://") {
+        return Err("Nur https-Links".into());
+    }
+    open::that_detached(url).map_err(err)
+}
+
 #[tauri::command]
 fn get_focus(state: State<'_, AppState>) -> Option<String> {
     state.memory.get_profile("aktueller_fokus")
@@ -182,6 +193,12 @@ fn main() {
             registry.register(Arc::new(MemoryPlugin { memory: memory.clone() }))?;
             registry.register(Arc::new(CalendarPlugin { calendar: calendar.clone() }))?;
             registry.register(Arc::new(PcPlugin { settings: settings.clone(), system: Arc::new(RealSystem) }))?;
+            let handle = app.handle().clone();
+            registry.register(Arc::new(DisplayPlugin {
+                emit: Arc::new(move |event| {
+                    let _ = handle.emit("nova-board", event);
+                }),
+            }))?;
             // Hier kommen später weitere Plugins dazu (Garmin, Discord, Videoschnitt, ...)
 
             let brain = Arc::new(Brain::new(
@@ -218,6 +235,7 @@ fn main() {
             list_facts,
             forget_fact,
             get_focus,
+            open_url,
         ])
         .run(tauri::generate_context!())
         .expect("Nova konnte nicht starten");
