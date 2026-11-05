@@ -2,7 +2,7 @@
 
 ## Ausbaustufen
 
-1. **Windows-App (jetzt, v0.2):** Gesicht, Sprache, Gedächtnis, Kalender, Erinnerungen, PC-Steuerung.
+1. **Windows-App (jetzt, v0.3):** Augen + Whiteboard, Sprache, Gedächtnis, Kalender, Erinnerungen, PC-Steuerung.
 2. **Server (24/7):** Der Rust-Kern (`nova-core`) läuft zusätzlich auf einem kleinen Server oder neben
    einem Agent-System wie Hermes, damit Erinnerungen und Aufgaben weiterlaufen, wenn der PC aus ist.
    Der PC wird dann per Wake-on-LAN geweckt.
