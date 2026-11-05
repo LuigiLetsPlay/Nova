@@ -1,6 +1,8 @@
 // Unter Windows kein zusätzliches Konsolenfenster im Release-Build
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod computer;
+
 use base64::Engine;
 use chrono::{Duration, Local};
 use nova_core::brain::{HttpTransport, GREETING};
@@ -9,14 +11,32 @@ use nova_core::db::Db;
 use nova_core::memory::{Fact, Memory};
 use nova_core::scheduler::{Notice, Scheduler};
 use nova_core::settings::{PublicSettings, Settings};
+use nova_core::tools::display::{BoardEvent, Emit};
 use nova_core::tools::{
-    calendar::CalendarPlugin, discord::DiscordPlugin, discord::HttpDiscord, display::DisplayPlugin, memory::MemoryPlugin, pc::PcPlugin, pc::RealSystem, Registry,
+    calendar::CalendarPlugin, discord::DiscordPlugin, discord::HttpDiscord, display::DisplayPlugin, memory::MemoryPlugin,
+    pc::PcPlugin, pc::RealSystem, selfedit, selfedit::SelfEditPlugin, skills, skills::SkillsPlugin, Registry,
 };
 use nova_core::{voice, wakeword, Brain};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, RwLock};
-use tauri::{Emitter, Manager, State};
+use tauri::{Emitter, Manager, State, WebviewUrl, WebviewWindowBuilder};
+
+/// Dateien der eingebauten Oberfläche, die Nova selbst umschreiben darf.
+const UI_FILES: [&str; 3] = ["index.html", "style.css", "app.js"];
+const CSP: &str = "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; \
+media-src 'self' blob: data:; connect-src 'self' ipc: http://ipc.localhost; frame-src https://www.google.com https://maps.google.com";
+
+/// Novas Oberfläche kommt über ein eigenes Protokoll: aus dem App-Ordner, wenn Nova sie verändert hat, sonst das Original.
+fn ui_url() -> tauri::Url {
+    let url = if cfg!(windows) { "http://nova.localhost/index.html" } else { "nova://localhost/index.html" };
+    url.parse().expect("gültige URL")
+}
+
+fn bundled_ui_url() -> tauri::Url {
+    let url = if cfg!(windows) { "http://tauri.localhost/index.html" } else { "tauri://localhost/index.html" };
+    url.parse().expect("gültige URL")
+}
 
 struct AppState {
     settings: Arc<RwLock<Settings>>,
@@ -25,6 +45,12 @@ struct AppState {
     calendar: Calendar,
     brain: Arc<Brain>,
     busy: Arc<AtomicBool>,
+    data_dir: PathBuf,
+    /// Nova steuert gerade den PC
+    control_active: Arc<AtomicBool>,
+    /// Die Oberfläche hat sich gemeldet (sonst Rückfall aufs Original)
+    ui_ready: Arc<AtomicBool>,
+    ui_fallback: Arc<AtomicBool>,
 }
 
 impl AppState {
@@ -149,6 +175,84 @@ fn open_url(url: String) -> CmdResult<()> {
     open::that_detached(url).map_err(err)
 }
 
+/// Esc-Taste oder Stopp-Knopf: Nova hört sofort mit dem aktuellen Vorhaben auf.
+#[tauri::command]
+fn stop_nova(state: State<'_, AppState>) {
+    state.brain.stop();
+}
+
+/// Der Nutzer klickt „Freigeben“ / „Übernehmen“ auf dem Whiteboard. Claude selbst kann das nicht auslösen.
+#[tauri::command]
+fn approve_change(app: tauri::AppHandle, state: State<'_, AppState>, kind: String, name: String) -> CmdResult<()> {
+    if state.control_active.load(Ordering::SeqCst) {
+        return Err("Nicht, während Nova den PC steuert.".into());
+    }
+    match kind.as_str() {
+        "faehigkeit" => skills::approve(&state.data_dir.join("faehigkeiten"), &name).map_err(err),
+        "oberflaeche" => {
+            selfedit::approve(&state.data_dir.join("oberflaeche")).map_err(err)?;
+            let _ = app.emit("nova-reload", ());
+            Ok(())
+        }
+        _ => Err("Unbekannt".into()),
+    }
+}
+
+#[tauri::command]
+fn reject_change(state: State<'_, AppState>, kind: String, name: String) -> CmdResult<()> {
+    match kind.as_str() {
+        "faehigkeit" => skills::reject(&state.data_dir.join("faehigkeiten"), &name).map_err(err),
+        "oberflaeche" => selfedit::reject(&state.data_dir.join("oberflaeche")).map_err(err),
+        _ => Err("Unbekannt".into()),
+    }
+}
+
+/// Oberfläche komplett aufs Original zurücksetzen (Notausgang in den Einstellungen).
+#[tauri::command]
+fn reset_ui(app: tauri::AppHandle, state: State<'_, AppState>) -> CmdResult<()> {
+    selfedit::reset(&state.data_dir.join("oberflaeche"), false).map_err(err)?;
+    reload_ui(app);
+    Ok(())
+}
+
+/// Lädt die (evtl. von Nova veränderte) Oberfläche neu.
+#[tauri::command]
+fn reload_ui(app: tauri::AppHandle) {
+    if let Some(main) = app.get_webview_window("main") {
+        let _ = main.navigate(ui_url());
+        watch_ui(app.clone());
+    }
+}
+
+/// Die Oberfläche meldet sich. Gibt einen Hinweis zurück, falls sie vorher kaputt war.
+#[tauri::command]
+fn ui_ready(state: State<'_, AppState>) -> Option<String> {
+    log::info!("Oberfläche hat sich gemeldet");
+    state.ui_ready.store(true, Ordering::SeqCst);
+    state
+        .ui_fallback
+        .swap(false, Ordering::SeqCst)
+        .then(|| "Meine geänderte Oberfläche hat nicht geladen, deshalb siehst du gerade das Original. Sag mir, was ich reparieren soll, oder setz sie in den Einstellungen zurück.".into())
+}
+
+/// Meldet sich die Oberfläche nicht innerhalb von 12 Sekunden, laden wir das eingebaute Original.
+fn watch_ui(app: tauri::AppHandle) {
+    let state = app.state::<AppState>();
+    state.ui_ready.store(false, Ordering::SeqCst);
+    let ready = state.ui_ready.clone();
+    let fallback = state.ui_fallback.clone();
+    tauri::async_runtime::spawn(async move {
+        tokio::time::sleep(std::time::Duration::from_secs(12)).await;
+        if !ready.load(Ordering::SeqCst) {
+            log::warn!("Oberfläche hat sich nicht gemeldet, lade das Original");
+            fallback.store(true, Ordering::SeqCst);
+            if let Some(main) = app.get_webview_window("main") {
+                let _ = main.navigate(bundled_ui_url());
+            }
+        }
+    });
+}
+
 #[tauri::command]
 fn get_focus(state: State<'_, AppState>) -> Option<String> {
     state.memory.get_profile("aktueller_fokus")
@@ -180,6 +284,34 @@ fn main() {
     env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("warn")).init();
 
     tauri::Builder::default()
+        .register_uri_scheme_protocol("nova", |ctx, request| {
+            let app = ctx.app_handle();
+            let file = request.uri().path().trim_start_matches('/');
+            let file = if file.is_empty() { "index.html" } else { file };
+            let ui_dir = app.path().app_data_dir().map(|d| d.join("oberflaeche")).unwrap_or_default();
+            let resolver = app.asset_resolver();
+            let bundled = |f: &str| resolver.get(f.to_string()).map(|a| a.bytes);
+            let builder = tauri::http::Response::builder();
+            match selfedit::serve(&ui_dir, &bundled, file) {
+                Some(bytes) => {
+                    let mime = match file.rsplit('.').next().unwrap_or("") {
+                        "html" => "text/html; charset=utf-8",
+                        "css" => "text/css; charset=utf-8",
+                        "js" => "text/javascript; charset=utf-8",
+                        "svg" => "image/svg+xml",
+                        "json" => "application/json",
+                        _ => "application/octet-stream",
+                    };
+                    builder
+                        .header("Content-Type", mime)
+                        .header("Content-Security-Policy", CSP)
+                        .header("Cache-Control", "no-store")
+                        .body(bytes)
+                }
+                None => builder.status(404).body(Vec::new()),
+            }
+            .unwrap_or_default()
+        })
         .setup(|app| {
             let data_dir = app.path().app_data_dir()?;
             std::fs::create_dir_all(&data_dir)?;
@@ -194,20 +326,42 @@ fn main() {
             registry.register(Arc::new(CalendarPlugin { calendar: calendar.clone() }))?;
             registry.register(Arc::new(PcPlugin { settings: settings.clone(), system: Arc::new(RealSystem) }))?;
             let handle = app.handle().clone();
-            registry.register(Arc::new(DisplayPlugin {
-                emit: Arc::new(move |event| {
-                    let _ = handle.emit("nova-board", event);
-                }),
-            }))?;
+            let emit: Emit = Arc::new(move |event: BoardEvent| {
+                let _ = handle.emit("nova-board", event);
+            });
+            registry.register(Arc::new(DisplayPlugin { emit: emit.clone() }))?;
             registry.register(Arc::new(DiscordPlugin { settings: settings.clone(), api: Arc::new(HttpDiscord::default()) }))?;
-            // Hier kommen später weitere Plugins dazu (Garmin, Discord, Videoschnitt, ...)
+            // Selbsterweiterung: eigene Fähigkeiten (Skripte) und eigenes Aussehen/Verhalten
+            registry.register(Arc::new(SkillsPlugin {
+                dir: data_dir.join("faehigkeiten"),
+                runner: Arc::new(skills::PowerShell),
+                emit: emit.clone(),
+                settings: settings.clone(),
+            }))?;
+            let resolver_handle = app.handle().clone();
+            let reload_handle = app.handle().clone();
+            registry.register(Arc::new(SelfEditPlugin {
+                ui_dir: data_dir.join("oberflaeche"),
+                bundled_files: UI_FILES.iter().map(|s| s.to_string()).collect(),
+                bundled: Arc::new(move |f| resolver_handle.asset_resolver().get(f.to_string()).map(|a| a.bytes)),
+                emit,
+                reload: Arc::new(move || {
+                    let _ = reload_handle.emit("nova-reload", ());
+                }),
+                memory: memory.clone(),
+                settings: settings.clone(),
+                settings_path: settings_path.clone(),
+            }))?;
 
-            let brain = Arc::new(Brain::new(
-                settings.clone(),
-                memory.clone(),
-                registry,
-                Arc::new(HttpTransport::default()),
-            ));
+            let brain = Brain::new(settings.clone(), memory.clone(), registry, Arc::new(HttpTransport::default()));
+            let control_active = Arc::new(AtomicBool::new(false));
+            let stop = brain.stop_flag();
+            let brain = Arc::new(brain.with_computer(Arc::new(computer::Control {
+                app: app.handle().clone(),
+                stop,
+                active: control_active.clone(),
+                own_escape: Arc::new(AtomicBool::new(false)),
+            })));
             app.manage(AppState {
                 settings,
                 settings_path,
@@ -215,7 +369,33 @@ fn main() {
                 calendar,
                 brain,
                 busy: Arc::new(AtomicBool::new(false)),
+                data_dir: data_dir.clone(),
+                control_active,
+                ui_ready: Arc::new(AtomicBool::new(false)),
+                ui_fallback: Arc::new(AtomicBool::new(false)),
             });
+
+            WebviewWindowBuilder::new(app, "main", WebviewUrl::CustomProtocol(ui_url()))
+                .title("Nova")
+                .inner_size(1180.0, 760.0)
+                .min_inner_size(820.0, 560.0)
+                .background_color(tauri::window::Color(2, 3, 5, 255))
+                .build()?;
+            watch_ui(app.handle().clone());
+            // Kleine Leiste, solange Nova den PC steuert. Für Screenshots unsichtbar (content_protected).
+            WebviewWindowBuilder::new(app, "control", WebviewUrl::App("control.html".into()))
+                .title("Nova steuert")
+                .inner_size(420.0, 44.0)
+                .decorations(false)
+                .resizable(false)
+                .always_on_top(true)
+                .skip_taskbar(true)
+                .focused(false)
+                .visible(false)
+                .content_protected(true)
+                .background_color(tauri::window::Color(14, 17, 23, 255))
+                .build()?;
+
             start_scheduler(app.handle().clone());
             Ok(())
         })
@@ -237,6 +417,12 @@ fn main() {
             forget_fact,
             get_focus,
             open_url,
+            stop_nova,
+            approve_change,
+            reject_change,
+            reset_ui,
+            reload_ui,
+            ui_ready,
         ])
         .run(tauri::generate_context!())
         .expect("Nova konnte nicht starten");

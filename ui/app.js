@@ -245,7 +245,7 @@ async function send(text) {
 // Whiteboard
 // ---------------------------------------------------------------------------
 const cardsEl = $("#cards");
-const KICKER = { notiz: "Notiz", liste: "Liste", kalender: "Kalender", gedaechtnis: "Gedächtnis", ort: "Ort", hinweis: "Hinweis", link: "Link" };
+const KICKER = { notiz: "Notiz", liste: "Liste", kalender: "Kalender", gedaechtnis: "Gedächtnis", ort: "Ort", hinweis: "Hinweis", link: "Link", faehigkeit: "Neue Fähigkeit", aenderung: "Nova verändert sich" };
 const REC = { taeglich: "täglich", woechentlich: "wöchentlich", monatlich: "monatlich", jaehrlich: "jährlich" };
 const DAY_FMT = new Intl.DateTimeFormat("de-DE", { weekday: "long", day: "numeric", month: "long" });
 
@@ -423,12 +423,38 @@ async function fillCard(node, card, body) {
     case "kalender":
       await fillCalendar(body, Number(node.dataset.days) || 7);
       break;
+    case "faehigkeit":
+      fillApproval(body, card, "faehigkeit", card.url, "Freigeben");
+      break;
+    case "aenderung":
+      fillApproval(body, card, "oberflaeche", "", "Übernehmen");
+      break;
     case "gedaechtnis":
       await fillMemory(body);
       break;
     default:
       body.append(el("div", "body", card.text || ""));
   }
+}
+
+/** Nova hat sich selbst etwas geschrieben: der Nutzer gibt es mit einem Klick frei (nur hier, nie Nova selbst). */
+function fillApproval(body, card, kind, name, okLabel) {
+  body.append(el("div", "body", card.text || ""));
+  if (card.code) {
+    const details = el("details", "code");
+    details.append(el("summary", "", "Code ansehen"), el("pre", "", card.code));
+    body.append(details);
+  }
+  const row = el("div", "actions");
+  const ok = el("button", "primary", okLabel);
+  const no = el("button", "ghost", "Verwerfen");
+  const done = (msg) => { toast(msg, 3000); removeCard(card.id); };
+  ok.onclick = () => invoke("approve_change", { kind, name })
+    .then(() => done(kind === "faehigkeit" ? "Freigegeben. Nova kann sie jetzt benutzen." : "Übernommen."))
+    .catch((e) => toast(String(e)));
+  no.onclick = () => invoke("reject_change", { kind, name }).then(() => done("Verworfen.")).catch((e) => toast(String(e)));
+  row.append(no, ok);
+  body.append(row);
 }
 
 async function fillCalendar(body, days) {
@@ -717,6 +743,7 @@ document.addEventListener("keydown", (e) => {
   } else if (e.key === "Escape") {
     $("#settings").classList.remove("open");
     inputEl.blur();
+    if (state === "thinking") invoke("stop_nova").catch(() => {});
   } else if (!typing && e.key.length === 1 && !e.ctrlKey && !e.metaKey && !e.altKey) {
     inputEl.focus(); // einfach lostippen
   }
@@ -803,6 +830,8 @@ $("#settings-form").addEventListener("submit", async (e) => {
     proactive_interval_min: num("proactive_interval_min"),
     active_from: num("active_from"),
     active_to: num("active_to"),
+    computer_use: f.computer_use.checked,
+    skills_auto_approve: f.skills_auto_approve.checked,
     apps: linesToMap(f.apps.value),
     devices: linesToMap(f.devices.value),
   };
@@ -845,6 +874,31 @@ $("#btn-voices").addEventListener("click", async () => {
 });
 
 // ---------------------------------------------------------------------------
+// Nova steuert den PC / verändert sich selbst
+// ---------------------------------------------------------------------------
+listen("nova-control", (e) => {
+  statusEl.textContent = e.payload ? "steuert den PC · Esc stoppt" : STATUS[state]();
+});
+listen("nova-stopped", () => toast("Gestoppt.", 2500));
+
+// Neue Oberfläche übernommen: neu laden, sobald Nova fertig gesprochen hat.
+let reloadPending = false;
+listen("nova-reload", async () => {
+  if (reloadPending) return;
+  reloadPending = true;
+  while (state !== "idle") await sleep(300);
+  await sleep(600);
+  try { sessionStorage.setItem("nova-reloaded", "1"); } catch {}
+  invoke("reload_ui");
+});
+
+$("#btn-reset-ui").addEventListener("click", async () => {
+  if (!confirm("Novas Aussehen auf das Original zurücksetzen?")) return;
+  try { sessionStorage.setItem("nova-reloaded", "1"); } catch {}
+  await invoke("reset_ui").catch((e) => toast(String(e)));
+});
+
+// ---------------------------------------------------------------------------
 // Start
 // ---------------------------------------------------------------------------
 function tickClock() {
@@ -865,6 +919,10 @@ async function greet() {
 }
 
 async function start() {
+  // Melden, dass die Oberfläche läuft (sonst lädt die App nach ein paar Sekunden das Original)
+  const broken = await invoke("ui_ready").catch(() => null);
+  let reloaded = false;
+  try { reloaded = sessionStorage.getItem("nova-reloaded") === "1"; sessionStorage.removeItem("nova-reloaded"); } catch {}
   resizeCanvas();
   requestAnimationFrame(drawEyes);
   tickClock();
@@ -880,7 +938,12 @@ async function start() {
     caption("nova", `Hallo ${settings.user_name}. Ich bin Nova. Trag rechts deinen Anthropic-Schlüssel ein, dann kann ich loslegen.`);
     return;
   }
-  await greet();
+  if (broken) {
+    caption("nova", broken);
+    say(broken);
+  } else if (!reloaded) {
+    await greet();
+  }
   if (settings.listen_mode === "immer") runAlwaysListening();
 }
 

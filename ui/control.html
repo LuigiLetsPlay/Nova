@@ -1,0 +1,28 @@
+<!doctype html>
+<html lang="de">
+<head>
+  <meta charset="utf-8" />
+  <title>Nova steuert</title>
+  <style>
+    html, body { margin: 0; height: 100%; background: #0e1117; color: #e9f3ff; overflow: hidden; user-select: none;
+      font: 13px "Segoe UI Variable Text", "Segoe UI", system-ui, sans-serif; }
+    .bar { height: 100%; display: flex; align-items: center; gap: 12px; padding: 0 8px 0 16px; box-sizing: border-box;
+      border: 1px solid rgba(127, 232, 255, 0.35); border-radius: 12px; }
+    .dot { width: 9px; height: 9px; border-radius: 50%; background: #7fe8ff; box-shadow: 0 0 10px #7fe8ff;
+      animation: pulse 1.4s ease-in-out infinite; }
+    @keyframes pulse { 50% { opacity: 0.35; } }
+    .text { flex: 1; }
+    .text small { color: rgba(233, 243, 255, 0.45); margin-left: 6px; }
+    button { background: #ff6b84; color: #05070a; border: 0; border-radius: 8px; padding: 6px 14px; font: inherit;
+      font-weight: 600; cursor: pointer; }
+  </style>
+</head>
+<body>
+  <div class="bar">
+    <span class="dot"></span>
+    <span class="text">Nova steuert deinen PC <small>Esc stoppt</small></span>
+    <button id="stop">Stopp</button>
+  </div>
+  <script src="control.js"></script>
+</body>
+</html>

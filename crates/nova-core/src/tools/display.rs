@@ -7,7 +7,7 @@ use std::sync::Arc;
 
 pub const CARD_TYPES: [&str; 7] = ["notiz", "liste", "kalender", "gedaechtnis", "ort", "hinweis", "link"];
 
-#[derive(Debug, Clone, Serialize, PartialEq)]
+#[derive(Debug, Clone, Default, Serialize, PartialEq)]
 pub struct Card {
     /// Gleiche ID ersetzt eine vorhandene Karte (z.B. Einkaufsliste aktualisieren)
     pub id: String,
@@ -19,6 +19,8 @@ pub struct Card {
     pub place: String,
     pub url: String,
     pub days: i64,
+    /// Für Fähigkeiten: der Code, den der Nutzer freigeben soll
+    pub code: String,
 }
 
 #[derive(Debug, Clone, Serialize, PartialEq)]
@@ -112,6 +114,7 @@ impl Plugin for DisplayPlugin {
                     place,
                     url,
                     days: arg_i64(args, "tage").unwrap_or(7).clamp(1, 60),
+                    code: String::new(),
                 };
                 (self.emit)(BoardEvent::Show(card));
                 Ok(format!("Karte angezeigt (id {id})."))

@@ -32,6 +32,11 @@ pub struct Settings {
     /// Token des eigenen Discord-Bots (discord.com/developers)
     pub discord_bot_token: String,
 
+    /// Nova darf den Bildschirm sehen und Maus/Tastatur bedienen
+    pub computer_use: bool,
+    /// Neue, selbst geschriebene Fähigkeiten ohne Klick auf „Freigeben“ benutzen
+    pub skills_auto_approve: bool,
+
     /// Programme, die Nova starten darf: Name -> Pfad/Befehl
     pub apps: BTreeMap<String, String>,
     /// Geräte für Wake-on-LAN: Name -> MAC-Adresse
@@ -55,6 +60,8 @@ impl Default for Settings {
             wake_word: "nova".into(),
             listen_mode: "taste".into(),
             discord_bot_token: String::new(),
+            computer_use: true,
+            skills_auto_approve: false,
             water_interval_min: 60,
             proactive_interval_min: 45,
             active_from: 8,

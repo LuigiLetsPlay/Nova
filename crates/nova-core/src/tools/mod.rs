@@ -11,6 +11,8 @@ pub mod discord;
 pub mod display;
 pub mod memory;
 pub mod pc;
+pub mod selfedit;
+pub mod skills;
 
 use serde_json::{json, Value};
 use std::collections::HashMap;
@@ -104,7 +106,11 @@ impl Registry {
 
     /// Führt ein Werkzeug aus: (Ergebnis, ist_fehler). Ein Absturz im Plugin reißt Nova nicht mit.
     pub async fn call(&self, tool: &str, args: &Value) -> (String, bool) {
-        let Some(&idx) = self.by_tool.get(tool) else {
+        // Feste Werkzeuge stehen in der Tabelle; dynamische (z.B. selbst geschriebene Fähigkeiten) werden gesucht.
+        let idx = self.by_tool.get(tool).copied().or_else(|| {
+            self.plugins.iter().position(|p| p.tools().iter().any(|t| t["name"] == tool))
+        });
+        let Some(idx) = idx else {
             return (format!("Unbekanntes Werkzeug: {tool}"), true);
         };
         let plugin = self.plugins[idx].clone();

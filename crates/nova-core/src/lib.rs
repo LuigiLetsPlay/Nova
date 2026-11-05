@@ -2,6 +2,7 @@
 
 pub mod brain;
 pub mod calendar;
+pub mod computer;
 pub mod db;
 pub mod memory;
 pub mod scheduler;

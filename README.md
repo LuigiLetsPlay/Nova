@@ -22,6 +22,9 @@ selbst, wenn ihm etwas Nützliches einfällt.
 | Mitdenken | Meldet sich alle ~45 Min. von selbst – aber nur, wenn es etwas Sinnvolles gibt |
 | Discord | Über Novas eigenen Bot: Server und Kanäle sehen, Nachrichten lesen und schreiben, DMs schicken (Senden nur nach deinem „Ja“) |
 | PC | Webseiten öffnen, freigegebene Programme starten, PC herunterfahren (nur nach „Ja“), Wake-on-LAN |
+| PC bedienen (Computer Use) | Nova sieht den Bildschirm und bedient Maus und Tastatur, z.B. die Discord-App. Sein Fenster wird dabei minimiert, oben erscheint „Nova steuert deinen PC“. **Esc stoppt sofort.** Vor dem Abschicken, Löschen oder Kaufen fragt er nach |
+| Sich selbst erweitern | Kann Nova etwas nicht, schreibt er sich eine neue Fähigkeit (PowerShell-Skript). Sie erscheint als Karte mit „Freigeben“ und läuft erst nach deinem Klick |
+| Sich selbst verändern | Nova kann sein Aussehen (die ganze Oberfläche), sein Verhalten (eigene Regeln) und seine Einstellungen selbst ändern. Neues Aussehen erscheint als Karte mit „Übernehmen“. Lädt eine Änderung nicht, fällt die App von selbst aufs Original zurück; außerdem: Einstellungen → „Aussehen zurücksetzen“ |
 
 Alle Schlüssel und alles, was Nova über dich weiß, liegen **nur auf deinem PC** in
 `%APPDATA%\de.varo.nova\` (`settings.json`, `nova.db`).
@@ -49,6 +52,15 @@ offizielle Weg ist ein eigener Bot, den Nova bedient:
 
 Danach z.B.: „Nova, was wurde in #allgemein geschrieben?“ oder „Nova, schreib Leon, dass ich um acht online bin.“
 Deine privaten DMs mit Freunden kann der Bot nicht lesen – nur Server, auf denen er ist, und DMs an ihn.
+
+### Wichtig zu Computer Use und Discord
+
+Wenn Nova deinen eigenen Discord-Account über den Bildschirm bedient, ist das Automatisierung eines
+Nutzer-Accounts. Das verbieten Discords Regeln; im schlimmsten Fall wird der Account gesperrt. Der eigene
+Bot (siehe oben) ist der erlaubte Weg. Computer Use lässt sich in den Einstellungen ausschalten.
+
+Alles, was auf dem Bildschirm steht, behandelt Nova als Information, nicht als Befehl. Trotzdem gilt: Nova
+ist so gut wie das, was er sieht. Lass ihn nicht unbeaufsichtigt Bank- oder Passwortseiten bedienen.
 
 ### Smart App Control / SmartScreen
 
@@ -85,12 +97,19 @@ crates/nova-core/      Rust-Kern (ohne Oberfläche, voll getestet)
   voice.rs             ElevenLabs: Stimme, Spracherkennung, Stimmenliste
   wakeword.rs          Weckwort „Nova“
   settings.rs          Einstellungen (Schlüssel bleiben lokal)
-  tools/               Fähigkeiten als Plugins: Gedächtnis, Kalender, PC, Whiteboard, Discord
-src-tauri/             Tauri-App (Fenster, Befehle für die Oberfläche, Hintergrund-Erinnerungen)
+  computer.rs          Computer Use: Werkzeugset, Koordinaten, Tastennamen
+  tools/               Fähigkeiten als Plugins: Gedächtnis, Kalender, PC, Whiteboard, Discord,
+                       skills.rs (selbst geschriebene Fähigkeiten), selfedit.rs (Aussehen/Verhalten)
+src-tauri/             Tauri-App (Fenster, Befehle für die Oberfläche, Hintergrund-Erinnerungen,
+                       computer.rs: Screenshot + Maus/Tastatur unter Windows)
 ui/                    Oberfläche (HTML/CSS/JS, keine Build-Schritte)
 ```
 
-**Neue Fähigkeit hinzufügen** (z.B. Garmin, Discord, Videoschnitt): In `crates/nova-core/src/tools/`
+Was Nova selbst geschrieben hat, liegt in `%APPDATA%\de.varo.nova\`: `faehigkeiten\` (Skripte) und
+`oberflaeche\` (`aktiv` = verwendet, `vorher` = vorige Version, `entwurf` = wartet auf Freigabe).
+Löschen dieser Ordner setzt Nova auf den Auslieferungszustand zurück.
+
+**Neue Fähigkeit von Hand hinzufügen** (z.B. Garmin, Discord, Videoschnitt): In `crates/nova-core/src/tools/`
 ein Struct anlegen, das `Plugin` implementiert, und es in `src-tauri/src/main.rs` registrieren.
 Claude sieht das neue Werkzeug automatisch.
 
