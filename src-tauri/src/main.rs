@@ -19,6 +19,7 @@ use nova_core::tools::{
     pc::PcPlugin, pc::RealSystem, selfedit, selfedit::SelfEditPlugin, skills, skills::SkillsPlugin, Registry,
 };
 use nova_core::handy::{self, Device, Handy, HandyPlugin};
+use nova_core::link::{self, Link, LinkHost};
 use nova_core::{voice, wakeword, Brain};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -56,6 +57,43 @@ struct AppState {
     ui_fallback: Arc<AtomicBool>,
     /// Lebt Nova gerade auf dem Handy?
     handy: Arc<Handy>,
+    /// Verbindung zur Nova-App auf dem Handy
+    link: Arc<Link>,
+}
+
+/// Die Handy-App holt Nova zu sich, schickt ihn zurück oder gibt Aufträge für den PC.
+struct PhoneHost {
+    app: tauri::AppHandle,
+}
+
+#[async_trait::async_trait]
+impl LinkHost for PhoneHost {
+    fn location(&self) -> Device {
+        self.app.state::<AppState>().handy.device()
+    }
+
+    fn since(&self) -> i64 {
+        self.app.state::<AppState>().handy.since()
+    }
+
+    async fn switch(&self, to: Device) -> String {
+        let state = self.app.state::<AppState>();
+        state.handy.set_location(to);
+        let _ = self.app.emit("nova-location", if to == Device::Handy { "handy" } else { "pc" });
+        let app = self.app.clone();
+        let _ = self.app.run_on_main_thread(move || place_home(&app));
+        if to == Device::Pc { "Bin wieder am PC.".into() } else { "Bin auf deinem Handy.".into() }
+    }
+
+    async fn ask(&self, text: &str) -> String {
+        self.app.state::<AppState>().brain.ask(text, true).await
+    }
+}
+
+/// Code zum Koppeln der Nova-App (Einstellungen → Handy).
+#[tauri::command]
+fn pair_phone(state: State<'_, AppState>) -> String {
+    state.link.start_pairing()
 }
 
 /// Novas Zuhause am PC: klein in der linken oberen Ecke des gewählten Bildschirms, immer im Vordergrund –
@@ -164,10 +202,26 @@ fn get_location(state: State<'_, AppState>) -> &'static str {
 /// Solange Nova auf dem Handy lebt: alle 3 Sekunden neue Nachrichten holen und beantworten.
 fn start_handy_loop(app: tauri::AppHandle) {
     tauri::async_runtime::spawn(async move {
+        // Wie lange die Nova-App schon schweigt, während Nova angeblich auf dem Handy lebt
+        let mut silent_since: Option<std::time::Instant> = None;
         loop {
             tokio::time::sleep(std::time::Duration::from_secs(3)).await;
             let state = app.state::<AppState>();
             if state.handy.device() != Device::Handy {
+                silent_since = None;
+                continue;
+            }
+            if state.handy.app_mode() {
+                // Handy aus oder weg? Nach zwei Minuten kommt Nova zurück an den PC, statt nirgends zu sein.
+                if state.link.phone_alive() {
+                    silent_since = None;
+                } else if silent_since.get_or_insert_with(std::time::Instant::now).elapsed()
+                    > std::time::Duration::from_secs(120)
+                {
+                    silent_since = None;
+                    let hello = switch_to(&app, Device::Pc).await;
+                    let _ = app.emit("nova-notice", Notice { kind: "gedanke".into(), text: format!("Dein Handy meldet sich nicht. {hello}") });
+                }
                 continue;
             }
             let incoming = match state.handy.poll().await {
@@ -526,7 +580,10 @@ fn main() {
             }))?;
 
             // Handy-Modus: Nova lebt entweder am PC oder auf dem Handy (Discord-Chat)
-            let handy = Arc::new(Handy::new(settings.clone(), memory.clone(), Arc::new(HttpDiscord::default())));
+            let link = Arc::new(Link::new(settings.clone(), settings_path.clone(), memory.clone()));
+            let handy = Arc::new(
+                Handy::new(settings.clone(), memory.clone(), Arc::new(HttpDiscord::default())).with_link(link.clone()),
+            );
             let switch_handle = app.handle().clone();
             registry.register(Arc::new(HandyPlugin {
                 handy: handy.clone(),
@@ -565,6 +622,14 @@ fn main() {
                 ui_ready: Arc::new(AtomicBool::new(false)),
                 ui_fallback: Arc::new(AtomicBool::new(false)),
                 handy,
+                link: link.clone(),
+            });
+            // Kleiner Server im Heimnetz für die Nova-App (Port 7341)
+            let phone_host: Arc<dyn LinkHost> = Arc::new(PhoneHost { app: app.handle().clone() });
+            tauri::async_runtime::spawn(async move {
+                if let Err(e) = link::serve(link, phone_host).await {
+                    log::warn!("Handy-Verbindung nicht gestartet: {e}");
+                }
             });
 
             let main = WebviewWindowBuilder::new(app, "main", WebviewUrl::CustomProtocol(ui_url()))
@@ -638,6 +703,7 @@ fn main() {
             ui_ready,
             get_location,
             toggle_corner,
+            pair_phone,
         ])
         .run(tauri::generate_context!())
         .expect("Nova konnte nicht starten");

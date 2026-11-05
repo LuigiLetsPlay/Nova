@@ -1,0 +1,101 @@
+package de.varo.nova
+
+import org.json.JSONArray
+import org.json.JSONObject
+import java.net.DatagramPacket
+import java.net.DatagramSocket
+import java.net.InetAddress
+
+/** Verbindung zum PC im Heimnetz (Port 7341) und Wake-on-LAN. Alles blockierend – aus Dispatchers.IO aufrufen. */
+class PcLink(private val prefs: Prefs) {
+    companion object {
+        const val PORT = 7341
+
+        /** Sucht Nova-PCs im WLAN per Rundruf. Gibt die IP-Adresse des ersten zurück, der antwortet. */
+        fun discover(timeoutMs: Int = 2500): Pair<String, String>? {
+            DatagramSocket().use { s ->
+                s.broadcast = true
+                s.soTimeout = timeoutMs
+                val msg = "NOVA_SUCHE".toByteArray()
+                s.send(DatagramPacket(msg, msg.size, InetAddress.getByName("255.255.255.255"), PORT))
+                val buf = ByteArray(512)
+                val p = DatagramPacket(buf, buf.size)
+                return runCatching {
+                    s.receive(p)
+                    val answer = JSONObject(String(p.data, 0, p.length))
+                    p.address.hostAddress!! to answer.optString("pc", "PC")
+                }.getOrNull()
+            }
+        }
+
+        /** Schickt das „Aufwach-Paket“ (Magic Packet) an die Netzwerkkarte mit dieser MAC-Adresse. */
+        fun wake(mac: String, broadcast: String) {
+            val bytes = mac.split(':', '-').filter { it.isNotEmpty() }.map { it.toInt(16).toByte() }
+            require(bytes.size == 6) { "Ungültige MAC-Adresse: $mac" }
+            val packet = ByteArray(6 + 16 * 6)
+            for (i in 0 until 6) packet[i] = 0xFF.toByte()
+            for (i in 0 until 16) for (j in 0 until 6) packet[6 + i * 6 + j] = bytes[j]
+            DatagramSocket().use { s ->
+                s.broadcast = true
+                val targets = linkedSetOf(broadcast.ifEmpty { "255.255.255.255" }, "255.255.255.255")
+                repeat(3) {
+                    for (t in targets) for (port in listOf(9, 7)) {
+                        runCatching { s.send(DatagramPacket(packet, packet.size, InetAddress.getByName(t), port)) }
+                    }
+                }
+            }
+        }
+    }
+
+    private fun url(path: String) = "http://${prefs.pcHost}:$PORT$path"
+    private fun auth() = mapOf("Authorization" to "Bearer ${prefs.pcToken}")
+
+    /** Koppeln mit dem Code vom PC. Übernimmt Schlüssel und Einstellungen. */
+    fun pair(host: String, code: String) {
+        val r = Http.json("http://$host:$PORT/koppeln", "POST", body = JSONObject().put("code", code.trim()), timeoutMs = 8000)
+        prefs.pcHost = host
+        prefs.pcToken = r.getString("token")
+        prefs.pcName = r.optString("pc", "PC")
+        prefs.userName = r.optString("name", prefs.userName)
+        r.optString("anthropic_api_key").takeIf { it.isNotEmpty() }?.let { prefs.anthropicKey = it }
+        r.optString("model").takeIf { it.isNotEmpty() }?.let { prefs.model = it }
+        r.optString("elevenlabs_api_key").takeIf { it.isNotEmpty() }?.let { prefs.elevenKey = it }
+        r.optString("elevenlabs_voice_id").takeIf { it.isNotEmpty() }?.let { prefs.voiceId = it }
+        r.optString("elevenlabs_model").takeIf { it.isNotEmpty() }?.let { prefs.ttsModel = it }
+        r.optString("stt_model").takeIf { it.isNotEmpty() }?.let { prefs.sttModel = it }
+        r.optString("language").takeIf { it.isNotEmpty() }?.let { prefs.language = it }
+        r.optString("wake_word").takeIf { it.isNotEmpty() }?.let { prefs.wakeWord = it }
+        r.optString("mac").takeIf { it.isNotEmpty() }?.let { prefs.pcMac = it }
+        r.optString("broadcast").takeIf { it.isNotEmpty() }?.let { prefs.pcBroadcast = it }
+    }
+
+    data class Status(val ort: String, val since: Long, val notices: List<String>)
+
+    /** Wo lebt Nova laut PC? null = PC nicht erreichbar. */
+    fun status(): Status? = runCatching {
+        val r = Http.json(url("/status"), headers = auth(), timeoutMs = 3000)
+        val n = r.optJSONArray("nachrichten") ?: JSONArray()
+        Status(r.optString("ort", "pc"), r.optLong("seit", 0), (0 until n.length()).map { n.getString(it) })
+    }.getOrElse { e ->
+        // IP-Adresse geändert? Einmal neu suchen.
+        if (e !is HttpException) discover(1500)?.let { (ip, _) ->
+            if (ip != prefs.pcHost) {
+                prefs.pcHost = ip
+                return status()
+            }
+        }
+        null
+    }
+
+    fun switchTo(ort: String, verlauf: JSONArray? = null): String {
+        val body = JSONObject().put("ort", ort)
+        if (verlauf != null) body.put("verlauf", verlauf)
+        return Http.json(url("/wechsel"), "POST", auth(), body, timeoutMs = 10_000).optString("antwort")
+    }
+
+    fun context(): JSONObject = Http.json(url("/kontext"), headers = auth(), timeoutMs = 8000)
+
+    /** Auftrag an Nova am PC (dort mit allen PC-Werkzeugen). */
+    fun task(text: String): String =
+        Http.json(url("/auftrag"), "POST", auth(), JSONObject().put("text", text), timeoutMs = 180_000).optString("antwort")
+}

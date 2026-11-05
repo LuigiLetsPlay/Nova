@@ -20,6 +20,8 @@ open = "5"
 regex = "1"
 base64 = "0.22"
 unicode-normalization = "0.1"
+getrandom = "0.2"
+netdev = "0.47.0"
 
 [dev-dependencies]
 tempfile = "3"

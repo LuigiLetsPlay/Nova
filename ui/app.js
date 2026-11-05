@@ -933,6 +933,15 @@ function applyCompact() {
 window.addEventListener("resize", applyCompact);
 applyCompact();
 
+$("#btn-pair-phone").addEventListener("click", async () => {
+  try {
+    const code = await invoke("pair_phone");
+    $("#pair-info").textContent = `Code in der Nova-App eingeben: ${code} (10 Minuten gültig)`;
+  } catch (e) {
+    toast(String(e));
+  }
+});
+
 $("#btn-reset-ui").addEventListener("click", async () => {
   if (!confirm("Novas Aussehen auf das Original zurücksetzen?")) return;
   try { sessionStorage.setItem("nova-reloaded", "1"); } catch {}

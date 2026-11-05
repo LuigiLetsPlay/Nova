@@ -1,9 +1,11 @@
 //! Nova lebt immer auf genau einem Gerät: am PC (Augen, Stimme) oder auf dem Handy.
 //!
-//! „Nova switch Handy“ -> Nova zieht aufs Handy um und schreibt dort per Discord-Direktnachricht mit dir (über
-//! seinen eigenen Bot; Sprachnachrichten versteht er auch). Am PC ist er dann still. „Nova switch PC“ holt ihn
-//! zurück. Sein Gehirn läuft weiter auf dem PC, der dafür an bleiben muss.
+//! „Nova switch Handy“ -> Nova zieht aufs Handy um. Ist die Nova-App gekoppelt (siehe `link`), lebt er dort als
+//! kleines Symbol in der Ecke, hört zu und spricht. Ohne App schreibt er per Discord-Direktnachricht mit dir (über
+//! seinen eigenen Bot; Sprachnachrichten versteht er auch), sein Gehirn läuft dann auf dem PC weiter.
+//! Am PC ist er in beiden Fällen still. „Nova switch PC“ holt ihn zurück.
 
+use crate::link::Link;
 use crate::memory::Memory;
 use crate::settings::Settings;
 use crate::tools::discord::DiscordApi;
@@ -21,6 +23,12 @@ pub enum Device {
 const LOCATION_KEY: &str = "_ort";
 const USER_KEY: &str = "_discord_user_id";
 const DM_KEY: &str = "_discord_dm";
+/// Seit wann (Unix-Millisekunden) Nova am jetzigen Ort lebt. Bei Streit zwischen PC und Handy gewinnt der neuere.
+const SINCE_KEY: &str = "_ort_seit";
+
+fn now_ms() -> i64 {
+    chrono::Utc::now().timestamp_millis()
+}
 
 /// Erkennt „Nova switch Handy“ / „Nova switch PC“ (auch „wechsel aufs Handy“), ohne Claude zu fragen.
 pub fn switch_command(text: &str) -> Option<Device> {
@@ -56,12 +64,36 @@ pub struct Handy {
     pub api: Arc<dyn DiscordApi>,
     active: AtomicBool,
     last_id: Mutex<String>,
+    /// Verbindung zur Nova-App (wenn gekoppelt, ersetzt sie den Discord-Chat)
+    pub link: Option<Arc<Link>>,
 }
 
 impl Handy {
     pub fn new(settings: Arc<RwLock<Settings>>, memory: Memory, api: Arc<dyn DiscordApi>) -> Self {
         let active = memory.get_profile(LOCATION_KEY).as_deref() == Some("handy");
-        Self { settings, memory, api, active: AtomicBool::new(active), last_id: Mutex::new(String::new()) }
+        Self { settings, memory, api, active: AtomicBool::new(active), last_id: Mutex::new(String::new()), link: None }
+    }
+
+    pub fn with_link(mut self, link: Arc<Link>) -> Self {
+        self.link = Some(link);
+        self
+    }
+
+    /// Lebt Nova auf dem Handy in der App (statt im Discord-Chat)?
+    pub fn app_mode(&self) -> bool {
+        self.link.as_ref().is_some_and(|l| l.paired())
+    }
+
+    /// Die App hat Nova zu sich geholt (oder zurückgeschickt) – nur den Ort merken.
+    pub fn set_location(&self, device: Device) {
+        self.active.store(device == Device::Handy, Ordering::SeqCst);
+        let _ = self.memory.set_profile(LOCATION_KEY, if device == Device::Handy { "handy" } else { "pc" });
+        let _ = self.memory.set_profile(SINCE_KEY, &now_ms().to_string());
+    }
+
+    /// Seit wann Nova am jetzigen Ort lebt (Unix-Millisekunden, 0 = unbekannt).
+    pub fn since(&self) -> i64 {
+        self.memory.get_profile(SINCE_KEY).and_then(|s| s.parse().ok()).unwrap_or(0)
     }
 
     pub fn device(&self) -> Device {
@@ -132,6 +164,10 @@ impl Handy {
 
     /// Schickt eine Nachricht aufs Handy (lange Texte werden geteilt).
     pub async fn send(&self, text: &str) -> Result<(), ToolError> {
+        if let (true, Some(link)) = (self.app_mode(), &self.link) {
+            link.push_notice(text);
+            return Ok(());
+        }
         let token = self.token()?;
         let dm = self.dm_channel(&token).await?;
         let chars: Vec<char> = text.chars().collect();
@@ -144,28 +180,36 @@ impl Handy {
 
     /// Zieht aufs Handy um. Gibt den Satz zurück, den Nova am PC noch sagt.
     pub async fn go_handy(&self) -> Result<String, ToolError> {
+        if let (true, Some(link)) = (self.app_mode(), &self.link) {
+            if !link.phone_alive() {
+                return Err(ToolError::new(
+                    "Die Nova-App auf deinem Handy meldet sich gerade nicht. Ist sie an und im selben WLAN?",
+                ));
+            }
+            self.set_location(Device::Handy);
+            return Ok("Bin auf deinem Handy.".into());
+        }
         let token = self.token()?;
         let dm = self.dm_channel(&token).await?;
         // Ab der neuesten Nachricht weiterlesen
         let latest = self.api.get(&token, &format!("/channels/{dm}/messages?limit=1")).await?;
         *self.last_id.lock().unwrap_or_else(|e| e.into_inner()) =
             latest[0]["id"].as_str().unwrap_or("0").to_string();
-        self.active.store(true, Ordering::SeqCst);
-        let _ = self.memory.set_profile(LOCATION_KEY, "handy");
+        self.set_location(Device::Handy);
         self.send("Bin jetzt auf deinem Handy. Schreib oder sprich mir hier. „Nova switch PC“ holt mich zurück.").await?;
         Ok("Bin auf deinem Handy.".into())
     }
 
     pub async fn go_pc(&self) {
-        if self.active.swap(false, Ordering::SeqCst) {
+        if self.active.swap(false, Ordering::SeqCst) && !self.app_mode() {
             let _ = self.send("Bin wieder am PC.").await;
         }
-        let _ = self.memory.set_profile(LOCATION_KEY, "pc");
+        self.set_location(Device::Pc);
     }
 
     /// Neue Nachrichten von dir aus dem Handy-Chat (älteste zuerst).
     pub async fn poll(&self) -> Result<Vec<Incoming>, ToolError> {
-        if !self.active.load(Ordering::SeqCst) {
+        if !self.active.load(Ordering::SeqCst) || self.app_mode() {
             return Ok(vec![]);
         }
         let token = self.token()?;
@@ -235,12 +279,21 @@ impl Plugin for HandyPlugin {
     }
 
     fn tools(&self) -> Vec<Value> {
-        vec![tool(
-            "geraet_wechseln",
-            "Zieht auf ein anderes Gerät um: \"handy\" (du schreibst dann per Discord-Chat mit ihm) oder \"pc\".",
-            json!({"ziel": {"type": "string", "enum": ["handy", "pc"]}}),
-            &["ziel"],
-        )]
+        vec![
+            tool(
+                "geraet_wechseln",
+                "Zieht auf ein anderes Gerät um: \"handy\" (Nova-App oder Discord-Chat) oder \"pc\".",
+                json!({"ziel": {"type": "string", "enum": ["handy", "pc"]}}),
+                &["ziel"],
+            ),
+            tool(
+                "handy_verbinden",
+                "Erzeugt einen sechsstelligen Code (10 Minuten gültig), mit dem er die Nova-App auf seinem Handy mit \
+                 dem PC koppelt. Zeig den Code groß mit anzeigen und sag ihn.",
+                json!({}),
+                &[],
+            ),
+        ]
     }
 
     fn handle(&self, tool: &str, _: &Value) -> Result<String, ToolError> {
@@ -248,6 +301,14 @@ impl Plugin for HandyPlugin {
     }
 
     async fn handle_async(&self, tool: &str, args: &Value) -> Result<String, ToolError> {
+        if tool == "handy_verbinden" {
+            let link = self.handy.link.as_ref().ok_or_else(|| ToolError::new("Keine Handy-Verbindung eingebaut."))?;
+            let code = link.start_pairing();
+            return Ok(format!(
+                "Kopplungscode: {code}. In der Nova-App auf dem Handy eingeben (Handy im selben WLAN wie der PC). \
+                 Beim ersten Mal fragt Windows evtl., ob Nova ins Netzwerk darf: zulassen."
+            ));
+        }
         match (tool, arg_str(args, "ziel")) {
             ("geraet_wechseln", Some("handy")) => {
                 let r = self.handy.go_handy().await?;
@@ -264,6 +325,17 @@ impl Plugin for HandyPlugin {
     }
 
     fn context(&self) -> String {
+        if self.handy.app_mode() {
+            return match self.handy.device() {
+                Device::Handy => "Du lebst gerade in der Nova-App auf seinem Handy; dort spricht eine Handy-Nova mit \
+                                  ihm. Was hier ankommt, sind Aufträge von dort für den PC."
+                    .into(),
+                Device::Pc => match self.handy.link.as_ref().and_then(|l| l.phone_context()) {
+                    Some(t) => format!("Gerade eben auf dem Handy besprochen:\n{t}"),
+                    None => String::new(),
+                },
+            };
+        }
         match self.handy.device() {
             Device::Handy => "Du bist gerade auf seinem Handy: Er schreibt dir per Discord-Chat, deine Antwort kommt \
                               als Textnachricht. Antworte kurz. Whiteboard-Karten sieht er dort nicht. Den PC kannst du \

@@ -25,7 +25,8 @@ selbst, wenn ihm etwas Nützliches einfällt.
 | PC bedienen (Computer Use) | Nova sieht den Bildschirm und bedient Maus und Tastatur, z.B. die Discord-App. Sein Fenster wird dabei minimiert, oben erscheint „Nova steuert deinen PC“. **Esc stoppt sofort.** Vor dem Abschicken, Löschen oder Kaufen fragt er nach |
 | PC-Ton mithören | Nova hört direkt über Windows, was aus Lautsprecher oder Headset kommt (z.B. ein Discord-Call), ohne Browser-Freigabe. „Nova, hör im Call mit“ schaltet es an; er antwortet, wenn er angesprochen wird. Was andere sagen, ist für ihn kein Auftrag |
 | 3 Bildschirme | Nova sieht alle Bildschirme und offenen Fenster (ohne Screenshot), holt Programme nach vorne und arbeitet auf dem passenden Bildschirm. Danach bekommt dein Spiel den Fokus zurück |
-| Handy-Modus | „Nova switch Handy“: Nova zieht auf dein Handy um und schreibt dort per Discord-Chat mit dir (auch Sprachnachrichten). Am PC ist er dann still. „Nova switch PC“ holt ihn zurück. Braucht den Discord-Bot und einen eingeschalteten PC |
+| Handy-App | Nova lebt auf deinem Android-Handy als kleines Symbol in einer Ecke, hört auf „Nova“ und spricht mit dir. „Nova switch PC“ schickt ihn auf den PC (der PC wird dafür notfalls per Wake-on-LAN eingeschaltet), „Nova switch Handy“ holt ihn zurück. Er lebt immer nur auf einem Gerät. Vom Handy aus kann er den PC einschalten und Aufträge am PC erledigen |
+| Handy ohne App | Ohne gekoppelte App zieht Nova bei „Nova switch Handy“ in einen Discord-Chat um (braucht den Discord-Bot und einen eingeschalteten PC) |
 | Sich selbst erweitern | Kann Nova etwas nicht, schreibt er sich eine neue Fähigkeit (PowerShell-Skript). Sie erscheint als Karte mit „Freigeben“ und läuft erst nach deinem Klick |
 | Sich selbst verändern | Nova kann sein Aussehen (die ganze Oberfläche), sein Verhalten (eigene Regeln) und seine Einstellungen selbst ändern. Neues Aussehen erscheint als Karte mit „Übernehmen“. Lädt eine Änderung nicht, fällt die App von selbst aufs Original zurück; außerdem: Einstellungen → „Aussehen zurücksetzen“ |
 
@@ -40,6 +41,17 @@ Alle Schlüssel und alles, was Nova über dich weiß, liegen **nur auf deinem PC
    - **ElevenLabs API-Schlüssel** von <https://elevenlabs.io/> (für Stimme und Spracherkennung)
    - Mit **„Stimmen anzeigen“** siehst du, welche Stimmen gratis sind.
 3. Speichern – fertig. Leertaste drücken und reden.
+
+### Handy-App (Android)
+
+1. `Nova-Android.apk` aufs Handy laden und öffnen (Installation aus unbekannten Quellen erlauben).
+2. In der App „Berechtigungen erteilen“ antippen: Mikrofon, Über anderen Apps anzeigen, Benachrichtigungen, Akku nicht einschränken.
+3. Am PC zu Nova sagen: „Verbinde mein Handy“ (oder Einstellungen → Handy verbinden). Den sechsstelligen Code in der App eingeben und „Koppeln“ tippen. Handy und PC müssen im selben WLAN sein. Fragt Windows, ob Nova ins Netzwerk darf: für private Netzwerke zulassen.
+4. „Nova starten“. Schlüssel, Stimme und die MAC-Adresse des PCs kommen beim Koppeln automatisch vom PC.
+
+Symbol antippen = sprechen, gedrückt halten = App öffnen, ziehen = andere Ecke.
+
+PC einschalten per Handy (Wake-on-LAN): Im BIOS „Wake on LAN“ einschalten und in Windows im Geräte-Manager bei der Netzwerkkarte unter Energieverwaltung „Gerät kann den Computer aus dem Ruhezustand aktivieren“ und unter Erweitert „Wake on Magic Packet“ aktivieren. Am zuverlässigsten klappt es aus dem Energiesparmodus; aus dem ausgeschalteten Zustand meist nur mit LAN-Kabel und ausgeschaltetem Schnellstart.
 
 ### Discord verbinden
 

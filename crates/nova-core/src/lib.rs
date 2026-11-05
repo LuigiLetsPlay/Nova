@@ -6,6 +6,7 @@ pub mod computer;
 pub mod db;
 pub mod handy;
 pub mod hearing;
+pub mod link;
 pub mod memory;
 pub mod scheduler;
 pub mod settings;

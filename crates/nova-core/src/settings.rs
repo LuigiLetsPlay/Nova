@@ -33,6 +33,8 @@ pub struct Settings {
     pub discord_bot_token: String,
     /// Deine eigene Discord-ID (für den Handy-Modus; leer = Nova sucht dich per Namen)
     pub discord_user_id: String,
+    /// Schlüssel der gekoppelten Nova-App auf dem Handy (leer = keine App gekoppelt)
+    pub handy_token: String,
 
     /// Nova wohnt klein in der linken oberen Ecke eines Bildschirms (sonst normales Fenster)
     pub corner: bool,
@@ -68,6 +70,7 @@ impl Default for Settings {
             listen_mode: "taste".into(),
             discord_bot_token: String::new(),
             discord_user_id: String::new(),
+            handy_token: String::new(),
             corner: true,
             corner_monitor: 2,
             computer_use: true,
@@ -90,6 +93,7 @@ pub struct PublicSettings {
     pub has_anthropic_key: bool,
     pub has_elevenlabs_key: bool,
     pub has_discord_token: bool,
+    pub has_handy_app: bool,
 }
 
 impl Settings {
@@ -113,11 +117,13 @@ impl Settings {
         s.anthropic_api_key.clear();
         s.elevenlabs_api_key.clear();
         s.discord_bot_token.clear();
+        s.handy_token.clear();
         PublicSettings {
             settings: s,
             has_anthropic_key: !self.anthropic_api_key.is_empty(),
             has_elevenlabs_key: !self.elevenlabs_api_key.is_empty(),
             has_discord_token: !self.discord_bot_token.is_empty(),
+            has_handy_app: !self.handy_token.is_empty(),
         }
     }
 
@@ -132,6 +138,8 @@ impl Settings {
         if incoming.discord_bot_token.trim().is_empty() {
             incoming.discord_bot_token = self.discord_bot_token.clone();
         }
+        // Der Handy-Schlüssel wird nur beim Koppeln gesetzt, nie über die Oberfläche
+        incoming.handy_token = self.handy_token.clone();
         incoming.discord_bot_token = incoming.discord_bot_token.trim().to_string();
         incoming.anthropic_api_key = incoming.anthropic_api_key.trim().to_string();
         incoming.elevenlabs_api_key = incoming.elevenlabs_api_key.trim().to_string();
