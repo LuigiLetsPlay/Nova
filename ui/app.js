@@ -881,6 +881,22 @@ listen("nova-control", (e) => {
 });
 listen("nova-stopped", () => toast("Gestoppt.", 2500));
 
+// Nova hat im PC-Ton (z.B. Discord-Call) etwas gehört und antwortet
+const overheard = [];
+listen("nova-say", (e) => { overheard.push(e.payload); drainOverheard(); });
+async function drainOverheard() {
+  if (drainOverheard.running) return;
+  drainOverheard.running = true;
+  while (overheard.length) {
+    while (state !== "idle") await sleep(300);
+    const { heard, reply } = overheard.shift();
+    caption("user", `🔊 ${heard}`);
+    caption("nova", reply);
+    await say(reply);
+  }
+  drainOverheard.running = false;
+}
+
 // Neue Oberfläche übernommen: neu laden, sobald Nova fertig gesprochen hat.
 let reloadPending = false;
 listen("nova-reload", async () => {

@@ -1,6 +1,7 @@
 // Unter Windows kein zusätzliches Konsolenfenster im Release-Build
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod audio;
 mod computer;
 
 use base64::Engine;
@@ -353,6 +354,28 @@ fn main() {
                 settings_path: settings_path.clone(),
             }))?;
 
+            // PC-Ton mithören (Discord-Call, Videos): Gehörtes geht an Nova, der antwortet, wenn es passt.
+            let busy = Arc::new(AtomicBool::new(false));
+            let heard_handle = app.handle().clone();
+            registry.register(Arc::new(nova_core::hearing::HearingPlugin {
+                capture: Arc::new(audio::Loopback),
+                settings: settings.clone(),
+                busy: busy.clone(),
+                active: Arc::new(AtomicBool::new(false)),
+                on_heard: Arc::new(move |text: String| {
+                    let app = heard_handle.clone();
+                    tauri::async_runtime::spawn(async move {
+                        let state = app.state::<AppState>();
+                        if state.busy.load(Ordering::SeqCst) {
+                            return;
+                        }
+                        if let Some(reply) = state.brain.overheard(&text).await {
+                            let _ = app.emit("nova-say", serde_json::json!({"heard": text, "reply": reply}));
+                        }
+                    });
+                }),
+            }))?;
+
             let brain = Brain::new(settings.clone(), memory.clone(), registry, Arc::new(HttpTransport::default()));
             let control_active = Arc::new(AtomicBool::new(false));
             let stop = brain.stop_flag();
@@ -368,7 +391,7 @@ fn main() {
                 memory,
                 calendar,
                 brain,
-                busy: Arc::new(AtomicBool::new(false)),
+                busy,
                 data_dir: data_dir.clone(),
                 control_active,
                 ui_ready: Arc::new(AtomicBool::new(false)),

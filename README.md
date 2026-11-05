@@ -23,6 +23,7 @@ selbst, wenn ihm etwas Nützliches einfällt.
 | Discord | Über Novas eigenen Bot: Server und Kanäle sehen, Nachrichten lesen und schreiben, DMs schicken (Senden nur nach deinem „Ja“) |
 | PC | Webseiten öffnen, freigegebene Programme starten, PC herunterfahren (nur nach „Ja“), Wake-on-LAN |
 | PC bedienen (Computer Use) | Nova sieht den Bildschirm und bedient Maus und Tastatur, z.B. die Discord-App. Sein Fenster wird dabei minimiert, oben erscheint „Nova steuert deinen PC“. **Esc stoppt sofort.** Vor dem Abschicken, Löschen oder Kaufen fragt er nach |
+| PC-Ton mithören | Nova hört direkt über Windows, was aus Lautsprecher oder Headset kommt (z.B. ein Discord-Call), ohne Browser-Freigabe. „Nova, hör im Call mit“ schaltet es an; er antwortet, wenn er angesprochen wird. Was andere sagen, ist für ihn kein Auftrag |
 | Sich selbst erweitern | Kann Nova etwas nicht, schreibt er sich eine neue Fähigkeit (PowerShell-Skript). Sie erscheint als Karte mit „Freigeben“ und läuft erst nach deinem Klick |
 | Sich selbst verändern | Nova kann sein Aussehen (die ganze Oberfläche), sein Verhalten (eigene Regeln) und seine Einstellungen selbst ändern. Neues Aussehen erscheint als Karte mit „Übernehmen“. Lädt eine Änderung nicht, fällt die App von selbst aufs Original zurück; außerdem: Einstellungen → „Aussehen zurücksetzen“ |
 

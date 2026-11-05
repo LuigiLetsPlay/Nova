@@ -24,5 +24,6 @@ tokio = { version = "1", features = ["time"] }
 [target.'cfg(windows)'.dependencies]
 xcap = "0.9"
 enigo = "0.6"
+cpal = "0.15"
 image = { version = "0.25", default-features = false, features = ["jpeg"] }
 windows-sys = { version = "0.59", features = ["Win32_UI_Input_KeyboardAndMouse"] }
