@@ -66,7 +66,7 @@ function blink(times = 1) {
   const t = performance.now();
   for (let i = 0; i < times; i++) blinkQueue.push(t + i * 230);
 }
-const boardOpen = () => app.classList.contains("board-open");
+const boardOpen = () => document.querySelectorAll("#cards .card").length > 0;
 
 function idleBehaviour(t) {
   if (t < nextIdle) return;
@@ -76,7 +76,10 @@ function idleBehaviour(t) {
   const r = Math.random();
   if (r < 0.35) lookAt((Math.random() - 0.5) * 1.2, (Math.random() - 0.5) * 0.6, 900 + Math.random() * 1400);
   else if (r < 0.55) blink(2);
-  else if (r < 0.7 && boardOpen()) lookAt(0.95, 0.15, 1300);
+  else if (r < 0.7 && boardOpen()) {
+    const cards = document.querySelectorAll("#cards .card");
+    glanceAt(cards[Math.floor(Math.random() * cards.length)], 1300);
+  }
   else if (r < 0.8) { mood.target = 0.35; mood.until = t + 1400; }  // kurzes „Lächeln“
   else blink(1);
 }
@@ -246,10 +249,6 @@ const KICKER = { notiz: "Notiz", liste: "Liste", kalender: "Kalender", gedaechtn
 const REC = { taeglich: "täglich", woechentlich: "wöchentlich", monatlich: "monatlich", jaehrlich: "jährlich" };
 const DAY_FMT = new Intl.DateTimeFormat("de-DE", { weekday: "long", day: "numeric", month: "long" });
 
-function updateBoardVisibility() {
-  app.classList.toggle("board-open", cardsEl.children.length > 0);
-}
-
 function el(tag, cls, text) {
   const e = document.createElement(tag);
   if (cls) e.className = cls;
@@ -257,18 +256,92 @@ function el(tag, cls, text) {
   return e;
 }
 
+// Karten erscheinen frei im Raum um Nova herum – der ganze Bildschirm ist das Whiteboard.
+function faceGeometry() {
+  const r = canvas.getBoundingClientRect();
+  return { cx: r.left + r.width / 2, cy: r.top + r.height / 2, R: r.width * 0.42 };
+}
+
+function obstacles(except) {
+  const list = [...cardsEl.children].filter((c) => c !== except && !c.classList.contains("leaving"))
+    .map((c) => ({ x: c.offsetLeft, y: c.offsetTop, w: c.offsetWidth, h: c.offsetHeight }));
+  const cap = $(".captions").getBoundingClientRect();
+  if ($("#caption-nova").textContent) list.push({ x: cap.left, y: cap.top, w: cap.width, h: cap.height });
+  return list;
+}
+
+const overlaps = (a, b, pad = 14) =>
+  a.x < b.x + b.w + pad && a.x + a.w + pad > b.x && a.y < b.y + b.h + pad && a.y + a.h + pad > b.y;
+
+function hitsFace(rect, face) {
+  const nx = Math.max(rect.x, Math.min(face.cx, rect.x + rect.w));
+  const ny = Math.max(rect.y, Math.min(face.cy, rect.y + rect.h));
+  return Math.hypot(nx - face.cx, ny - face.cy) < face.R + 10;
+}
+
+/** Sucht einen freien Platz möglichst nah bei Nova. */
+function findSpot(w, h, except) {
+  const face = faceGeometry();
+  const W = window.innerWidth, H = window.innerHeight;
+  const minX = 16, minY = 56, maxX = W - w - 16, maxY = H - h - 96;
+  const taken = obstacles(except);
+  const fits = (r) => !hitsFace(r, face) && !taken.some((o) => overlaps(r, o));
+  // Ringe um Nova herum, rechts zuerst, dann links, dann oben/unten
+  const angles = [0, 180, -30, 210, 30, 150, -60, 240, 60, 120, -90, 90];
+  for (let ring = 0; ring < 5; ring++) {
+    for (const deg of angles) {
+      const a = (deg * Math.PI) / 180;
+      const dist = face.R + 30 + ring * 70 + (Math.abs(Math.cos(a)) * w + Math.abs(Math.sin(a)) * h) / 2;
+      const x = Math.min(maxX, Math.max(minX, face.cx + Math.cos(a) * dist - w / 2));
+      const y = Math.min(maxY, Math.max(minY, face.cy + Math.sin(a) * dist - h / 2));
+      const r = { x, y, w, h };
+      if (fits(r)) return r;
+    }
+  }
+  // Kein freier Platz: leicht versetzt stapeln
+  const n = cardsEl.children.length;
+  return { x: Math.min(maxX, minX + 24 * n), y: Math.min(maxY, minY + 24 * n), w, h };
+}
+
+/** Nova schaut zu einer Karte (danach wieder zu dir). */
+function glanceAt(node, holdMs = 1500) {
+  const face = faceGeometry();
+  const dx = node.offsetLeft + node.offsetWidth / 2 - face.cx;
+  const dy = node.offsetTop + node.offsetHeight / 2 - face.cy;
+  const len = Math.hypot(dx, dy) || 1;
+  lookAt(dx / len, (dy / len) * 0.8, holdMs);
+}
+
 function removeCard(id) {
   const c = cardsEl.querySelector(`[data-id="${CSS.escape(id)}"]`);
   if (!c) return;
   c.classList.add("leaving");
-  setTimeout(() => { c.remove(); updateBoardVisibility(); }, 340);
+  setTimeout(() => c.remove(), 340);
 }
 
 function clearBoard() {
   [...cardsEl.children].forEach((c) => removeCard(c.dataset.id));
 }
 
-function showCard(card) {
+function makeDraggable(node) {
+  let start = null;
+  node.addEventListener("pointerdown", (e) => {
+    if (e.target.closest("button, iframe, li, a")) return;
+    start = { x: e.clientX, y: e.clientY, left: node.offsetLeft, top: node.offsetTop };
+    node.setPointerCapture(e.pointerId);
+    node.classList.add("dragging");
+  });
+  node.addEventListener("pointermove", (e) => {
+    if (!start) return;
+    node.style.left = `${start.left + e.clientX - start.x}px`;
+    node.style.top = `${start.top + e.clientY - start.y}px`;
+  });
+  const end = () => { start = null; node.classList.remove("dragging"); };
+  node.addEventListener("pointerup", end);
+  node.addEventListener("pointercancel", end);
+}
+
+async function showCard(card) {
   const old = cardsEl.querySelector(`[data-id="${CSS.escape(card.id)}"]`);
   const node = el("article", `card ${card.type}`);
   node.dataset.id = card.id;
@@ -282,18 +355,34 @@ function showCard(card) {
   close.title = "Wegräumen";
   close.onclick = () => removeCard(card.id);
   node.append(close);
-
   const body = el("div", "content");
   node.append(body);
-  fillCard(node, card, body);
 
-  if (old) old.replaceWith(node);
-  else cardsEl.prepend(node);
-  updateBoardVisibility();
-  // Nova schaut zur neuen Karte und danach wieder zu dir
-  lookAt(1, -0.1, 1500);
+  node.style.visibility = "hidden";
+  cardsEl.append(node);
+  await Promise.race([fillCard(node, card, body).catch(() => {}), sleep(1500)]);
+
+  let spot;
+  if (old) {
+    spot = { x: old.offsetLeft, y: old.offsetTop };
+    old.remove();
+  } else {
+    spot = findSpot(node.offsetWidth, node.offsetHeight, node);
+  }
+  node.style.left = `${spot.x}px`;
+  node.style.top = `${spot.y}px`;
+
+  // Aus Nova heraus aufploppen
+  const face = faceGeometry();
+  const fromX = face.cx - (spot.x + node.offsetWidth / 2);
+  const fromY = face.cy - (spot.y + node.offsetHeight / 2);
+  node.style.setProperty("--from", `translate(${fromX}px, ${fromY}px) scale(0.2)`);
+  node.style.visibility = "";
+  node.classList.add(old ? "refresh" : "spawn");
+  makeDraggable(node);
+
+  glanceAt(node);
   blink(1);
-
   if (card.type === "hinweis") setTimeout(() => removeCard(card.id), 25000);
 }
 
@@ -409,7 +498,6 @@ listen("nova-board", (e) => {
   else if (ev.action === "clear") clearBoard();
 });
 
-$("#btn-clear").onclick = clearBoard;
 $("#btn-board").onclick = () => {
   if (cardsEl.children.length) { clearBoard(); return; }
   showCard({ id: "kalender-uebersicht", type: "kalender", title: "Die nächsten 14 Tage", days: 14 });
@@ -689,7 +777,7 @@ function fillSettings(s) {
     else if (f.type === "checkbox") f.checked = !!s[f.name];
     else if (f.type === "password") {
       f.value = "";
-      const has = f.name === "anthropic_api_key" ? s.has_anthropic_key : s.has_elevenlabs_key;
+      const has = { anthropic_api_key: s.has_anthropic_key, elevenlabs_api_key: s.has_elevenlabs_key, discord_bot_token: s.has_discord_token }[f.name];
       f.placeholder = has ? "gespeichert – leer lassen zum Behalten" : "noch nicht eingetragen";
     } else if (s[f.name] !== undefined) f.value = s[f.name];
   }
@@ -707,6 +795,7 @@ $("#settings-form").addEventListener("submit", async (e) => {
     effort: f.effort.value,
     fallbacks: f.fallbacks.checked,
     elevenlabs_api_key: f.elevenlabs_api_key.value,
+    discord_bot_token: f.discord_bot_token.value,
     elevenlabs_voice_id: f.elevenlabs_voice_id.value.trim(),
     listen_mode: f.listen_mode.value,
     wake_word: f.wake_word.value.trim().toLowerCase() || "nova",
@@ -719,6 +808,7 @@ $("#settings-form").addEventListener("submit", async (e) => {
   };
   delete next.has_anthropic_key;
   delete next.has_elevenlabs_key;
+  delete next.has_discord_token;
   try {
     const firstKey = !settings.has_anthropic_key;
     settings = await invoke("save_settings", { settings: next });

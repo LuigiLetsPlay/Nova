@@ -29,6 +29,9 @@ pub struct Settings {
     pub active_from: u32,
     pub active_to: u32,
 
+    /// Token des eigenen Discord-Bots (discord.com/developers)
+    pub discord_bot_token: String,
+
     /// Programme, die Nova starten darf: Name -> Pfad/Befehl
     pub apps: BTreeMap<String, String>,
     /// Geräte für Wake-on-LAN: Name -> MAC-Adresse
@@ -51,6 +54,7 @@ impl Default for Settings {
             language: "de".into(),
             wake_word: "nova".into(),
             listen_mode: "taste".into(),
+            discord_bot_token: String::new(),
             water_interval_min: 60,
             proactive_interval_min: 45,
             active_from: 8,
@@ -68,6 +72,7 @@ pub struct PublicSettings {
     pub settings: Settings,
     pub has_anthropic_key: bool,
     pub has_elevenlabs_key: bool,
+    pub has_discord_token: bool,
 }
 
 impl Settings {
@@ -90,10 +95,12 @@ impl Settings {
         let mut s = self.clone();
         s.anthropic_api_key.clear();
         s.elevenlabs_api_key.clear();
+        s.discord_bot_token.clear();
         PublicSettings {
             settings: s,
             has_anthropic_key: !self.anthropic_api_key.is_empty(),
             has_elevenlabs_key: !self.elevenlabs_api_key.is_empty(),
+            has_discord_token: !self.discord_bot_token.is_empty(),
         }
     }
 
@@ -105,6 +112,10 @@ impl Settings {
         if incoming.elevenlabs_api_key.trim().is_empty() {
             incoming.elevenlabs_api_key = self.elevenlabs_api_key.clone();
         }
+        if incoming.discord_bot_token.trim().is_empty() {
+            incoming.discord_bot_token = self.discord_bot_token.clone();
+        }
+        incoming.discord_bot_token = incoming.discord_bot_token.trim().to_string();
         incoming.anthropic_api_key = incoming.anthropic_api_key.trim().to_string();
         incoming.elevenlabs_api_key = incoming.elevenlabs_api_key.trim().to_string();
         incoming

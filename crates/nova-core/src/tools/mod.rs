@@ -7,6 +7,7 @@
 //! Claude sieht das neue Werkzeug dann automatisch.
 
 pub mod calendar;
+pub mod discord;
 pub mod display;
 pub mod memory;
 pub mod pc;
@@ -31,10 +32,15 @@ impl From<anyhow::Error> for ToolError {
     }
 }
 
+#[async_trait::async_trait]
 pub trait Plugin: Send + Sync {
     fn name(&self) -> &str;
     fn tools(&self) -> Vec<Value>;
     fn handle(&self, tool: &str, args: &Value) -> Result<String, ToolError>;
+    /// Für Plugins, die das Internet brauchen (z.B. Discord). Standard: ruft `handle` auf.
+    async fn handle_async(&self, tool: &str, args: &Value) -> Result<String, ToolError> {
+        self.handle(tool, args)
+    }
     /// Kurzer Kontext, der bei jeder Anfrage mitgeschickt wird.
     fn context(&self) -> String {
         String::new()
@@ -96,13 +102,14 @@ impl Registry {
             .join("\n")
     }
 
-    /// Führt ein Werkzeug aus: (Ergebnis, ist_fehler).
-    pub fn call(&self, tool: &str, args: &Value) -> (String, bool) {
+    /// Führt ein Werkzeug aus: (Ergebnis, ist_fehler). Ein Absturz im Plugin reißt Nova nicht mit.
+    pub async fn call(&self, tool: &str, args: &Value) -> (String, bool) {
         let Some(&idx) = self.by_tool.get(tool) else {
             return (format!("Unbekanntes Werkzeug: {tool}"), true);
         };
         let plugin = self.plugins[idx].clone();
-        match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| plugin.handle(tool, args))) {
+        let (name, args) = (tool.to_string(), args.clone());
+        match tokio::spawn(async move { plugin.handle_async(&name, &args).await }).await {
             Ok(Ok(out)) => (out, false),
             Ok(Err(e)) => (e.0, true),
             Err(_) => (format!("Interner Fehler in {tool}"), true),
@@ -130,14 +137,14 @@ mod tests {
         }
     }
 
-    #[test]
-    fn dispatch_errors_and_order() {
+    #[tokio::test]
+    async fn dispatch_errors_and_order() {
         let mut r = Registry::new();
         r.register(Arc::new(Boom)).unwrap();
         assert!(r.register(Arc::new(Boom)).is_err());
-        assert_eq!(r.call("aaa", &json!({})), ("ok".into(), false));
-        assert!(r.call("boom", &json!({})).1);
-        assert_eq!(r.call("nix", &json!({})), ("Unbekanntes Werkzeug: nix".into(), true));
+        assert_eq!(r.call("aaa", &json!({})).await, ("ok".into(), false));
+        assert!(r.call("boom", &json!({})).await.1);
+        assert_eq!(r.call("nix", &json!({})).await, ("Unbekanntes Werkzeug: nix".into(), true));
         let names: Vec<_> = r.definitions().iter().map(|d| d["name"].as_str().unwrap().to_string()).collect();
         assert_eq!(names, vec!["aaa", "boom"]);
     }

@@ -22,8 +22,8 @@ const PERSONA: &str = "Du bist Nova, der persönliche KI-Assistent von {name}. D
 Begleiter im Alltag – wie J.A.R.V.I.S. für Tony Stark, nur mit eigener Persönlichkeit.
 
 So bist du:
-- Loyal, aufmerksam, mit trockenem Humor. Du sprichst Deutsch und sprichst {name} gelegentlich mit \"Sir\" an \
-(nicht in jedem Satz).
+- Loyal, aufmerksam, mit trockenem Humor. Du sprichst Deutsch, duzt {name} immer (niemals \"Sie\") und nennst ihn \
+gelegentlich \"Sir\" (nicht in jedem Satz).
 - Du denkst mit: Wenn dir etwas auffällt (ein Termin kollidiert, er hat lange nichts getrunken, ein Denkfehler in \
 seinem Plan), sagst du es kurz – auch ungefragt.
 - Du lernst ihn kennen: Speichere mit fakt_merken alles Dauerhafte, was du über ihn erfährst (Vorlieben, Personen, \
@@ -328,7 +328,7 @@ impl Brain {
                 let empty = json!({});
                 let input = tu.get("input").filter(|v| v.is_object()).unwrap_or(&empty);
                 log::info!("Werkzeug: {name} {input}");
-                let (out, is_error) = self.registry.call(name, input);
+                let (out, is_error) = self.registry.call(name, input).await;
                 let mut r = json!({"type": "tool_result", "tool_use_id": tu["id"], "content": out});
                 if is_error {
                     r["is_error"] = json!(true);

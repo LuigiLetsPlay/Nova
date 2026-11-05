@@ -5,14 +5,14 @@ Nova ist ein Sprachassistent im Stil von J.A.R.V.I.S.: minimalistisch, nur zwei 
 dich, führt einen eigenen Kalender, erinnert dich ans Trinken und an Geburtstage und meldet sich von
 selbst, wenn ihm etwas Nützliches einfällt.
 
-**Version 0.3 – Windows-App**, gebaut mit **Rust** und **Tauri**.
+**Version 0.4 – Windows-App**, gebaut mit **Rust** und **Tauri**.
 
 ## Was Nova kann
 
 | Fähigkeit | Wie |
 |---|---|
 | Gesicht | Zwei Augen und ein Strahlenkranz, der mit der Stimme schwingt. Nova blinzelt, schaut sich um, schaut zu neuen Karten und dann wieder zu dir |
-| Whiteboard | Nova schiebt Karten rein: Kalender, Listen, Notizen, Orte (Karte), Hinweise, Links, Gedächtnis |
+| Whiteboard | Der ganze Raum um Nova ist das Whiteboard: Karten ploppen aus Nova heraus und landen frei daneben (verschiebbar): Kalender, Listen, Notizen, Orte (Karte), Hinweise, Links, Gedächtnis |
 | Zuhören | Leertaste / Mikro-Knopf, oder dauerhaft auf „Nova“ hören (Einstellungen → Zuhören) |
 | Denken | Claude (`claude-opus-5-5`) mit eigener Persönlichkeit und Werkzeugen |
 | Stimme | ElevenLabs (Standard: „Adam“, gratis nutzbar). Ohne Schlüssel: Windows-Stimme |
@@ -20,6 +20,7 @@ selbst, wenn ihm etwas Nützliches einfällt.
 | Eigener Kalender | Termine, Geburtstage (jährlich), Erinnerungen, Aufgaben, Wiederholungen |
 | Erinnerungen | Termine vorher, Geburtstage morgens, Trinken alle 60 Min. (einstellbar, mit Ruhezeiten) |
 | Mitdenken | Meldet sich alle ~45 Min. von selbst – aber nur, wenn es etwas Sinnvolles gibt |
+| Discord | Über Novas eigenen Bot: Server und Kanäle sehen, Nachrichten lesen und schreiben, DMs schicken (Senden nur nach deinem „Ja“) |
 | PC | Webseiten öffnen, freigegebene Programme starten, PC herunterfahren (nur nach „Ja“), Wake-on-LAN |
 
 Alle Schlüssel und alles, was Nova über dich weiß, liegen **nur auf deinem PC** in
@@ -27,12 +28,27 @@ Alle Schlüssel und alles, was Nova über dich weiß, liegen **nur auf deinem PC
 
 ## Installieren
 
-1. `Nova_0.3.0_x64-setup.exe` ausführen (installiert nur für deinen Benutzer, kein Admin nötig).
+1. `Nova_0.4.0_x64-setup.exe` ausführen (installiert nur für deinen Benutzer, kein Admin nötig).
 2. Nova starten → Zahnrad oben rechts (**Einstellungen**):
    - **Anthropic API-Schlüssel** von <https://console.anthropic.com/> (getrennt vom Claude-Abo, kostet nach Verbrauch)
    - **ElevenLabs API-Schlüssel** von <https://elevenlabs.io/> (für Stimme und Spracherkennung)
    - Mit **„Stimmen anzeigen“** siehst du, welche Stimmen gratis sind.
 3. Speichern – fertig. Leertaste drücken und reden.
+
+### Discord verbinden
+
+Discord erlaubt nicht, dass Programme dein eigenes Konto steuern (das kann zur Sperre führen). Der
+offizielle Weg ist ein eigener Bot, den Nova bedient:
+
+1. <https://discord.com/developers/applications> → **New Application** → Name „Nova“.
+2. Links **Bot** → **Reset Token** → Token kopieren → in Nova unter Einstellungen → Discord eintragen.
+3. Auf derselben Seite unter **Privileged Gateway Intents** einschalten: **Message Content Intent**
+   und **Server Members Intent**.
+4. Links **OAuth2 → URL Generator**: Haken bei `bot`, darunter bei **View Channels**, **Send Messages**
+   und **Read Message History**. Den Link unten öffnen und den Bot auf deinen Server einladen.
+
+Danach z.B.: „Nova, was wurde in #allgemein geschrieben?“ oder „Nova, schreib Leon, dass ich um acht online bin.“
+Deine privaten DMs mit Freunden kann der Bot nicht lesen – nur Server, auf denen er ist, und DMs an ihn.
 
 ### Smart App Control / SmartScreen
 
@@ -69,7 +85,7 @@ crates/nova-core/      Rust-Kern (ohne Oberfläche, voll getestet)
   voice.rs             ElevenLabs: Stimme, Spracherkennung, Stimmenliste
   wakeword.rs          Weckwort „Nova“
   settings.rs          Einstellungen (Schlüssel bleiben lokal)
-  tools/               Fähigkeiten als Plugins: Gedächtnis, Kalender, PC, Whiteboard
+  tools/               Fähigkeiten als Plugins: Gedächtnis, Kalender, PC, Whiteboard, Discord
 src-tauri/             Tauri-App (Fenster, Befehle für die Oberfläche, Hintergrund-Erinnerungen)
 ui/                    Oberfläche (HTML/CSS/JS, keine Build-Schritte)
 ```

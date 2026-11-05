@@ -10,7 +10,7 @@ use nova_core::memory::{Fact, Memory};
 use nova_core::scheduler::{Notice, Scheduler};
 use nova_core::settings::{PublicSettings, Settings};
 use nova_core::tools::{
-    calendar::CalendarPlugin, display::DisplayPlugin, memory::MemoryPlugin, pc::PcPlugin, pc::RealSystem, Registry,
+    calendar::CalendarPlugin, discord::DiscordPlugin, discord::HttpDiscord, display::DisplayPlugin, memory::MemoryPlugin, pc::PcPlugin, pc::RealSystem, Registry,
 };
 use nova_core::{voice, wakeword, Brain};
 use std::path::PathBuf;
@@ -199,6 +199,7 @@ fn main() {
                     let _ = handle.emit("nova-board", event);
                 }),
             }))?;
+            registry.register(Arc::new(DiscordPlugin { settings: settings.clone(), api: Arc::new(HttpDiscord::default()) }))?;
             // Hier kommen später weitere Plugins dazu (Garmin, Discord, Videoschnitt, ...)
 
             let brain = Arc::new(Brain::new(
