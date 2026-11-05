@@ -34,6 +34,11 @@ pub struct Settings {
     /// Deine eigene Discord-ID (für den Handy-Modus; leer = Nova sucht dich per Namen)
     pub discord_user_id: String,
 
+    /// Nova wohnt klein in der linken oberen Ecke eines Bildschirms (sonst normales Fenster)
+    pub corner: bool,
+    /// Welcher Bildschirm (1 = ganz links)
+    pub corner_monitor: u32,
+
     /// Nova darf den Bildschirm sehen und Maus/Tastatur bedienen
     pub computer_use: bool,
     /// Neue, selbst geschriebene Fähigkeiten ohne Klick auf „Freigeben“ benutzen
@@ -63,6 +68,8 @@ impl Default for Settings {
             listen_mode: "taste".into(),
             discord_bot_token: String::new(),
             discord_user_id: String::new(),
+            corner: true,
+            corner_monitor: 2,
             computer_use: true,
             skills_auto_approve: false,
             water_interval_min: 60,

@@ -159,6 +159,18 @@ svg { width: 18px; height: 18px; fill: none; stroke: currentColor; stroke-width:
 }
 .toast.show { opacity: 1; transform: translate(-50%, 0); }
 
+/* ---------- Klein in der Ecke ---------- */
+body.compact .corner-left { display: none; }
+body.compact #eyes { width: min(220px, 60vw, 46vh); }
+body.compact .captions { width: 92%; min-height: 60px; }
+body.compact .caption-nova { font-size: 15px; }
+body.compact .caption-user { font-size: 12px; }
+body.compact .status { bottom: 64px; font-size: 10px; letter-spacing: 0.16em; }
+body.compact .composer { bottom: 14px; width: 92%; }
+body.compact .corner-right { top: 6px; right: 6px; }
+body.compact .card, body.compact .card.wide, body.compact .card.faehigkeit, body.compact .card.aenderung { width: calc(100vw - 24px); max-height: 60vh; }
+body.compact .settings { width: 100%; }
+
 @media (max-width: 860px) {
   .card, .card.wide { width: min(92vw, 360px); }
 }

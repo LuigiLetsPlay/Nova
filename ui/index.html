@@ -10,7 +10,7 @@
   <div class="app" id="app">
     <section class="presence">
       <div class="corner-left" id="clock"></div>
-      <canvas id="eyes" aria-label="Nova"></canvas>
+      <canvas id="eyes" aria-label="Nova" data-tauri-drag-region></canvas>
       <div class="captions">
         <p class="caption-user" id="caption-user"></p>
         <p class="caption-nova" id="caption-nova"></p>
@@ -26,6 +26,9 @@
     <section class="cards" id="cards" aria-label="Whiteboard"></section>
 
     <nav class="corner-right">
+      <button class="icon-btn" id="btn-size" title="Klein in der Ecke / großes Fenster" aria-label="Größe">
+        <svg viewBox="0 0 24 24"><path d="M4 9V4h5M20 15v5h-5M4 4l6 6M20 20l-6-6" /></svg>
+      </button>
       <button class="icon-btn" id="btn-board" title="Kalender &amp; Gedächtnis zeigen / alles wegräumen" aria-label="Whiteboard">
         <svg viewBox="0 0 24 24"><path d="M4 5h16v10H4zM8 19h8M12 15v4" /></svg>
       </button>

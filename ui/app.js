@@ -281,6 +281,11 @@ function hitsFace(rect, face) {
 
 /** Sucht einen freien Platz möglichst nah bei Nova. */
 function findSpot(w, h, except) {
+  // Klein in der Ecke: Karten legen sich über Nova, leicht versetzt
+  if (document.body.classList.contains("compact")) {
+    const n = cardsEl.children.length - 1;
+    return { x: 12, y: 44 + 14 * Math.max(0, n), w, h };
+  }
   const face = faceGeometry();
   const W = window.innerWidth, H = window.innerHeight;
   const minX = 16, minY = 56, maxX = W - w - 16, maxY = H - h - 96;
@@ -918,6 +923,15 @@ listen("nova-reload", async () => {
   try { sessionStorage.setItem("nova-reloaded", "1"); } catch {}
   invoke("reload_ui");
 });
+
+$("#btn-size").addEventListener("click", () => invoke("toggle_corner").catch((e) => toast(String(e))));
+function applyCompact() {
+  const compact = window.innerWidth < 520;
+  document.body.classList.toggle("compact", compact);
+  inputEl.placeholder = compact ? "Schreiben …" : "Schreiben – oder Leertaste zum Sprechen";
+}
+window.addEventListener("resize", applyCompact);
+applyCompact();
 
 $("#btn-reset-ui").addEventListener("click", async () => {
   if (!confirm("Novas Aussehen auf das Original zurücksetzen?")) return;

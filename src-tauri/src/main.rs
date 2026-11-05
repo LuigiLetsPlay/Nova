@@ -58,6 +58,47 @@ struct AppState {
     handy: Arc<Handy>,
 }
 
+/// Novas Zuhause am PC: klein in der linken oberen Ecke des gewählten Bildschirms, immer im Vordergrund –
+/// oder als normales Fenster. Lebt er auf dem Handy, ist das Fenster weg.
+fn place_home(app: &tauri::AppHandle) {
+    let Some(main) = app.get_webview_window("main") else { return };
+    let state = app.state::<AppState>();
+    if state.handy.device() == Device::Handy {
+        let _ = main.hide();
+        return;
+    }
+    let s = state.settings();
+    let _ = main.set_always_on_top(s.corner);
+    let _ = main.set_decorations(!s.corner);
+    if s.corner {
+        let mons = desktop::monitors();
+        let idx = (s.corner_monitor as usize).saturating_sub(1);
+        let scale = main.scale_factor().unwrap_or(1.0);
+        let _ = main.set_min_size(Some(tauri::LogicalSize::new(300.0, 360.0)));
+        let _ = main.set_size(tauri::LogicalSize::new(340.0, 440.0));
+        if let Some(m) = mons.get(idx).or_else(|| mons.iter().find(|m| m.primary)) {
+            let margin = (16.0 * scale) as i32;
+            let _ = main.set_position(tauri::PhysicalPosition::new(m.x + margin, m.y + margin));
+        }
+    } else {
+        let _ = main.set_min_size(Some(tauri::LogicalSize::new(820.0, 560.0)));
+        let _ = main.set_size(tauri::LogicalSize::new(1180.0, 760.0));
+        let _ = main.center();
+    }
+    let _ = main.show();
+}
+
+/// Zwischen „klein in der Ecke“ und großem Fenster umschalten.
+#[tauri::command]
+fn toggle_corner(app: tauri::AppHandle, state: State<'_, AppState>) -> CmdResult<bool> {
+    let mut s = state.settings();
+    s.corner = !s.corner;
+    s.save(&state.settings_path).map_err(err)?;
+    *state.settings.write().unwrap_or_else(|e| e.into_inner()) = s.clone();
+    place_home(&app);
+    Ok(s.corner)
+}
+
 const AWAY: &str = "Ich bin gerade auf deinem Handy. Sag „Nova switch PC“, dann komme ich zurück.";
 
 /// „Nova switch Handy/PC“ – ohne Claude, kostet keine Tokens.
@@ -67,6 +108,7 @@ async fn switch_to(app: &tauri::AppHandle, device: Device) -> String {
         Device::Handy => match state.handy.go_handy().await {
             Ok(r) => {
                 let _ = app.emit("nova-location", "handy");
+                place_home(app);
                 r
             }
             Err(e) => e.0,
@@ -74,6 +116,7 @@ async fn switch_to(app: &tauri::AppHandle, device: Device) -> String {
         Device::Pc => {
             state.handy.go_pc().await;
             let _ = app.emit("nova-location", "pc");
+            place_home(app);
             "Bin wieder da.".into()
         }
     }
@@ -489,6 +532,8 @@ fn main() {
                 handy: handy.clone(),
                 on_switch: Arc::new(move |d| {
                     let _ = switch_handle.emit("nova-location", if d == Device::Handy { "handy" } else { "pc" });
+                    let app = switch_handle.clone();
+                    let _ = switch_handle.run_on_main_thread(move || place_home(&app));
                 }),
             }))?;
 
@@ -547,6 +592,7 @@ fn main() {
                     });
                 }
             });
+            place_home(app.handle());
             watch_ui(app.handle().clone());
             // Kleine Leiste, solange Nova den PC steuert. Für Screenshots unsichtbar (content_protected).
             WebviewWindowBuilder::new(app, "control", WebviewUrl::App("control.html".into()))
@@ -591,6 +637,7 @@ fn main() {
             reload_ui,
             ui_ready,
             get_location,
+            toggle_corner,
         ])
         .run(tauri::generate_context!())
         .expect("Nova konnte nicht starten");
