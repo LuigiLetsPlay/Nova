@@ -31,6 +31,8 @@ pub struct Settings {
 
     /// Token des eigenen Discord-Bots (discord.com/developers)
     pub discord_bot_token: String,
+    /// Deine eigene Discord-ID (für den Handy-Modus; leer = Nova sucht dich per Namen)
+    pub discord_user_id: String,
 
     /// Nova darf den Bildschirm sehen und Maus/Tastatur bedienen
     pub computer_use: bool,
@@ -60,6 +62,7 @@ impl Default for Settings {
             wake_word: "nova".into(),
             listen_mode: "taste".into(),
             discord_bot_token: String::new(),
+            discord_user_id: String::new(),
             computer_use: true,
             skills_auto_approve: false,
             water_interval_min: 60,

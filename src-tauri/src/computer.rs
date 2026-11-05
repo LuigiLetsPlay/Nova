@@ -5,7 +5,8 @@
 
 use nova_core::computer::{ComputerDriver, ComputerOutput};
 use serde_json::Value;
-use std::sync::atomic::{AtomicBool, Ordering};
+use crate::desktop;
+use std::sync::atomic::{AtomicBool, AtomicIsize, AtomicUsize, Ordering};
 use std::sync::Arc;
 use tauri::{AppHandle, Emitter, Manager};
 
@@ -17,17 +18,33 @@ pub struct Control {
     pub active: Arc<AtomicBool>,
     /// Nova drückt selbst gerade Esc -> nicht als Stopp werten
     pub own_escape: Arc<AtomicBool>,
+    /// Bildschirm, auf dem Nova arbeitet (1 = links, 0 = Hauptbildschirm)
+    pub monitor: Arc<AtomicUsize>,
+    /// Fenster, das vorher vorne war (z.B. das Spiel) – bekommt am Ende den Fokus zurück
+    pub previous: AtomicIsize,
+    /// Novas Fenster wurde aus dem Weg geräumt
+    pub hid_nova: AtomicBool,
 }
 
 impl Control {
+    fn nova_window(&self) -> isize {
+        #[cfg(windows)]
+        if let Some(h) = self.app.get_webview_window("main").and_then(|w| w.hwnd().ok()) {
+            return h.0 as isize;
+        }
+        0
+    }
+
     fn show_bar(&self, show: bool) {
         if let Some(bar) = self.app.get_webview_window("control") {
             if show {
-                if let Ok(Some(m)) = bar.primary_monitor() {
-                    let scale = m.scale_factor();
-                    let width = 420.0;
-                    let x = m.position().x as f64 / scale + (m.size().width as f64 / scale - width) / 2.0;
-                    let _ = bar.set_position(tauri::LogicalPosition::new(x, m.position().y as f64 / scale + 10.0));
+                // Leiste oben auf dem Bildschirm, auf dem Nova arbeitet
+                let mons = desktop::monitors();
+                if !mons.is_empty() {
+                    let m = &mons[desktop::selected_index(&mons, self.monitor.load(Ordering::SeqCst))];
+                    let width = 420.0 * bar.scale_factor().unwrap_or(1.0);
+                    let x = m.x as f64 + (m.width as f64 - width) / 2.0;
+                    let _ = bar.set_position(tauri::PhysicalPosition::new(x as i32, m.y + 12));
                 }
                 let _ = bar.show();
             } else {
@@ -41,8 +58,17 @@ impl ComputerDriver for Control {
     fn begin(&self) {
         self.active.store(true, Ordering::SeqCst);
         let _ = self.app.emit("nova-control", true);
-        if let Some(main) = self.app.get_webview_window("main") {
-            let _ = main.minimize();
+        let nova = self.nova_window();
+        self.previous.store(desktop::imp::foreground(), Ordering::SeqCst);
+        // Novas Fenster nur aus dem Weg räumen, wenn es auf dem Bildschirm liegt, auf dem er arbeitet
+        let mons = desktop::monitors();
+        let target = desktop::selected_index(&mons, self.monitor.load(Ordering::SeqCst)) + 1;
+        let on_target = mons.is_empty() || desktop::imp::window_monitor(nova, &mons) == target;
+        self.hid_nova.store(on_target, Ordering::SeqCst);
+        if on_target {
+            if let Some(main) = self.app.get_webview_window("main") {
+                let _ = main.minimize();
+            }
         }
         self.show_bar(true);
         imp::watch_escape(self.active.clone(), self.stop.clone(), self.own_escape.clone(), self.app.clone());
@@ -53,7 +79,15 @@ impl ComputerDriver for Control {
     fn end(&self) {
         self.active.store(false, Ordering::SeqCst);
         self.show_bar(false);
-        if let Some(main) = self.app.get_webview_window("main") {
+        let nova = self.nova_window();
+        if self.hid_nova.swap(false, Ordering::SeqCst) {
+            desktop::imp::show_no_activate(nova);
+        }
+        // Wer vorher vorne war (z.B. dein Spiel), bekommt den Fokus zurück
+        let previous = self.previous.swap(0, Ordering::SeqCst);
+        if previous != 0 && previous != nova {
+            let _ = desktop::imp::activate(previous);
+        } else if let Some(main) = self.app.get_webview_window("main") {
             let _ = main.unminimize();
             let _ = main.show();
             let _ = main.set_focus();
@@ -97,16 +131,17 @@ mod imp {
         });
     }
 
-    fn primary() -> Result<Monitor, String> {
-        let all = Monitor::all().map_err(|e| format!("Bildschirm nicht gefunden: {e}"))?;
-        let mut first = None;
-        for m in all {
-            if m.is_primary().unwrap_or(false) {
-                return Ok(m);
-            }
-            first.get_or_insert(m);
+    /// Der Bildschirm, auf dem Nova gerade arbeitet (gleiche Reihenfolge wie im Überblick: von links nach rechts).
+    fn selected(c: &Control) -> Result<Monitor, String> {
+        let mut all = Monitor::all().map_err(|e| format!("Bildschirm nicht gefunden: {e}"))?;
+        all.sort_by_key(|m| (m.x().unwrap_or(0), m.y().unwrap_or(0)));
+        let infos = crate::desktop::monitors();
+        let idx = crate::desktop::selected_index(&infos, c.monitor.load(Ordering::SeqCst));
+        if all.is_empty() {
+            return Err("Kein Bildschirm gefunden".into());
         }
-        first.ok_or_else(|| "Kein Bildschirm gefunden".into())
+        let idx = idx.min(all.len() - 1);
+        Ok(all.swap_remove(idx))
     }
 
     fn screen_map(m: &Monitor) -> Result<ScreenMap, String> {
@@ -114,8 +149,8 @@ mod imp {
         Ok(ScreenMap::new(m.x().map_err(e)?, m.y().map_err(e)?, m.width().map_err(e)?, m.height().map_err(e)?))
     }
 
-    fn capture() -> Result<(RgbaImage, ScreenMap), String> {
-        let m = primary()?;
+    fn capture(c: &Control) -> Result<(RgbaImage, ScreenMap), String> {
+        let m = selected(c)?;
         let img = m.capture_image().map_err(|e| format!("Screenshot fehlgeschlagen: {e}"))?;
         let mut map = screen_map(&m)?;
         // Falls das Bild eine andere Größe hat als gemeldet (Skalierung), zählt das Bild.
@@ -206,11 +241,11 @@ mod imp {
         let ok = || Ok(ComputerOutput::Text("OK".into()));
         match action {
             "screenshot" => {
-                let (img, map) = capture()?;
+                let (img, map) = capture(c)?;
                 return encode(img, map.shot_w, map.shot_h);
             }
             "zoom" => {
-                let (img, map) = capture()?;
+                let (img, map) = capture(c)?;
                 let region: Vec<f64> = input
                     .get("region")
                     .and_then(Value::as_array)
@@ -234,7 +269,7 @@ mod imp {
             _ => {}
         }
 
-        let map = screen_map(&primary()?)?;
+        let map = screen_map(&selected(c)?)?;
         let mut enigo = Enigo::new(&enigo::Settings::default()).map_err(err)?;
         let move_to = |enigo: &mut Enigo, key: &str| -> Result<(), String> {
             if let Some((x, y)) = coordinate(input, key) {

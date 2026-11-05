@@ -1,0 +1,342 @@
+//! Nova lebt immer auf genau einem Gerät: am PC (Augen, Stimme) oder auf dem Handy.
+//!
+//! „Nova switch Handy“ -> Nova zieht aufs Handy um und schreibt dort per Discord-Direktnachricht mit dir (über
+//! seinen eigenen Bot; Sprachnachrichten versteht er auch). Am PC ist er dann still. „Nova switch PC“ holt ihn
+//! zurück. Sein Gehirn läuft weiter auf dem PC, der dafür an bleiben muss.
+
+use crate::memory::Memory;
+use crate::settings::Settings;
+use crate::tools::discord::DiscordApi;
+use crate::tools::{arg_str, tool, Plugin, ToolError};
+use serde_json::{json, Value};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, RwLock};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Device {
+    Pc,
+    Handy,
+}
+
+const LOCATION_KEY: &str = "_ort";
+const USER_KEY: &str = "_discord_user_id";
+const DM_KEY: &str = "_discord_dm";
+
+/// Erkennt „Nova switch Handy“ / „Nova switch PC“ (auch „wechsel aufs Handy“), ohne Claude zu fragen.
+pub fn switch_command(text: &str) -> Option<Device> {
+    let t = text.to_lowercase();
+    let words: Vec<&str> = t.split(|c: char| !c.is_alphanumeric()).filter(|w| !w.is_empty()).collect();
+    if words.is_empty() || words.len() > 6 {
+        return None;
+    }
+    let verb = words.iter().any(|w| matches!(*w, "switch" | "switche" | "wechsel" | "wechsle" | "wechseln" | "geh" | "komm"));
+    if !verb {
+        return None;
+    }
+    if words.iter().any(|w| matches!(*w, "handy" | "phone" | "smartphone" | "telefon")) {
+        Some(Device::Handy)
+    } else if words.iter().any(|w| matches!(*w, "pc" | "computer" | "rechner" | "desktop")) {
+        Some(Device::Pc)
+    } else {
+        None
+    }
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct Incoming {
+    pub text: String,
+    /// Sprachnachricht (Link zur Audiodatei)
+    pub audio_url: Option<String>,
+    pub audio_mime: String,
+}
+
+pub struct Handy {
+    pub settings: Arc<RwLock<Settings>>,
+    pub memory: Memory,
+    pub api: Arc<dyn DiscordApi>,
+    active: AtomicBool,
+    last_id: Mutex<String>,
+}
+
+impl Handy {
+    pub fn new(settings: Arc<RwLock<Settings>>, memory: Memory, api: Arc<dyn DiscordApi>) -> Self {
+        let active = memory.get_profile(LOCATION_KEY).as_deref() == Some("handy");
+        Self { settings, memory, api, active: AtomicBool::new(active), last_id: Mutex::new(String::new()) }
+    }
+
+    pub fn device(&self) -> Device {
+        if self.active.load(Ordering::SeqCst) {
+            Device::Handy
+        } else {
+            Device::Pc
+        }
+    }
+
+    fn token(&self) -> Result<String, ToolError> {
+        let s = self.settings.read().map(|s| s.clone()).unwrap_or_default();
+        if s.discord_bot_token.is_empty() {
+            return Err(ToolError::new(
+                "Fürs Handy brauche ich meinen Discord-Bot. Trag in den Einstellungen unter Discord den Bot-Token ein \
+                 (Anleitung in der README) und schreib dem Bot einmal eine Nachricht.",
+            ));
+        }
+        Ok(s.discord_bot_token)
+    }
+
+    /// Deine Discord-ID: aus den Einstellungen, gemerkt, oder per Namenssuche auf den Servern des Bots.
+    async fn user_id(&self, token: &str) -> Result<String, ToolError> {
+        let s = self.settings.read().map(|s| s.clone()).unwrap_or_default();
+        if !s.discord_user_id.trim().is_empty() {
+            return Ok(s.discord_user_id.trim().to_string());
+        }
+        if let Some(id) = self.memory.get_profile(USER_KEY) {
+            return Ok(id);
+        }
+        let mut found: Vec<String> = vec![];
+        let guilds = self.api.get(token, "/users/@me/guilds").await?;
+        for g in guilds.as_array().cloned().unwrap_or_default() {
+            let gid = g["id"].as_str().unwrap_or_default();
+            let path = format!("/guilds/{gid}/members/search?query={}&limit=5", s.user_name.to_lowercase());
+            if let Ok(members) = self.api.get(token, &path).await {
+                for m in members.as_array().cloned().unwrap_or_default() {
+                    if let Some(id) = m["user"]["id"].as_str() {
+                        if !found.contains(&id.to_string()) {
+                            found.push(id.to_string());
+                        }
+                    }
+                }
+            }
+        }
+        match found.as_slice() {
+            [one] => {
+                let _ = self.memory.set_profile(USER_KEY, one);
+                Ok(one.clone())
+            }
+            _ => Err(ToolError::new(
+                "Ich weiß nicht sicher, wer du auf Discord bist. Trag deine Discord-ID in den Einstellungen ein \
+                 (Discord: Einstellungen → Erweitert → Entwicklermodus, dann Rechtsklick auf dich → ID kopieren).",
+            )),
+        }
+    }
+
+    async fn dm_channel(&self, token: &str) -> Result<String, ToolError> {
+        if let Some(id) = self.memory.get_profile(DM_KEY) {
+            return Ok(id);
+        }
+        let uid = self.user_id(token).await?;
+        let dm = self.api.post(token, "/users/@me/channels", json!({"recipient_id": uid})).await?;
+        let id = dm["id"].as_str().ok_or_else(|| ToolError::new("Discord hat keinen Chat geöffnet."))?.to_string();
+        let _ = self.memory.set_profile(DM_KEY, &id);
+        Ok(id)
+    }
+
+    /// Schickt eine Nachricht aufs Handy (lange Texte werden geteilt).
+    pub async fn send(&self, text: &str) -> Result<(), ToolError> {
+        let token = self.token()?;
+        let dm = self.dm_channel(&token).await?;
+        let chars: Vec<char> = text.chars().collect();
+        for chunk in chars.chunks(1900) {
+            let content: String = chunk.iter().collect();
+            self.api.post(&token, &format!("/channels/{dm}/messages"), json!({"content": content})).await?;
+        }
+        Ok(())
+    }
+
+    /// Zieht aufs Handy um. Gibt den Satz zurück, den Nova am PC noch sagt.
+    pub async fn go_handy(&self) -> Result<String, ToolError> {
+        let token = self.token()?;
+        let dm = self.dm_channel(&token).await?;
+        // Ab der neuesten Nachricht weiterlesen
+        let latest = self.api.get(&token, &format!("/channels/{dm}/messages?limit=1")).await?;
+        *self.last_id.lock().unwrap_or_else(|e| e.into_inner()) =
+            latest[0]["id"].as_str().unwrap_or("0").to_string();
+        self.active.store(true, Ordering::SeqCst);
+        let _ = self.memory.set_profile(LOCATION_KEY, "handy");
+        self.send("Bin jetzt auf deinem Handy. Schreib oder sprich mir hier. „Nova switch PC“ holt mich zurück.").await?;
+        Ok("Bin auf deinem Handy.".into())
+    }
+
+    pub async fn go_pc(&self) {
+        if self.active.swap(false, Ordering::SeqCst) {
+            let _ = self.send("Bin wieder am PC.").await;
+        }
+        let _ = self.memory.set_profile(LOCATION_KEY, "pc");
+    }
+
+    /// Neue Nachrichten von dir aus dem Handy-Chat (älteste zuerst).
+    pub async fn poll(&self) -> Result<Vec<Incoming>, ToolError> {
+        if !self.active.load(Ordering::SeqCst) {
+            return Ok(vec![]);
+        }
+        let token = self.token()?;
+        let dm = self.dm_channel(&token).await?;
+        let uid = self.user_id(&token).await?;
+        let after = self.last_id.lock().unwrap_or_else(|e| e.into_inner()).clone();
+        if after.is_empty() {
+            // nach einem Neustart: erst ab jetzt
+            let latest = self.api.get(&token, &format!("/channels/{dm}/messages?limit=1")).await?;
+            *self.last_id.lock().unwrap_or_else(|e| e.into_inner()) = latest[0]["id"].as_str().unwrap_or("0").to_string();
+            return Ok(vec![]);
+        }
+        let msgs = self.api.get(&token, &format!("/channels/{dm}/messages?after={after}&limit=20")).await?;
+        let mut list = msgs.as_array().cloned().unwrap_or_default();
+        // Discord liefert neueste zuerst; Snowflake-IDs sind nach Zeit sortiert
+        list.sort_by_key(|m| m["id"].as_str().and_then(|s| s.parse::<u64>().ok()).unwrap_or(0));
+        let mut out = vec![];
+        for m in &list {
+            if let Some(id) = m["id"].as_str() {
+                *self.last_id.lock().unwrap_or_else(|e| e.into_inner()) = id.to_string();
+            }
+            if m["author"]["id"].as_str() != Some(uid.as_str()) {
+                continue; // Novas eigene Nachrichten oder andere
+            }
+            let audio = m["attachments"]
+                .as_array()
+                .and_then(|a| a.iter().find(|x| x["content_type"].as_str().unwrap_or("").starts_with("audio")))
+                .cloned();
+            out.push(Incoming {
+                text: m["content"].as_str().unwrap_or("").to_string(),
+                audio_url: audio.as_ref().and_then(|a| a["url"].as_str().map(String::from)),
+                audio_mime: audio
+                    .as_ref()
+                    .and_then(|a| a["content_type"].as_str().map(String::from))
+                    .unwrap_or_else(|| "audio/ogg".into()),
+            });
+        }
+        Ok(out)
+    }
+}
+
+/// Lädt eine Sprachnachricht aus Discord (nur von Discords eigenen Servern).
+pub async fn fetch_audio(url: &str) -> Result<Vec<u8>, ToolError> {
+    let ok = url.starts_with("https://cdn.discordapp.com/") || url.starts_with("https://media.discordapp.net/");
+    if !ok {
+        return Err(ToolError::new("Unerwartete Audio-Adresse"));
+    }
+    let resp = reqwest::get(url).await.map_err(|e| ToolError::new(e.to_string()))?;
+    let bytes = resp.bytes().await.map_err(|e| ToolError::new(e.to_string()))?;
+    if bytes.len() > 25 * 1024 * 1024 {
+        return Err(ToolError::new("Sprachnachricht zu groß"));
+    }
+    Ok(bytes.to_vec())
+}
+
+/// Werkzeug, damit Nova auch auf freie Formulierungen hin umziehen kann.
+pub struct HandyPlugin {
+    pub handy: Arc<Handy>,
+    /// Meldet der App den Umzug (Oberfläche umschalten)
+    pub on_switch: Arc<dyn Fn(Device) + Send + Sync>,
+}
+
+#[async_trait::async_trait]
+impl Plugin for HandyPlugin {
+    fn name(&self) -> &str {
+        "handy"
+    }
+
+    fn tools(&self) -> Vec<Value> {
+        vec![tool(
+            "geraet_wechseln",
+            "Zieht auf ein anderes Gerät um: \"handy\" (du schreibst dann per Discord-Chat mit ihm) oder \"pc\".",
+            json!({"ziel": {"type": "string", "enum": ["handy", "pc"]}}),
+            &["ziel"],
+        )]
+    }
+
+    fn handle(&self, tool: &str, _: &Value) -> Result<String, ToolError> {
+        Err(ToolError::new(format!("Unbekannt: {tool}")))
+    }
+
+    async fn handle_async(&self, tool: &str, args: &Value) -> Result<String, ToolError> {
+        match (tool, arg_str(args, "ziel")) {
+            ("geraet_wechseln", Some("handy")) => {
+                let r = self.handy.go_handy().await?;
+                (self.on_switch)(Device::Handy);
+                Ok(r)
+            }
+            ("geraet_wechseln", Some(_)) => {
+                self.handy.go_pc().await;
+                (self.on_switch)(Device::Pc);
+                Ok("Bin wieder am PC.".into())
+            }
+            _ => self.handle(tool, args),
+        }
+    }
+
+    fn context(&self) -> String {
+        match self.handy.device() {
+            Device::Handy => "Du bist gerade auf seinem Handy: Er schreibt dir per Discord-Chat, deine Antwort kommt \
+                              als Textnachricht. Antworte kurz. Whiteboard-Karten sieht er dort nicht. Den PC kannst du \
+                              trotzdem steuern."
+                .into(),
+            Device::Pc => String::new(),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::db::Db;
+    use async_trait::async_trait;
+
+    #[derive(Default)]
+    struct Fake {
+        posts: Mutex<Vec<(String, Value)>>,
+        new_msgs: Mutex<Value>,
+    }
+
+    #[async_trait]
+    impl DiscordApi for Fake {
+        async fn get(&self, _t: &str, path: &str) -> Result<Value, ToolError> {
+            Ok(match path {
+                "/users/@me/guilds" => json!([{"id": "g1"}]),
+                p if p.starts_with("/guilds/g1/members/search?query=varo") => json!([{"user": {"id": "u1"}}]),
+                "/channels/dm1/messages?limit=1" => json!([{"id": "100"}]),
+                p if p.starts_with("/channels/dm1/messages?after=") => self.new_msgs.lock().unwrap().clone(),
+                _ => return Err(ToolError::new(format!("404 {path}"))),
+            })
+        }
+        async fn post(&self, _t: &str, path: &str, body: Value) -> Result<Value, ToolError> {
+            self.posts.lock().unwrap().push((path.into(), body));
+            Ok(if path == "/users/@me/channels" { json!({"id": "dm1"}) } else { json!({}) })
+        }
+    }
+
+    #[test]
+    fn recognizes_switch() {
+        assert_eq!(switch_command("NOVA SWITCH HANDY"), Some(Device::Handy));
+        assert_eq!(switch_command("Nova, switch PC!"), Some(Device::Pc));
+        assert_eq!(switch_command("wechsel aufs Handy"), Some(Device::Handy));
+        assert_eq!(switch_command("Nova switch"), None);
+        assert_eq!(switch_command("Ich will nachher mein Handy auf den PC switchen und dann noch Musik hören"), None);
+    }
+
+    #[tokio::test]
+    async fn moves_to_phone_and_back() {
+        let fake = Arc::new(Fake::default());
+        let memory = Memory::new(Db::in_memory().unwrap());
+        let settings = Settings { discord_bot_token: "t".into(), ..Default::default() };
+        let handy = Handy::new(Arc::new(RwLock::new(settings.clone())), memory.clone(), fake.clone());
+        handy.go_handy().await.unwrap();
+        assert_eq!(handy.device(), Device::Handy);
+        assert_eq!(fake.posts.lock().unwrap()[0].1["recipient_id"], "u1");
+
+        *fake.new_msgs.lock().unwrap() = json!([
+            {"id": "103", "author": {"id": "bot"}, "content": "Antwort"},
+            {"id": "102", "author": {"id": "u1"}, "content": "", "attachments": [{"url": "https://cdn/x.ogg", "content_type": "audio/ogg"}]},
+            {"id": "101", "author": {"id": "u1"}, "content": "Hallo Nova"}
+        ]);
+        let got = handy.poll().await.unwrap();
+        assert_eq!(got.len(), 2);
+        assert_eq!(got[0].text, "Hallo Nova");
+        assert_eq!(got[1].audio_url.as_deref(), Some("https://cdn/x.ogg"));
+
+        // nach Neustart weiß Nova noch, wo er lebt
+        let again = Handy::new(Arc::new(RwLock::new(settings)), memory, fake.clone());
+        assert_eq!(again.device(), Device::Handy);
+        again.go_pc().await;
+        assert_eq!(again.device(), Device::Pc);
+        assert!(again.poll().await.unwrap().is_empty());
+    }
+}

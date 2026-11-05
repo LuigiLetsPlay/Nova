@@ -28,7 +28,8 @@ svg { width: 18px; height: 18px; fill: none; stroke: currentColor; stroke-width:
   display: flex; flex-direction: column; align-items: center; justify-content: center;
   transition: flex-basis 0.6s var(--ease);
 }
-#eyes { width: min(380px, 52vh, 80%); aspect-ratio: 1; }
+#eyes { width: min(380px, 52vh, 80%); aspect-ratio: 1; transition: opacity 0.8s ease; }
+.app.away #eyes { opacity: 0.25; }
 
 .captions { width: min(640px, 86%); text-align: center; min-height: 84px; margin-top: 6px; }
 .captions p { margin: 0; transition: opacity 0.6s ease; }

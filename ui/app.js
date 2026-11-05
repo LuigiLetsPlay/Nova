@@ -190,7 +190,7 @@ const STATUS = {
 };
 function setState(s) {
   state = s;
-  statusEl.textContent = STATUS[s]();
+  statusEl.textContent = novaWhere === "handy" && s === "idle" ? "auf deinem Handy · „Nova switch PC“" : STATUS[s]();
   micBtn.classList.toggle("active", s === "listening");
   invoke("set_busy", { busy: s !== "idle" }).catch(() => {});
 }
@@ -823,6 +823,7 @@ $("#settings-form").addEventListener("submit", async (e) => {
     fallbacks: f.fallbacks.checked,
     elevenlabs_api_key: f.elevenlabs_api_key.value,
     discord_bot_token: f.discord_bot_token.value,
+    discord_user_id: f.discord_user_id.value.trim(),
     elevenlabs_voice_id: f.elevenlabs_voice_id.value.trim(),
     listen_mode: f.listen_mode.value,
     wake_word: f.wake_word.value.trim().toLowerCase() || "nova",
@@ -880,6 +881,15 @@ listen("nova-control", (e) => {
   statusEl.textContent = e.payload ? "steuert den PC · Esc stoppt" : STATUS[state]();
 });
 listen("nova-stopped", () => toast("Gestoppt.", 2500));
+
+// Nova lebt entweder hier am PC oder auf dem Handy
+let novaWhere = "pc";
+function setLocation(where) {
+  novaWhere = where;
+  app.classList.toggle("away", where === "handy");
+  statusEl.textContent = where === "handy" ? "auf deinem Handy · „Nova switch PC“" : STATUS[state]();
+}
+listen("nova-location", (e) => setLocation(e.payload));
 listen("nova-closing", () => { setState("thinking"); statusEl.textContent = "speichert, was ich gelernt habe …"; });
 
 // Nova hat im PC-Ton (z.B. Discord-Call) etwas gehört und antwortet
@@ -948,6 +958,7 @@ async function start() {
 
   settings = await invoke("get_settings");
   fillSettings(settings);
+  setLocation(await invoke("get_location").catch(() => "pc"));
   setState("idle");
 
   if (!settings.has_anthropic_key) {

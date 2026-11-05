@@ -57,9 +57,9 @@ pub struct ScreenMap {
     pub shot_h: u32,
 }
 
-/// Größte Screenshot-Kante. Kleinere Bilder = schneller und billiger, 1280 ist für Text noch gut lesbar.
-pub const SHOT_MAX_W: u32 = 1280;
-pub const SHOT_MAX_H: u32 = 800;
+/// Größte Screenshot-Kante. Kleinere Bilder = schneller und billiger; für Details gibt es zoom.
+pub const SHOT_MAX_W: u32 = 1024;
+pub const SHOT_MAX_H: u32 = 640;
 
 impl ScreenMap {
     pub fn new(real_x: i32, real_y: i32, real_w: u32, real_h: u32) -> Self {
@@ -250,14 +250,14 @@ mod tests {
 
     #[test]
     fn fits_and_maps() {
-        let m = ScreenMap::new(0, 0, 2560, 1440);
-        assert_eq!((m.shot_w, m.shot_h), (1280, 720));
+        let m = ScreenMap::new(0, 0, 2048, 1152);
+        assert_eq!((m.shot_w, m.shot_h), (1024, 576));
         assert_eq!(m.to_real(640.0, 360.0), (1280, 720));
         assert_eq!(m.to_shot(1280, 720), (640, 360));
         // außerhalb wird an den Rand geklemmt
-        assert_eq!(m.to_real(5000.0, -3.0), (2558, 0));
-        let small = ScreenMap::new(100, 0, 1024, 768);
-        assert_eq!((small.shot_w, small.shot_h), (1024, 768));
+        assert_eq!(m.to_real(5000.0, -3.0), (2046, 0));
+        let small = ScreenMap::new(100, 0, 800, 600);
+        assert_eq!((small.shot_w, small.shot_h), (800, 600));
         assert_eq!(small.to_real(10.0, 10.0), (110, 10));
         assert_eq!(
             m.region_to_real(&[100.0, 100.0, 200.0, 150.0]),

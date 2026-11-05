@@ -24,6 +24,8 @@ selbst, wenn ihm etwas Nützliches einfällt.
 | PC | Webseiten öffnen, freigegebene Programme starten, PC herunterfahren (nur nach „Ja“), Wake-on-LAN |
 | PC bedienen (Computer Use) | Nova sieht den Bildschirm und bedient Maus und Tastatur, z.B. die Discord-App. Sein Fenster wird dabei minimiert, oben erscheint „Nova steuert deinen PC“. **Esc stoppt sofort.** Vor dem Abschicken, Löschen oder Kaufen fragt er nach |
 | PC-Ton mithören | Nova hört direkt über Windows, was aus Lautsprecher oder Headset kommt (z.B. ein Discord-Call), ohne Browser-Freigabe. „Nova, hör im Call mit“ schaltet es an; er antwortet, wenn er angesprochen wird. Was andere sagen, ist für ihn kein Auftrag |
+| 3 Bildschirme | Nova sieht alle Bildschirme und offenen Fenster (ohne Screenshot), holt Programme nach vorne und arbeitet auf dem passenden Bildschirm. Danach bekommt dein Spiel den Fokus zurück |
+| Handy-Modus | „Nova switch Handy“: Nova zieht auf dein Handy um und schreibt dort per Discord-Chat mit dir (auch Sprachnachrichten). Am PC ist er dann still. „Nova switch PC“ holt ihn zurück. Braucht den Discord-Bot und einen eingeschalteten PC |
 | Sich selbst erweitern | Kann Nova etwas nicht, schreibt er sich eine neue Fähigkeit (PowerShell-Skript). Sie erscheint als Karte mit „Freigeben“ und läuft erst nach deinem Klick |
 | Sich selbst verändern | Nova kann sein Aussehen (die ganze Oberfläche), sein Verhalten (eigene Regeln) und seine Einstellungen selbst ändern. Neues Aussehen erscheint als Karte mit „Übernehmen“. Lädt eine Änderung nicht, fällt die App von selbst aufs Original zurück; außerdem: Einstellungen → „Aussehen zurücksetzen“ |
 

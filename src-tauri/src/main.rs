@@ -3,6 +3,7 @@
 
 mod audio;
 mod computer;
+mod desktop;
 
 use base64::Engine;
 use chrono::{Duration, Local};
@@ -17,6 +18,7 @@ use nova_core::tools::{
     calendar::CalendarPlugin, discord::DiscordPlugin, discord::HttpDiscord, display::DisplayPlugin, memory::MemoryPlugin,
     pc::PcPlugin, pc::RealSystem, selfedit, selfedit::SelfEditPlugin, skills, skills::SkillsPlugin, Registry,
 };
+use nova_core::handy::{self, Device, Handy, HandyPlugin};
 use nova_core::{voice, wakeword, Brain};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -52,6 +54,29 @@ struct AppState {
     /// Die Oberfläche hat sich gemeldet (sonst Rückfall aufs Original)
     ui_ready: Arc<AtomicBool>,
     ui_fallback: Arc<AtomicBool>,
+    /// Lebt Nova gerade auf dem Handy?
+    handy: Arc<Handy>,
+}
+
+const AWAY: &str = "Ich bin gerade auf deinem Handy. Sag „Nova switch PC“, dann komme ich zurück.";
+
+/// „Nova switch Handy/PC“ – ohne Claude, kostet keine Tokens.
+async fn switch_to(app: &tauri::AppHandle, device: Device) -> String {
+    let state = app.state::<AppState>();
+    match device {
+        Device::Handy => match state.handy.go_handy().await {
+            Ok(r) => {
+                let _ = app.emit("nova-location", "handy");
+                r
+            }
+            Err(e) => e.0,
+        },
+        Device::Pc => {
+            state.handy.go_pc().await;
+            let _ = app.emit("nova-location", "pc");
+            "Bin wieder da.".into()
+        }
+    }
 }
 
 impl AppState {
@@ -67,13 +92,81 @@ fn err(e: impl std::fmt::Display) -> String {
 }
 
 #[tauri::command]
-async fn ask(state: State<'_, AppState>, text: String) -> CmdResult<String> {
+async fn ask(app: tauri::AppHandle, state: State<'_, AppState>, text: String) -> CmdResult<String> {
+    if let Some(device) = handy::switch_command(&text) {
+        return Ok(switch_to(&app, device).await);
+    }
+    if state.handy.device() == Device::Handy {
+        return Ok(AWAY.into());
+    }
     Ok(state.brain.ask(&text, true).await)
 }
 
 #[tauri::command]
 async fn greet(state: State<'_, AppState>) -> CmdResult<String> {
+    if state.handy.device() == Device::Handy {
+        return Ok(String::new());
+    }
     Ok(state.brain.ask(GREETING, false).await)
+}
+
+#[tauri::command]
+fn get_location(state: State<'_, AppState>) -> &'static str {
+    match state.handy.device() {
+        Device::Handy => "handy",
+        Device::Pc => "pc",
+    }
+}
+
+/// Solange Nova auf dem Handy lebt: alle 3 Sekunden neue Nachrichten holen und beantworten.
+fn start_handy_loop(app: tauri::AppHandle) {
+    tauri::async_runtime::spawn(async move {
+        loop {
+            tokio::time::sleep(std::time::Duration::from_secs(3)).await;
+            let state = app.state::<AppState>();
+            if state.handy.device() != Device::Handy {
+                continue;
+            }
+            let incoming = match state.handy.poll().await {
+                Ok(list) => list,
+                Err(e) => {
+                    log::warn!("Handy: {}", e.0);
+                    tokio::time::sleep(std::time::Duration::from_secs(20)).await;
+                    continue;
+                }
+            };
+            for msg in incoming {
+                let mut text = msg.text.trim().to_string();
+                if let Some(url) = &msg.audio_url {
+                    let heard = match handy::fetch_audio(url).await {
+                        Ok(audio) => voice::transcribe(&state.settings(), audio, &msg.audio_mime).await.map_err(|e| e.to_string()),
+                        Err(e) => Err(e.0),
+                    };
+                    match heard {
+                        Ok(t) => text = format!("{text} {t}").trim().to_string(),
+                        Err(e) => {
+                            let _ = state.handy.send(&format!("Deine Sprachnachricht konnte ich nicht verstehen ({e}).")).await;
+                            continue;
+                        }
+                    }
+                }
+                if text.is_empty() {
+                    continue;
+                }
+                if handy::switch_command(&text) == Some(Device::Pc) {
+                    let hello = switch_to(&app, Device::Pc).await;
+                    let _ = app.emit("nova-notice", Notice { kind: "gedanke".into(), text: hello });
+                    break;
+                }
+                let reply = state.brain.ask(&text, true).await;
+                if !reply.trim().is_empty() {
+                    if let Err(e) = state.handy.send(&reply).await {
+                        log::warn!("Handy senden: {}", e.0);
+                    }
+                }
+            }
+        }
+    });
 }
 
 #[tauri::command]
@@ -271,12 +364,22 @@ fn start_scheduler(app: tauri::AppHandle) {
             // Nach 10 Minuten Pause: Gelerntes sichern, dann frisches Gespräch
             state.brain.consolidate_if_idle(std::time::Duration::from_secs(10 * 60)).await;
             let result = scheduler.tick(Local::now().naive_local(), &settings, &state.memory, &state.calendar, busy);
+            // Lebt Nova auf dem Handy, kommen Erinnerungen und Gedanken dort als Nachricht an.
+            let on_handy = state.handy.device() == Device::Handy;
             for notice in result.notices {
-                let _ = app.emit("nova-notice", notice);
+                if on_handy {
+                    let _ = state.handy.send(&notice.text).await;
+                } else {
+                    let _ = app.emit("nova-notice", notice);
+                }
             }
             if result.think && !settings.anthropic_api_key.is_empty() {
                 if let Some(text) = state.brain.proactive_thought().await {
-                    let _ = app.emit("nova-notice", Notice { kind: "gedanke".into(), text });
+                    if on_handy {
+                        let _ = state.handy.send(&text).await;
+                    } else {
+                        let _ = app.emit("nova-notice", Notice { kind: "gedanke".into(), text });
+                    }
                 }
             }
         }
@@ -369,7 +472,7 @@ fn main() {
                     let app = heard_handle.clone();
                     tauri::async_runtime::spawn(async move {
                         let state = app.state::<AppState>();
-                        if state.busy.load(Ordering::SeqCst) {
+                        if state.busy.load(Ordering::SeqCst) || state.handy.device() == Device::Handy {
                             return;
                         }
                         if let Some(reply) = state.brain.overheard(&text).await {
@@ -379,6 +482,20 @@ fn main() {
                 }),
             }))?;
 
+            // Handy-Modus: Nova lebt entweder am PC oder auf dem Handy (Discord-Chat)
+            let handy = Arc::new(Handy::new(settings.clone(), memory.clone(), Arc::new(HttpDiscord::default())));
+            let switch_handle = app.handle().clone();
+            registry.register(Arc::new(HandyPlugin {
+                handy: handy.clone(),
+                on_switch: Arc::new(move |d| {
+                    let _ = switch_handle.emit("nova-location", if d == Device::Handy { "handy" } else { "pc" });
+                }),
+            }))?;
+
+            // Bildschirme und offene Fenster; der gewählte Bildschirm gilt auch für die Bildschirmsteuerung
+            let monitor = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+            registry.register(Arc::new(desktop::DesktopPlugin { monitor: monitor.clone() }))?;
+
             let brain = Brain::new(settings.clone(), memory.clone(), registry, Arc::new(HttpTransport::default()));
             let control_active = Arc::new(AtomicBool::new(false));
             let stop = brain.stop_flag();
@@ -387,6 +504,9 @@ fn main() {
                 stop,
                 active: control_active.clone(),
                 own_escape: Arc::new(AtomicBool::new(false)),
+                monitor,
+                previous: Default::default(),
+                hid_nova: Default::default(),
             })));
             app.manage(AppState {
                 settings,
@@ -399,6 +519,7 @@ fn main() {
                 control_active,
                 ui_ready: Arc::new(AtomicBool::new(false)),
                 ui_fallback: Arc::new(AtomicBool::new(false)),
+                handy,
             });
 
             let main = WebviewWindowBuilder::new(app, "main", WebviewUrl::CustomProtocol(ui_url()))
@@ -442,6 +563,7 @@ fn main() {
                 .build()?;
 
             start_scheduler(app.handle().clone());
+            start_handy_loop(app.handle().clone());
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
@@ -468,6 +590,7 @@ fn main() {
             reset_ui,
             reload_ui,
             ui_ready,
+            get_location,
         ])
         .run(tauri::generate_context!())
         .expect("Nova konnte nicht starten");

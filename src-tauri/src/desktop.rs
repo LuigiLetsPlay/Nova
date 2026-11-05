@@ -1,0 +1,331 @@
+//! Überblick über den PC: Bildschirme und offene Fenster (Windows).
+//!
+//! Nova sieht damit, was läuft und was schon offen ist, holt Fenster nach vorne und wählt, auf welchem der
+//! Bildschirme er mit Maus und Tastatur arbeitet. Das spart teure Screenshots.
+
+use nova_core::tools::{arg_i64, tool, Plugin, ToolError};
+use serde_json::{json, Value};
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::Arc;
+
+#[derive(Debug, Clone)]
+pub struct MonitorInfo {
+    pub x: i32,
+    pub y: i32,
+    pub width: u32,
+    pub height: u32,
+    pub primary: bool,
+}
+
+#[derive(Debug, Clone)]
+pub struct WindowInfo {
+    pub id: isize,
+    pub title: String,
+    pub app: String,
+    /// Bildschirm-Nummer (1 = ganz links), 0 = unbekannt
+    pub monitor: usize,
+    pub foreground: bool,
+    pub minimized: bool,
+}
+
+/// Bildschirme, von links nach rechts sortiert.
+pub fn monitors() -> Vec<MonitorInfo> {
+    imp::monitors()
+}
+
+/// Nummer des Bildschirms (1-basiert), auf dem ein Punkt liegt.
+#[cfg_attr(not(windows), allow(dead_code))]
+pub fn monitor_at(list: &[MonitorInfo], x: i32, y: i32) -> usize {
+    list.iter()
+        .position(|m| x >= m.x && y >= m.y && x < m.x + m.width as i32 && y < m.y + m.height as i32)
+        .map(|i| i + 1)
+        .unwrap_or(0)
+}
+
+/// Gewählter Bildschirm als Index in `monitors()`; 0 im Speicher = Hauptbildschirm.
+pub fn selected_index(list: &[MonitorInfo], selected: usize) -> usize {
+    if selected >= 1 && selected <= list.len() {
+        selected - 1
+    } else {
+        list.iter().position(|m| m.primary).unwrap_or(0)
+    }
+}
+
+pub struct DesktopPlugin {
+    /// Bildschirm, auf dem Nova arbeitet (1-basiert, 0 = Hauptbildschirm). Geteilt mit der Bildschirmsteuerung.
+    pub monitor: Arc<AtomicUsize>,
+}
+
+impl DesktopPlugin {
+    fn overview(&self) -> String {
+        let mons = monitors();
+        let sel = selected_index(&mons, self.monitor.load(Ordering::SeqCst)) + 1;
+        let mut out = String::from("Bildschirme:");
+        for (i, m) in mons.iter().enumerate() {
+            let mut tags = vec![];
+            if m.primary {
+                tags.push("Hauptbildschirm");
+            }
+            if i + 1 == sel {
+                tags.push("hier arbeitest du gerade");
+            }
+            let pos = if i == 0 { "links" } else if i + 1 == mons.len() { "rechts" } else { "Mitte" };
+            out.push_str(&format!("\n{}: {}x{} ({pos}){}", i + 1, m.width, m.height, if tags.is_empty() { String::new() } else { format!(" – {}", tags.join(", ")) }));
+        }
+        out.push_str("\n\nOffene Fenster (id | Programm | Bildschirm | Titel):");
+        let wins = imp::windows(&mons);
+        if wins.is_empty() {
+            out.push_str("\n(keine gefunden)");
+        }
+        for w in wins.iter().take(40) {
+            let mut flags = String::new();
+            if w.foreground {
+                flags.push_str(" [im Vordergrund]");
+            }
+            if w.minimized {
+                flags.push_str(" [minimiert]");
+            }
+            let title: String = w.title.chars().take(80).collect();
+            out.push_str(&format!("\n{} | {} | {} | {title}{flags}", w.id, w.app, w.monitor));
+        }
+        out
+    }
+}
+
+impl Plugin for DesktopPlugin {
+    fn name(&self) -> &str {
+        "desktop"
+    }
+
+    fn tools(&self) -> Vec<Value> {
+        vec![
+            tool(
+                "pc_ueberblick",
+                "Zeigt die Bildschirme und alle offenen Fenster (Programm, Titel, auf welchem Bildschirm, was im \
+                 Vordergrund ist). Billig und schnell: nutze das statt eines Screenshots, um zu sehen, was läuft \
+                 und ob ein Programm schon offen ist.",
+                json!({}),
+                &[],
+            ),
+            tool(
+                "fenster_aktivieren",
+                "Holt ein offenes Fenster nach vorne (id aus pc_ueberblick) und arbeitet danach mit Maus und \
+                 Tastatur auf dessen Bildschirm.",
+                json!({"id": {"type": "integer"}}),
+                &["id"],
+            ),
+            tool(
+                "bildschirm_waehlen",
+                "Wählt, auf welchem Bildschirm du mit Screenshot, Maus und Tastatur arbeitest (Nummer aus \
+                 pc_ueberblick, 1 = ganz links).",
+                json!({"nr": {"type": "integer"}}),
+                &["nr"],
+            ),
+        ]
+    }
+
+    fn handle(&self, tool: &str, args: &Value) -> Result<String, ToolError> {
+        match tool {
+            "pc_ueberblick" => Ok(self.overview()),
+            "bildschirm_waehlen" => {
+                let n = arg_i64(args, "nr").unwrap_or(0);
+                let count = monitors().len() as i64;
+                if n < 1 || n > count {
+                    return Err(ToolError::new(format!("Es gibt die Bildschirme 1 bis {count}.")));
+                }
+                self.monitor.store(n as usize, Ordering::SeqCst);
+                Ok(format!("Du arbeitest jetzt auf Bildschirm {n}."))
+            }
+            "fenster_aktivieren" => {
+                let id = arg_i64(args, "id").ok_or_else(|| ToolError::new("id fehlt"))? as isize;
+                let mons = monitors();
+                let win = imp::windows(&mons)
+                    .into_iter()
+                    .find(|w| w.id == id)
+                    .ok_or_else(|| ToolError::new("Dieses Fenster gibt es nicht mehr. Hol dir mit pc_ueberblick die aktuelle Liste."))?;
+                imp::activate(id)?;
+                if win.monitor > 0 {
+                    self.monitor.store(win.monitor, Ordering::SeqCst);
+                }
+                Ok(format!("{} ist vorne (Bildschirm {}).", win.app, win.monitor))
+            }
+            _ => Err(ToolError::new(format!("Unbekannt: {tool}"))),
+        }
+    }
+}
+
+#[cfg(windows)]
+pub mod imp {
+    use super::{monitor_at, MonitorInfo, WindowInfo};
+    use nova_core::tools::ToolError;
+    use windows_sys::Win32::Foundation::{CloseHandle, BOOL, HWND, LPARAM, RECT};
+    use windows_sys::Win32::Graphics::Dwm::{DwmGetWindowAttribute, DWMWA_CLOAKED};
+    use windows_sys::Win32::System::Threading::{OpenProcess, QueryFullProcessImageNameW, PROCESS_QUERY_LIMITED_INFORMATION};
+    use windows_sys::Win32::UI::WindowsAndMessaging::{
+        EnumWindows, GetForegroundWindow, GetWindow, GetWindowLongW, GetWindowRect, GetWindowTextLengthW, GetWindowTextW,
+        GetWindowThreadProcessId, IsIconic, IsWindowVisible, SetForegroundWindow, ShowWindow, GWL_EXSTYLE, GW_OWNER,
+        SW_RESTORE, WS_EX_TOOLWINDOW,
+    };
+
+    pub fn monitors() -> Vec<MonitorInfo> {
+        let mut list: Vec<MonitorInfo> = xcap::Monitor::all()
+            .unwrap_or_default()
+            .iter()
+            .filter_map(|m| {
+                Some(MonitorInfo {
+                    x: m.x().ok()?,
+                    y: m.y().ok()?,
+                    width: m.width().ok()?,
+                    height: m.height().ok()?,
+                    primary: m.is_primary().unwrap_or(false),
+                })
+            })
+            .collect();
+        list.sort_by_key(|m| (m.x, m.y));
+        list
+    }
+
+    pub fn foreground() -> isize {
+        unsafe { GetForegroundWindow() as isize }
+    }
+
+    /// Fenster nach vorne holen (minimierte werden wiederhergestellt).
+    pub fn activate(id: isize) -> Result<(), ToolError> {
+        let hwnd = id as HWND;
+        unsafe {
+            if IsIconic(hwnd) != 0 {
+                ShowWindow(hwnd, SW_RESTORE);
+            }
+            if SetForegroundWindow(hwnd) == 0 {
+                // Windows lässt Hintergrund-Programme nur nach einer Tastatureingabe nach vorne: kurz Alt tippen.
+                use windows_sys::Win32::UI::Input::KeyboardAndMouse::{keybd_event, KEYEVENTF_KEYUP, VK_MENU};
+                keybd_event(VK_MENU as u8, 0, 0, 0);
+                keybd_event(VK_MENU as u8, 0, KEYEVENTF_KEYUP, 0);
+                if SetForegroundWindow(hwnd) == 0 {
+                    return Err(ToolError::new("Windows hat das Fenster nicht nach vorne gelassen."));
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// Fenster ohne es zu aktivieren wieder anzeigen (z.B. Nova nach dem Steuern).
+    pub fn show_no_activate(id: isize) {
+        use windows_sys::Win32::UI::WindowsAndMessaging::SW_SHOWNOACTIVATE;
+        unsafe {
+            ShowWindow(id as HWND, SW_SHOWNOACTIVATE);
+        }
+    }
+
+    pub fn window_monitor(id: isize, mons: &[MonitorInfo]) -> usize {
+        let mut r = RECT { left: 0, top: 0, right: 0, bottom: 0 };
+        unsafe { GetWindowRect(id as HWND, &mut r) };
+        monitor_at(mons, (r.left + r.right) / 2, (r.top + r.bottom) / 2)
+    }
+
+    fn app_name(hwnd: HWND) -> String {
+        let mut pid = 0u32;
+        unsafe { GetWindowThreadProcessId(hwnd, &mut pid) };
+        let handle = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid) };
+        if handle.is_null() {
+            return String::from("?");
+        }
+        let mut buf = [0u16; 512];
+        let mut len = buf.len() as u32;
+        let ok = unsafe { QueryFullProcessImageNameW(handle, 0, buf.as_mut_ptr(), &mut len) };
+        unsafe { CloseHandle(handle) };
+        if ok == 0 {
+            return String::from("?");
+        }
+        let path = String::from_utf16_lossy(&buf[..len as usize]);
+        path.rsplit('\\').next().unwrap_or(&path).trim_end_matches(".exe").trim_end_matches(".EXE").to_string()
+    }
+
+    unsafe extern "system" fn collect(hwnd: HWND, lparam: LPARAM) -> BOOL {
+        let list = &mut *(lparam as *mut Vec<HWND>);
+        list.push(hwnd);
+        1
+    }
+
+    pub fn windows(mons: &[MonitorInfo]) -> Vec<WindowInfo> {
+        let mut handles: Vec<HWND> = Vec::new();
+        unsafe { EnumWindows(Some(collect), &mut handles as *mut _ as LPARAM) };
+        let fg = unsafe { GetForegroundWindow() };
+        let mut out = Vec::new();
+        for hwnd in handles {
+            unsafe {
+                if IsWindowVisible(hwnd) == 0 || !GetWindow(hwnd, GW_OWNER).is_null() {
+                    continue;
+                }
+                if GetWindowLongW(hwnd, GWL_EXSTYLE) as u32 & WS_EX_TOOLWINDOW != 0 {
+                    continue;
+                }
+                let mut cloaked = 0u32;
+                DwmGetWindowAttribute(hwnd, DWMWA_CLOAKED as u32, &mut cloaked as *mut _ as *mut _, 4);
+                if cloaked != 0 {
+                    continue;
+                }
+                let len = GetWindowTextLengthW(hwnd);
+                if len == 0 {
+                    continue;
+                }
+                let mut buf = vec![0u16; len as usize + 1];
+                let n = GetWindowTextW(hwnd, buf.as_mut_ptr(), buf.len() as i32);
+                let title = String::from_utf16_lossy(&buf[..n.max(0) as usize]);
+                if title == "Program Manager" || title == "Nova steuert" {
+                    continue;
+                }
+                out.push(WindowInfo {
+                    id: hwnd as isize,
+                    title,
+                    app: app_name(hwnd),
+                    monitor: window_monitor(hwnd as isize, mons),
+                    foreground: hwnd == fg,
+                    minimized: IsIconic(hwnd) != 0,
+                });
+            }
+        }
+        out
+    }
+}
+
+#[cfg(not(windows))]
+pub mod imp {
+    use super::{MonitorInfo, WindowInfo};
+    use nova_core::tools::ToolError;
+
+    pub fn monitors() -> Vec<MonitorInfo> {
+        vec![]
+    }
+    pub fn foreground() -> isize {
+        0
+    }
+    pub fn activate(_: isize) -> Result<(), ToolError> {
+        Err(ToolError::new("Nur unter Windows."))
+    }
+    pub fn show_no_activate(_: isize) {}
+    pub fn window_monitor(_: isize, _: &[MonitorInfo]) -> usize {
+        0
+    }
+    pub fn windows(_: &[MonitorInfo]) -> Vec<WindowInfo> {
+        vec![]
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn monitor_lookup() {
+        let m = |x, primary| MonitorInfo { x, y: 0, width: 1920, height: 1080, primary };
+        let list = vec![m(-1920, false), m(0, true), m(1920, false)];
+        assert_eq!(monitor_at(&list, -5, 10), 1);
+        assert_eq!(monitor_at(&list, 100, 10), 2);
+        assert_eq!(monitor_at(&list, 3000, 10), 3);
+        assert_eq!(monitor_at(&list, 9000, 10), 0);
+        assert_eq!(selected_index(&list, 0), 1); // Hauptbildschirm
+        assert_eq!(selected_index(&list, 3), 2);
+        assert_eq!(selected_index(&list, 7), 1);
+    }
+}
