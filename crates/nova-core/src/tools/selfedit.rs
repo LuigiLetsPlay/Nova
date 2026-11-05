@@ -31,7 +31,12 @@ pub struct SelfEditPlugin {
     pub memory: Memory,
     pub settings: Arc<RwLock<Settings>>,
     pub settings_path: PathBuf,
+    /// Version des Programms. Weicht die Basis der eigenen Oberfläche davon ab, gibt es Neuerungen im Original.
+    pub version: String,
 }
+
+/// Merkt sich, auf welcher Programmversion eine eigene Oberfläche beruht (wird nie ausgeliefert).
+const BASIS: &str = ".basis";
 
 pub fn valid_file(name: &str) -> bool {
     let ok_chars = name.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | '.'));
@@ -128,6 +133,11 @@ impl SelfEditPlugin {
         }
         let io = |e: std::io::Error| ToolError::new(e.to_string());
         std::fs::create_dir_all(&draft).map_err(io)?;
+        let basis = match active_dir(&self.ui_dir) {
+            Some(d) => std::fs::read_to_string(d.join(BASIS)).unwrap_or_default(),
+            None => self.version.clone(),
+        };
+        std::fs::write(draft.join(BASIS), basis).map_err(io)?;
         for f in self.files_current() {
             if let Some(bytes) = serve(&self.ui_dir, &*self.bundled, &f) {
                 std::fs::write(draft.join(&f), bytes).map_err(io)?;
@@ -206,6 +216,9 @@ impl SelfEditPlugin {
         if !self.draft_dir().join("index.html").is_file() {
             return Err(ToolError::new("Im Entwurf fehlt index.html."));
         }
+        if args.get("neuerungen_uebernommen").and_then(Value::as_bool).unwrap_or(false) {
+            std::fs::write(self.draft_dir().join(BASIS), &self.version).map_err(|e| ToolError::new(e.to_string()))?;
+        }
         let what = arg_str(args, "beschreibung").unwrap_or("Neues Aussehen");
         let auto = self.settings.read().map(|s| s.skills_auto_approve).unwrap_or(false);
         if auto {
@@ -264,8 +277,9 @@ impl Plugin for SelfEditPlugin {
                 "oberflaeche_lesen",
                 "Liest eine Datei deiner eigenen Oberfläche (dein Aussehen: index.html, style.css, app.js mit Augen, \
                  Strahlenkranz, Whiteboard-Karten, Animationen). Ohne datei: Liste aller Dateien. Lies immer zuerst, \
-                 bevor du änderst.",
-                json!({"datei": {"type": "string"}}),
+                 bevor du änderst. Mit original=true liest du die mitgelieferte Originalversion (z.B. um Neuerungen \
+                 aus einem Update in deine eigene Oberfläche zu übernehmen).",
+                json!({"datei": {"type": "string"}, "original": {"type": "boolean"}}),
                 &[],
             ),
             tool(
@@ -286,7 +300,10 @@ impl Plugin for SelfEditPlugin {
             tool(
                 "oberflaeche_fertig",
                 "Schließt den Entwurf ab und legt ihn dem Nutzer zur Freigabe vor.",
-                json!({"beschreibung": {"type": "string", "description": "Ein Satz: was sich ändert"}}),
+                json!({
+                    "beschreibung": {"type": "string", "description": "Ein Satz: was sich ändert"},
+                    "neuerungen_uebernommen": {"type": "boolean", "description": "true, wenn du damit die Neuerungen aus dem aktuellen Original übernommen hast"}
+                }),
                 &["beschreibung"],
             ),
             tool(
@@ -318,6 +335,13 @@ impl Plugin for SelfEditPlugin {
     fn handle(&self, tool: &str, args: &Value) -> Result<String, ToolError> {
         let io = |e: std::io::Error| ToolError::new(e.to_string());
         match tool {
+            "oberflaeche_lesen" if args.get("original").and_then(Value::as_bool).unwrap_or(false) => match arg_str(args, "datei") {
+                None => Ok(self.bundled_files.join("\n")),
+                Some(f) if valid_file(f) => (self.bundled)(f)
+                    .map(|b| String::from_utf8_lossy(&b).into_owned())
+                    .ok_or_else(|| ToolError::new("Gibt es im Original nicht.")),
+                Some(_) => Err(ToolError::new("Ungültiger Dateiname")),
+            },
             "oberflaeche_lesen" => match arg_str(args, "datei") {
                 None => {
                     let files = if self.draft_dir().is_dir() { Self::files_in(&self.draft_dir()) } else { self.files_current() };
@@ -375,6 +399,22 @@ impl Plugin for SelfEditPlugin {
             out.push_str("Deine eigenen Regeln (vom Nutzer gewünscht, haben Vorrang vor deinem Standardverhalten):\n");
             out.push_str(&list.iter().map(|r| format!("- {r}")).collect::<Vec<_>>().join("\n"));
         }
+        if let Some(d) = active_dir(&self.ui_dir) {
+            let basis = std::fs::read_to_string(d.join(BASIS)).unwrap_or_default();
+            if basis.trim() != self.version {
+                if !out.is_empty() {
+                    out.push('\n');
+                }
+                out.push_str(&format!(
+                    "Nova wurde aktualisiert (Version {}), deine eigene Oberfläche beruht aber auf einer älteren \
+                     Version. Neue Funktionen des Originals fehlen dir deshalb vielleicht. Sag das dem Nutzer bei \
+                     passender Gelegenheit kurz und biete an, die Neuerungen zu übernehmen: Original und deine Fassung \
+                     mit oberflaeche_lesen vergleichen, Neues einbauen, sein Aussehen behalten, dann \
+                     oberflaeche_fertig mit neuerungen_uebernommen=true.",
+                    self.version
+                ));
+            }
+        }
         if self.draft_dir().is_dir() {
             if !out.is_empty() {
                 out.push('\n');
@@ -420,6 +460,7 @@ mod tests {
             memory: Memory::new(Db::in_memory().unwrap()),
             settings: Arc::new(RwLock::new(Settings { skills_auto_approve: auto, ..Default::default() })),
             settings_path: dir.path().join("settings.json"),
+            version: "1.0".into(),
         };
         T { _dir: dir, p, events, reloads }
     }
@@ -443,6 +484,9 @@ mod tests {
 
         assert!(approve(&p.ui_dir).unwrap());
         assert_eq!(served(&t, "style.css"), "body { color: red; }");
+        assert!(!p.context().contains("aktualisiert"));
+        assert!(serve(&p.ui_dir, &*p.bundled, ".basis").is_none());
+        assert_eq!(p.handle("oberflaeche_lesen", &json!({"datei": "style.css", "original": true})).unwrap(), "body { color: blue; }");
         assert_eq!(served(&t, "index.html"), "<h1>Nova</h1>");
         assert_eq!(served(&t, "extra.js"), "console.log(1)");
         assert!(serve(&p.ui_dir, &*p.bundled, "../settings.json").is_none());
@@ -456,6 +500,19 @@ mod tests {
         p.handle("oberflaeche_zuruecksetzen", &json!({"wie": "ganz"})).unwrap();
         assert_eq!(served(&t, "style.css"), "body { color: blue; }");
         assert_eq!(t.reloads.load(Ordering::SeqCst), 2);
+    }
+
+    #[test]
+    fn notices_outdated_custom_ui() {
+        let mut t = setup(true);
+        t.p.handle("oberflaeche_aendern", &json!({"datei": "style.css", "inhalt": "x"})).unwrap();
+        t.p.handle("oberflaeche_fertig", &json!({"beschreibung": "x"})).unwrap();
+        assert!(!t.p.context().contains("aktualisiert"));
+        t.p.version = "1.1".into(); // Update installiert
+        assert!(t.p.context().contains("aktualisiert"));
+        t.p.handle("oberflaeche_aendern", &json!({"datei": "style.css", "inhalt": "y"})).unwrap();
+        t.p.handle("oberflaeche_fertig", &json!({"beschreibung": "x", "neuerungen_uebernommen": true})).unwrap();
+        assert!(!t.p.context().contains("aktualisiert"));
     }
 
     #[test]

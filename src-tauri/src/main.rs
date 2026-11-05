@@ -352,6 +352,7 @@ fn main() {
                 memory: memory.clone(),
                 settings: settings.clone(),
                 settings_path: settings_path.clone(),
+                version: app.package_info().version.to_string(),
             }))?;
 
             // PC-Ton mithören (Discord-Call, Videos): Gehörtes geht an Nova, der antwortet, wenn es passt.
