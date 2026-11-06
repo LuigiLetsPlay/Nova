@@ -4,6 +4,16 @@ use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::path::Path;
 
+/// Ein entfernter MCP-Server (z. B. Kalender, Spotify, Home Assistant), den Claude direkt benutzt.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Default)]
+#[serde(default)]
+pub struct McpServer {
+    pub name: String,
+    pub url: String,
+    /// Zugangsschlüssel (leer = keiner)
+    pub token: String,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(default)]
 pub struct Settings {
@@ -47,6 +57,9 @@ pub struct Settings {
     /// "zuerst" = freie KIs antworten, Claude übernimmt Schweres; "helfer" = Claude antwortet und gibt Teilaufgaben ab; "aus"
     pub freellm_mode: String,
 
+    /// Fertige MCP-Server, die Nova (über Claude) mitbenutzt
+    pub mcp_servers: Vec<McpServer>,
+
     /// Nova wohnt klein in der linken oberen Ecke eines Bildschirms (sonst normales Fenster)
     pub corner: bool,
     /// Welcher Bildschirm (1 = ganz links)
@@ -87,6 +100,7 @@ impl Default for Settings {
             freellm_url: "http://127.0.0.1:31415".into(),
             freellm_key: String::new(),
             freellm_mode: "zuerst".into(),
+            mcp_servers: vec![],
             corner: true,
             corner_monitor: 2,
             computer_use: true,
@@ -113,6 +127,8 @@ pub struct PublicSettings {
     pub has_freellm_key: bool,
 }
 
+const MASK: &str = "gespeichert";
+
 impl Settings {
     pub fn load(path: &Path) -> Self {
         std::fs::read_to_string(path)
@@ -136,6 +152,11 @@ impl Settings {
         s.discord_bot_token.clear();
         s.handy_token.clear();
         s.freellm_key.clear();
+        for m in &mut s.mcp_servers {
+            if !m.token.is_empty() {
+                m.token = MASK.into();
+            }
+        }
         PublicSettings {
             settings: s,
             has_anthropic_key: !self.anthropic_api_key.is_empty(),
@@ -162,6 +183,16 @@ impl Settings {
         }
         incoming.freellm_key = incoming.freellm_key.trim().to_string();
         incoming.freellm_url = incoming.freellm_url.trim().trim_end_matches('/').to_string();
+        // Maskierte MCP-Schlüssel behalten ihren alten Wert
+        for m in &mut incoming.mcp_servers {
+            m.name = m.name.trim().to_string();
+            m.url = m.url.trim().to_string();
+            m.token = m.token.trim().to_string();
+            if m.token == MASK {
+                m.token = self.mcp_servers.iter().find(|o| o.name == m.name).map(|o| o.token.clone()).unwrap_or_default();
+            }
+        }
+        incoming.mcp_servers.retain(|m| !m.name.is_empty() && m.url.starts_with("https://"));
         // Der Handy-Schlüssel wird nur beim Koppeln gesetzt, nie über die Oberfläche
         incoming.handy_token = self.handy_token.clone();
         incoming.discord_bot_token = incoming.discord_bot_token.trim().to_string();
@@ -193,6 +224,21 @@ impl Settings {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn mcp_tokens_stay_hidden_and_kept() {
+        let old = Settings {
+            mcp_servers: vec![McpServer { name: "k".into(), url: "https://x/mcp".into(), token: "geheim".into() }],
+            ..Default::default()
+        };
+        let public = old.public();
+        assert_eq!(public.settings.mcp_servers[0].token, MASK);
+        let merged = old.merge_from_ui(public.settings.clone());
+        assert_eq!(merged.mcp_servers[0].token, "geheim");
+        let mut bad = public.settings;
+        bad.mcp_servers[0].url = "http://unsicher".into();
+        assert!(old.merge_from_ui(bad).mcp_servers.is_empty());
+    }
 
     #[test]
     fn roundtrip_and_partial_json() {

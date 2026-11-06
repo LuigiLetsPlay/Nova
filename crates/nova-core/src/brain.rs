@@ -17,6 +17,7 @@ use tokio::sync::Mutex;
 pub const API_URL: &str = "https://api.anthropic.com/v1/messages";
 pub const API_VERSION: &str = "2026-10-21";
 pub const FALLBACK_BETA: &str = "server-side-fallback-2026-07-01";
+pub const MCP_BETA: &str = "mcp-client-2025-11-20";
 
 const WOCHENTAGE: [&str; 7] = [
     "Montag",
@@ -630,6 +631,21 @@ impl Brain {
         if self.computer.is_some() && s.computer_use {
             tools.push(computer::toolset_definition());
         }
+        let servers: Vec<Value> = s
+            .mcp_servers
+            .iter()
+            .filter(|m| !m.name.is_empty() && !m.url.is_empty())
+            .map(|m| {
+                let mut v = json!({"type": "url", "url": m.url, "name": m.name});
+                if !m.token.is_empty() {
+                    v["authorization_token"] = json!(m.token);
+                }
+                v
+            })
+            .collect();
+        for m in &servers {
+            tools.push(json!({"type": "mcp_toolset", "mcp_server_name": m["name"]}));
+        }
         let mut body = json!({
             "model": s.model,
             "max_tokens": 8000,
@@ -638,6 +654,9 @@ impl Brain {
             "messages": messages,
             "output_config": {"effort": s.effort},
         });
+        if !servers.is_empty() {
+            body["mcp_servers"] = json!(servers);
+        }
         if s.fallbacks {
             // Falls ein Modell ablehnt, springt serverseitig ein passendes anderes Modell ein.
             body["fallbacks"] = json!("default");
@@ -684,7 +703,15 @@ impl Brain {
         if !use_free && s.anthropic_api_key.is_empty() {
             return ("Mir fehlt noch der API-Schlüssel für Claude. Trag ihn bitte in den Einstellungen ein.".into(), false);
         }
-        let beta = s.fallbacks.then_some(FALLBACK_BETA);
+        let betas: Vec<&str> = [
+            s.fallbacks.then_some(FALLBACK_BETA),
+            s.mcp_servers.iter().any(|m| !m.url.is_empty()).then_some(MCP_BETA),
+        ]
+        .into_iter()
+        .flatten()
+        .collect();
+        let beta_header = betas.join(",");
+        let beta = (!beta_header.is_empty()).then_some(beta_header.as_str());
         // Solange Nova den PC steuert, existiert dieser Wächter; am Ende (auch bei Fehlern) gibt er die Steuerung ab.
         let mut control: Option<ControlGuard> = None;
         let mut round = 0;
@@ -1038,6 +1065,22 @@ mod tests {
         assert_eq!(eps.last().unwrap().summary, "Varo wünscht sich eine Nintendo Switch.");
         assert!(fake.calls.lock().unwrap()[0].1["messages"][0]["content"].as_str().unwrap().contains("Wunschliste"));
         assert!(memory.recall("Was war mit der Switch?").contains("Nintendo"));
+    }
+
+    #[tokio::test]
+    async fn mcp_servers_are_sent_with_toolset_and_beta() {
+        let (brain, fake, _) = setup(vec![text("Läuft.")], true);
+        brain.settings.write().unwrap().mcp_servers = vec![crate::settings::McpServer {
+            name: "spotify".into(),
+            url: "https://mcp.example/spotify".into(),
+            token: "geheim".into(),
+        }];
+        brain.ask("Spiel Musik", true).await;
+        let calls = fake.calls.lock().unwrap();
+        let (beta, body) = &calls[0];
+        assert_eq!(beta.as_deref(), Some("server-side-fallback-2026-07-01,mcp-client-2025-11-20"));
+        assert_eq!(body["mcp_servers"][0]["authorization_token"], "geheim");
+        assert!(body["tools"].as_array().unwrap().iter().any(|t| t["type"] == "mcp_toolset" && t["mcp_server_name"] == "spotify"));
     }
 
     #[test]

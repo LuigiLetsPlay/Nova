@@ -862,6 +862,7 @@ function fillSettings(s) {
   for (const f of $("#settings-form").elements) {
     if (!f.name) continue;
     if (f.name === "apps" || f.name === "devices") f.value = mapToLines(s[f.name]);
+    else if (f.name === "mcp_servers") f.value = (s.mcp_servers || []).map((m) => [m.name, m.url, m.token].filter(Boolean).join(" | ")).join("\n");
     else if (f.type === "checkbox") f.checked = !!s[f.name];
     else if (f.type === "password") {
       f.value = "";
@@ -899,6 +900,8 @@ $("#settings-form").addEventListener("submit", async (e) => {
     computer_use: f.computer_use.checked,
     skills_auto_approve: f.skills_auto_approve.checked,
     apps: linesToMap(f.apps.value),
+    mcp_servers: f.mcp_servers.value.split("\n").map((l) => l.split("|").map((x) => x.trim()))
+      .filter((p) => p[0] && p[1]).map(([name, url, token]) => ({ name, url, token: token || "" })),
     devices: linesToMap(f.devices.value),
   };
   delete next.has_anthropic_key;
