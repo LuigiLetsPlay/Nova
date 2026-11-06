@@ -1,0 +1,109 @@
+//! Damit das Handy Nova am PC immer erreicht:
+//! - Nova startet mit Windows (Autostart beim Anmelden).
+//! - Einmalig mit Admin-Rechten (eine Windows-Abfrage): Firewall für Port 7341 öffnen (auch alte Sperr-Regeln
+//!   entfernen, die Windows anlegt, wenn man die Netzwerk-Abfrage wegklickt), Wake-on-LAN an der Netzwerkkarte
+//!   einschalten und den Windows-Schnellstart ausschalten (sonst lässt sich der PC aus dem ausgeschalteten Zustand
+//!   meist nicht wecken).
+
+use std::path::Path;
+
+/// Wird erhöht, wenn das Einrichtungs-Skript etwas Neues tun soll – dann läuft es noch einmal.
+const SETUP_VERSION: u32 = 1;
+
+fn marker(data_dir: &Path) -> std::path::PathBuf {
+    data_dir.join(format!("pc-einrichtung-{SETUP_VERSION}.ok"))
+}
+
+pub fn setup_done(data_dir: &Path) -> bool {
+    marker(data_dir).exists()
+}
+
+fn ps_quote(s: &str) -> String {
+    format!("'{}'", s.replace('\'', "''"))
+}
+
+pub fn setup_script(exe: &str, marker: &str) -> String {
+    format!(
+        r#"$ErrorActionPreference = 'Continue'
+$exe = {exe}
+Remove-NetFirewallRule -DisplayName 'Nova Handy' -ErrorAction SilentlyContinue
+New-NetFirewallRule -DisplayName 'Nova Handy' -Direction Inbound -Protocol TCP -LocalPort 7341 -Action Allow -Profile Any | Out-Null
+New-NetFirewallRule -DisplayName 'Nova Handy' -Direction Inbound -Protocol UDP -LocalPort 7341 -Action Allow -Profile Any | Out-Null
+Get-NetFirewallApplicationFilter -Program $exe -ErrorAction SilentlyContinue | Get-NetFirewallRule -ErrorAction SilentlyContinue | Where-Object {{ $_.Action -eq 'Block' }} | Remove-NetFirewallRule -ErrorAction SilentlyContinue
+Get-NetAdapter -Physical -ErrorAction SilentlyContinue | ForEach-Object {{
+  try {{ Set-NetAdapterPowerManagement -Name $_.Name -WakeOnMagicPacket Enabled -ErrorAction Stop }} catch {{}}
+  try {{ Set-NetAdapterAdvancedProperty -Name $_.Name -RegistryKeyword '*WakeOnMagicPacket' -RegistryValue 1 -ErrorAction Stop }} catch {{}}
+  try {{ Set-NetAdapterAdvancedProperty -Name $_.Name -RegistryKeyword 'S5WakeOnLan' -RegistryValue 1 -ErrorAction Stop }} catch {{}}
+  powercfg /deviceenablewake "$($_.InterfaceDescription)" 2>$null | Out-Null
+}}
+Set-ItemProperty -Path 'HKLM:\SYSTEM\CurrentControlSet\Control\Session Manager\Power' -Name HiberbootEnabled -Value 0 -Type DWord -ErrorAction SilentlyContinue
+New-Item -Force -ItemType File -Path {marker} | Out-Null
+"#,
+        exe = ps_quote(exe),
+        marker = ps_quote(marker),
+    )
+}
+
+#[cfg(windows)]
+fn hidden(cmd: &mut std::process::Command) {
+    use std::os::windows::process::CommandExt;
+    cmd.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
+}
+
+/// Trägt Nova in den Autostart ein (bei jedem Start, falls die exe woanders liegt).
+#[cfg(windows)]
+pub fn ensure_autostart() {
+    let Ok(exe) = std::env::current_exe() else { return };
+    let mut cmd = std::process::Command::new("reg.exe");
+    cmd.args([
+        "add",
+        r"HKCU\Software\Microsoft\Windows\CurrentVersion\Run",
+        "/v",
+        "Nova",
+        "/t",
+        "REG_SZ",
+        "/d",
+        &format!("\"{}\"", exe.display()),
+        "/f",
+    ]);
+    hidden(&mut cmd);
+    let _ = cmd.status();
+}
+
+#[cfg(not(windows))]
+pub fn ensure_autostart() {}
+
+/// Startet das Einrichtungs-Skript mit Admin-Rechten (Windows fragt einmal nach).
+#[cfg(windows)]
+pub fn run_setup(data_dir: &Path) -> Result<(), String> {
+    use base64::Engine;
+    let exe = std::env::current_exe().map_err(|e| e.to_string())?;
+    let _ = std::fs::create_dir_all(data_dir);
+    let script = setup_script(&exe.display().to_string(), &marker(data_dir).display().to_string());
+    let utf16: Vec<u8> = script.encode_utf16().flat_map(|u| u.to_le_bytes()).collect();
+    let encoded = base64::engine::general_purpose::STANDARD.encode(utf16);
+    let outer = format!(
+        "Start-Process powershell.exe -Verb RunAs -WindowStyle Hidden -ArgumentList '-NoProfile','-ExecutionPolicy','Bypass','-EncodedCommand','{encoded}'"
+    );
+    let mut cmd = std::process::Command::new("powershell.exe");
+    cmd.args(["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-Command", &outer]);
+    hidden(&mut cmd);
+    cmd.spawn().map_err(|e| format!("PowerShell startet nicht: {e}"))?;
+    Ok(())
+}
+
+#[cfg(not(windows))]
+pub fn run_setup(_data_dir: &Path) -> Result<(), String> {
+    Err("Nur unter Windows".into())
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn script_quotes_paths() {
+        let s = super::setup_script(r"C:\Users\O'Neil\Nova\nova.exe", r"C:\x\pc-einrichtung-1.ok");
+        assert!(s.contains(r"$exe = 'C:\Users\O''Neil\Nova\nova.exe'"));
+        assert!(s.contains("-LocalPort 7341"));
+        assert!(s.contains("HiberbootEnabled"));
+    }
+}

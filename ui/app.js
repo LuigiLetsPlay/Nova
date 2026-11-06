@@ -942,6 +942,15 @@ $("#btn-pair-phone").addEventListener("click", async () => {
   }
 });
 
+$("#btn-pc-setup").addEventListener("click", async () => {
+  try {
+    await invoke("pc_setup");
+    toast("Windows fragt gleich nach Admin-Rechten: mit Ja bestätigen.", 8000);
+  } catch (e) {
+    toast(String(e));
+  }
+});
+
 $("#btn-reset-ui").addEventListener("click", async () => {
   if (!confirm("Novas Aussehen auf das Original zurücksetzen?")) return;
   try { sessionStorage.setItem("nova-reloaded", "1"); } catch {}

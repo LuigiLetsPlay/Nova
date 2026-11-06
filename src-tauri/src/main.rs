@@ -4,6 +4,7 @@
 mod audio;
 mod computer;
 mod desktop;
+mod pcsetup;
 
 use base64::Engine;
 use chrono::{Duration, Local};
@@ -88,6 +89,59 @@ impl LinkHost for PhoneHost {
     async fn ask(&self, text: &str) -> String {
         self.app.state::<AppState>().brain.ask(text, true).await
     }
+}
+
+/// Tray-Symbol: Nova zeigen (holt ihn auch vom Handy zurück) oder ganz beenden.
+fn build_tray(app: &tauri::AppHandle) -> tauri::Result<()> {
+    use tauri::menu::{Menu, MenuItem};
+    use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
+    let show = MenuItem::with_id(app, "zeigen", "Nova zeigen", true, None::<&str>)?;
+    let quit = MenuItem::with_id(app, "beenden", "Nova beenden", true, None::<&str>)?;
+    let menu = Menu::with_items(app, &[&show, &quit])?;
+    let mut tray = TrayIconBuilder::with_id("nova").tooltip("Nova").menu(&menu).show_menu_on_left_click(false);
+    if let Some(icon) = app.default_window_icon() {
+        tray = tray.icon(icon.clone());
+    }
+    tray.on_menu_event(|app, event| match event.id.as_ref() {
+        "zeigen" => bring_home(app.clone()),
+        "beenden" => quit_nova(app.clone()),
+        _ => {}
+    })
+    .on_tray_icon_event(|tray, event| {
+        if let TrayIconEvent::Click { button: MouseButton::Left, button_state: MouseButtonState::Up, .. } = event {
+            bring_home(tray.app_handle().clone());
+        }
+    })
+    .build(app)?;
+    Ok(())
+}
+
+fn bring_home(app: tauri::AppHandle) {
+    tauri::async_runtime::spawn(async move {
+        let on_handy = app.state::<AppState>().handy.device() == Device::Handy;
+        if on_handy {
+            switch_to(&app, Device::Pc).await;
+        } else {
+            let a = app.clone();
+            let _ = app.run_on_main_thread(move || place_home(&a));
+        }
+    });
+}
+
+fn quit_nova(app: tauri::AppHandle) {
+    let _ = app.emit("nova-closing", ());
+    tauri::async_runtime::spawn(async move {
+        let brain = app.state::<AppState>().brain.clone();
+        brain.stop();
+        let _ = tokio::time::timeout(std::time::Duration::from_secs(25), brain.consolidate()).await;
+        app.exit(0);
+    });
+}
+
+/// Firewall + Wake-on-LAN noch einmal einrichten (Einstellungen → Handy).
+#[tauri::command]
+fn pc_setup(state: State<'_, AppState>) -> CmdResult<()> {
+    pcsetup::run_setup(&state.data_dir)
 }
 
 /// Code zum Koppeln der Nova-App (Einstellungen → Handy).
@@ -638,25 +692,29 @@ fn main() {
                 .min_inner_size(820.0, 560.0)
                 .background_color(tauri::window::Color(2, 3, 5, 255))
                 .build()?;
-            // Beim Schließen erst alles Gelernte sichern, dann die ganze App beenden.
+            // Schließen = Nova läuft unsichtbar weiter (damit das Handy ihn erreicht). Richtig beenden: Tray-Symbol.
             let close_handle = app.handle().clone();
-            let closing = Arc::new(AtomicBool::new(false));
             main.on_window_event(move |event| {
                 if let tauri::WindowEvent::CloseRequested { api, .. } = event {
                     api.prevent_close();
-                    if closing.swap(true, Ordering::SeqCst) {
-                        return;
-                    }
                     let app = close_handle.clone();
-                    let _ = app.emit("nova-closing", ());
+                    if let Some(w) = app.get_webview_window("main") {
+                        let _ = w.hide();
+                    }
                     tauri::async_runtime::spawn(async move {
+                        // Gelerntes trotzdem sichern
                         let brain = app.state::<AppState>().brain.clone();
-                        brain.stop();
                         let _ = tokio::time::timeout(std::time::Duration::from_secs(25), brain.consolidate()).await;
-                        app.exit(0);
                     });
                 }
             });
+            build_tray(app.handle())?;
+            pcsetup::ensure_autostart();
+            if !pcsetup::setup_done(&data_dir) {
+                if let Err(e) = pcsetup::run_setup(&data_dir) {
+                    log::warn!("PC-Einrichtung: {e}");
+                }
+            }
             place_home(app.handle());
             watch_ui(app.handle().clone());
             // Kleine Leiste, solange Nova den PC steuert. Für Screenshots unsichtbar (content_protected).
@@ -704,6 +762,7 @@ fn main() {
             get_location,
             toggle_corner,
             pair_phone,
+            pc_setup,
         ])
         .run(tauri::generate_context!())
         .expect("Nova konnte nicht starten");

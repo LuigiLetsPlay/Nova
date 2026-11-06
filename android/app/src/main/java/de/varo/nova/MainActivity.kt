@@ -95,6 +95,11 @@ class MainActivity : Activity() {
         col.addView(button("Koppeln") { pair(code.text.toString(), host.text.toString()) })
         col.addView(pairInfo)
 
+        val diag = text("", 14f, Color.rgb(139, 148, 158))
+        col.addView(button("Verbindung zum PC testen") { testPc(diag) })
+        col.addView(button("PC einschalten (Test)") { wakeTest(diag) })
+        col.addView(diag)
+
         col.addView(heading("3  ZUHÖREN"))
         val always = Switch(this).apply {
             text = "Immer zuhören (auf „Nova“). Aus = nur nach Tippen aufs Symbol."
@@ -178,6 +183,45 @@ class MainActivity : Activity() {
     }
 
     @SuppressLint("SetTextI18n")
+    private fun testPc(out: TextView) {
+        if (!prefs.paired) { out.text = "Erst koppeln."; return }
+        out.text = "Prüfe ${prefs.pcHost} …"
+        thread {
+            val link = PcLink(this, prefs)
+            val st = link.status()
+            val msg = when {
+                st != null -> "Alles gut: Nova am PC antwortet (${prefs.pcHost}). Nova lebt gerade ${if (st.ort == "pc") "am PC" else "auf dem Handy"}.\nMAC fürs Einschalten: ${prefs.pcMac.ifEmpty { "unbekannt" }}"
+                else -> when (link.probe()) {
+                    PcLink.Reach.PC_AN_NOVA_AUS -> "Der PC ist an, aber Nova läuft dort nicht. Nova am PC starten."
+                    PcLink.Reach.NOVA -> "Nova am PC lehnt das Handy ab. Bitte neu koppeln."
+                    PcLink.Reach.NICHT_ERREICHBAR -> "Der PC antwortet nicht (${prefs.pcHost}). Entweder ist er aus, oder die Windows-Firewall blockt: Am PC in Nova unter Einstellungen → Handy „Firewall & Einschalten einrichten“ klicken und mit Ja bestätigen."
+                }
+            }
+            runOnUiThread { out.text = msg }
+        }
+    }
+
+    @SuppressLint("SetTextI18n")
+    private fun wakeTest(out: TextView) {
+        if (prefs.pcMac.isEmpty()) { out.text = "MAC-Adresse fehlt: erst koppeln oder unten eintragen."; return }
+        out.text = "Aufwach-Signal an ${prefs.pcMac} gesendet. Warte bis zu 3 Minuten …"
+        thread {
+            val link = PcLink(this, prefs)
+            runCatching { link.wakePc() }
+            var result = "Keine Reaktion. Prüfe: Wake-on-LAN im BIOS an, PC per LAN-Kabel verbunden, am PC einmal „Firewall & Einschalten einrichten“ ausgeführt."
+            for (i in 0 until 36) {
+                Thread.sleep(5000)
+                if (i % 3 == 2) runCatching { link.wakePc() }
+                if (link.status() != null) { result = "Geklappt: Der PC ist an und Nova läuft."; break }
+                if (link.probe() == PcLink.Reach.PC_AN_NOVA_AUS) {
+                    result = "Der PC ist an, aber Nova läuft noch nicht (Windows-Anmeldung?)."
+                }
+            }
+            runOnUiThread { out.text = result }
+        }
+    }
+
+    @SuppressLint("SetTextI18n")
     private fun pair(code: String, manualHost: String) {
         if (code.trim().length != 6) {
             pairInfo.text = "Bitte den 6-stelligen Code vom PC eingeben."
@@ -186,18 +230,18 @@ class MainActivity : Activity() {
         pairInfo.text = "Suche den PC …"
         thread {
             val msg = try {
-                val host = manualHost.trim().ifEmpty { PcLink.discover()?.first ?: "" }
+                val host = manualHost.trim().ifEmpty { PcLink.discover(this)?.first ?: "" }
                 if (host.isEmpty()) {
                     "PC nicht gefunden. Läuft Nova am PC, und sind beide im selben WLAN? Sonst die IP-Adresse des PCs eintragen."
                 } else {
-                    PcLink(prefs).pair(host, code)
+                    PcLink(this, prefs).pair(host, code)
                     prefs.living = true
                     "Gekoppelt mit ${prefs.pcName}. Schlüssel und Stimme übernommen."
                 }
             } catch (e: HttpException) {
                 e.message ?: "Fehler ${e.status}"
             } catch (e: Exception) {
-                "Keine Verbindung zum PC (${e.message}). Windows-Firewall: Nova im privaten Netzwerk erlauben."
+                "Keine Verbindung zum PC (${e.message}). Am PC in Nova unter Einstellungen → Handy „Firewall & Einschalten einrichten“ klicken."
             }
             runOnUiThread {
                 pairInfo.text = msg

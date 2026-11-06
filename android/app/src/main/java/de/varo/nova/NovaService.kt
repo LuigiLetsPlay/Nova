@@ -71,7 +71,7 @@ class NovaService : Service() {
         super.onCreate()
         prefs = Prefs(this)
         voice = Voice(this, prefs)
-        link = PcLink(prefs)
+        link = PcLink(this, prefs)
         bubble = Bubble(this, prefs, onTap = ::onTap, onLongPress = {
             startActivity(Intent(this, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
         })
@@ -219,17 +219,21 @@ class NovaService : Service() {
         setMood(Mood.THINKING)
         var st = withContext(Dispatchers.IO) { link.status() }
         if (st == null) {
+            when (withContext(Dispatchers.IO) { link.probe() }) {
+                PcLink.Reach.PC_AN_NOVA_AUS -> {
+                    speak("Dein PC ist an, aber Nova läuft dort gerade nicht. Starte Nova einmal am PC, danach startet er immer mit Windows.")
+                    return
+                }
+                else -> {}
+            }
             if (prefs.pcMac.isEmpty()) {
                 speak("Der PC antwortet nicht, und ich kenne seine MAC-Adresse nicht, um ihn zu wecken.")
                 return
             }
-            speak("Der PC ist aus. Ich weck ihn auf, einen Moment.")
+            speak("Der PC ist aus. Ich weck ihn auf, das dauert etwa eine Minute.")
             setMood(Mood.THINKING)
             st = wakePcAndWait()
-            if (st == null) {
-                speak("Der PC wacht nicht auf. Ich bleibe hier.")
-                return
-            }
+            if (st == null) return
         }
         val ok = withContext(Dispatchers.IO) { runCatching { link.switchTo("pc", brain.recentTranscript()) }.isSuccess }
         if (!ok) {
@@ -240,13 +244,30 @@ class NovaService : Service() {
         goDormant()
     }
 
+    /**
+     * Weckt den PC und wartet bis zu vier Minuten, bis Nova dort antwortet. Sagt selbst, woran es hängt,
+     * und gibt null zurück, wenn es nicht klappt.
+     */
     private suspend fun wakePcAndWait(): PcLink.Status? {
-        withContext(Dispatchers.IO) { runCatching { PcLink.wake(prefs.pcMac, prefs.pcBroadcast) } }
-        repeat(30) {
+        var pcOnSince = 0L
+        var toldLogin = false
+        for (i in 0 until 48) {
+            if (i % 3 == 0) withContext(Dispatchers.IO) { runCatching { link.wakePc() } }
             delay(5000)
             withContext(Dispatchers.IO) { link.status() }?.let { return it }
-            if (it % 4 == 3) withContext(Dispatchers.IO) { runCatching { PcLink.wake(prefs.pcMac, prefs.pcBroadcast) } }
+            if (withContext(Dispatchers.IO) { link.probe() } == PcLink.Reach.PC_AN_NOVA_AUS) {
+                if (pcOnSince == 0L) pcOnSince = System.currentTimeMillis()
+                if (!toldLogin && System.currentTimeMillis() - pcOnSince > 45_000) {
+                    toldLogin = true
+                    speak("Der PC ist an, aber Nova ist dort noch nicht gestartet. Falls Windows auf deine Anmeldung wartet, melde dich kurz an.")
+                    setMood(Mood.THINKING)
+                }
+            }
         }
+        speak(
+            if (pcOnSince > 0) "Der PC ist an, aber Nova startet dort nicht. Öffne Nova bitte einmal von Hand."
+            else "Der PC reagiert nicht aufs Einschalten. Wake-on-LAN muss im BIOS an sein, und der PC sollte per Kabel im Netz hängen. In der App unter PC einschalten kannst du es testen."
+        )
         return null
     }
 
@@ -381,13 +402,17 @@ class NovaService : Service() {
 
     private fun tools(): List<Tool> = listOf(
         Tool("pc_einschalten", "Schaltet seinen PC per Wake-on-LAN ein.", JSONObject(), emptyList()) {
-            if (withContext(Dispatchers.IO) { link.status() } != null) return@Tool "Der PC ist schon an."
-            if (prefs.pcMac.isEmpty()) return@Tool "Ich kenne die MAC-Adresse des PCs nicht (erst koppeln)."
-            withContext(Dispatchers.IO) { PcLink.wake(prefs.pcMac, prefs.pcBroadcast) }
-            scope.launch {
-                if (wakePcAndWait() != null) turn.withLock { if (living) speak("Der PC ist jetzt an.") }
+            if (withContext(Dispatchers.IO) { link.status() } != null) return@Tool "Der PC ist schon an, Nova läuft dort."
+            if (withContext(Dispatchers.IO) { link.probe() } == PcLink.Reach.PC_AN_NOVA_AUS) {
+                return@Tool "Der PC ist schon an, nur Nova läuft dort nicht (er muss Nova am PC starten)."
             }
-            "Aufwach-Signal gesendet. Der PC braucht etwa eine Minute; du sagst Bescheid, sobald er da ist (passiert automatisch)."
+            if (prefs.pcMac.isEmpty()) return@Tool "Ich kenne die MAC-Adresse des PCs nicht (erst koppeln)."
+            withContext(Dispatchers.IO) { link.wakePc() }
+            scope.launch {
+                val st = wakePcAndWait()
+                if (st != null) turn.withLock { if (living) speak("Der PC ist jetzt an.") }
+            }
+            "Aufwach-Signal gesendet. Der PC braucht etwa eine Minute; ob es geklappt hat, sagst du automatisch, du musst nicht nachfragen."
         },
         Tool(
             "am_pc", "Gibt Nova am PC einen Auftrag (dort mit allen PC-Werkzeugen: Programme, Discord, Bildschirm, Kalender).",

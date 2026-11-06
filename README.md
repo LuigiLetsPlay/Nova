@@ -51,6 +51,8 @@ Alle Schlüssel und alles, was Nova über dich weiß, liegen **nur auf deinem PC
 
 Symbol antippen = sprechen, gedrückt halten = App öffnen, ziehen = andere Ecke.
 
+Nova startet mit Windows und läuft weiter, wenn du sein Fenster schließt (Tray-Symbol unten rechts: „Nova beenden“ beendet ihn wirklich). Beim ersten Start fragt Windows einmal nach Admin-Rechten: Nova öffnet damit die Firewall für das Handy (Port 7341), schaltet Wake-on-LAN an der Netzwerkkarte ein und den Windows-Schnellstart aus. Wiederholen: Einstellungen → Handy → „Firewall & Einschalten einrichten“.
+
 PC einschalten per Handy (Wake-on-LAN): Im BIOS „Wake on LAN“ einschalten und in Windows im Geräte-Manager bei der Netzwerkkarte unter Energieverwaltung „Gerät kann den Computer aus dem Ruhezustand aktivieren“ und unter Erweitert „Wake on Magic Packet“ aktivieren. Am zuverlässigsten klappt es aus dem Energiesparmodus; aus dem ausgeschalteten Zustand meist nur mit LAN-Kabel und ausgeschaltetem Schnellstart.
 
 ### Discord verbinden

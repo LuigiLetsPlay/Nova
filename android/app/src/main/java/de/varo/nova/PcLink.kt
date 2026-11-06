@@ -1,23 +1,45 @@
 package de.varo.nova
 
+import android.content.Context
+import android.net.ConnectivityManager
 import org.json.JSONArray
 import org.json.JSONObject
+import java.net.ConnectException
 import java.net.DatagramPacket
 import java.net.DatagramSocket
+import java.net.Inet4Address
 import java.net.InetAddress
+import java.net.InetSocketAddress
+import java.net.Socket
 
 /** Verbindung zum PC im Heimnetz (Port 7341) und Wake-on-LAN. Alles blockierend – aus Dispatchers.IO aufrufen. */
-class PcLink(private val prefs: Prefs) {
+class PcLink(private val context: Context, private val prefs: Prefs) {
+    /** Was am PC gerade los ist */
+    enum class Reach { NOVA, PC_AN_NOVA_AUS, NICHT_ERREICHBAR }
+
     companion object {
         const val PORT = 7341
 
+        /** Broadcast-Adresse des WLANs, in dem das Handy gerade ist (z. B. 192.168.178.255). */
+        fun wifiBroadcast(context: Context): String? = runCatching {
+            val cm = context.getSystemService(ConnectivityManager::class.java)
+            val lp = cm.getLinkProperties(cm.activeNetwork) ?: return null
+            val la = lp.linkAddresses.firstOrNull { it.address is Inet4Address } ?: return null
+            val ip = la.address.address.fold(0L) { acc, b -> (acc shl 8) or (b.toLong() and 0xFF) }
+            val mask = if (la.prefixLength == 0) 0L else (0xFFFFFFFFL shl (32 - la.prefixLength)) and 0xFFFFFFFFL
+            val b = (ip or (mask.inv() and 0xFFFFFFFFL))
+            "${(b shr 24) and 255}.${(b shr 16) and 255}.${(b shr 8) and 255}.${b and 255}"
+        }.getOrNull()
+
         /** Sucht Nova-PCs im WLAN per Rundruf. Gibt die IP-Adresse des ersten zurück, der antwortet. */
-        fun discover(timeoutMs: Int = 2500): Pair<String, String>? {
+        fun discover(context: Context, timeoutMs: Int = 2500): Pair<String, String>? {
             DatagramSocket().use { s ->
                 s.broadcast = true
                 s.soTimeout = timeoutMs
                 val msg = "NOVA_SUCHE".toByteArray()
-                s.send(DatagramPacket(msg, msg.size, InetAddress.getByName("255.255.255.255"), PORT))
+                for (t in listOfNotNull(wifiBroadcast(context), "255.255.255.255").distinct()) {
+                    runCatching { s.send(DatagramPacket(msg, msg.size, InetAddress.getByName(t), PORT)) }
+                }
                 val buf = ByteArray(512)
                 val p = DatagramPacket(buf, buf.size)
                 return runCatching {
@@ -29,7 +51,7 @@ class PcLink(private val prefs: Prefs) {
         }
 
         /** Schickt das „Aufwach-Paket“ (Magic Packet) an die Netzwerkkarte mit dieser MAC-Adresse. */
-        fun wake(mac: String, broadcast: String) {
+        fun wake(mac: String, broadcast: String, extra: List<String> = emptyList()) {
             val bytes = mac.split(':', '-').filter { it.isNotEmpty() }.map { it.toInt(16).toByte() }
             require(bytes.size == 6) { "Ungültige MAC-Adresse: $mac" }
             val packet = ByteArray(6 + 16 * 6)
@@ -38,6 +60,7 @@ class PcLink(private val prefs: Prefs) {
             DatagramSocket().use { s ->
                 s.broadcast = true
                 val targets = linkedSetOf(broadcast.ifEmpty { "255.255.255.255" }, "255.255.255.255")
+                targets.addAll(extra.filter { it.isNotEmpty() })
                 repeat(3) {
                     for (t in targets) for (port in listOf(9, 7)) {
                         runCatching { s.send(DatagramPacket(packet, packet.size, InetAddress.getByName(t), port)) }
@@ -71,14 +94,36 @@ class PcLink(private val prefs: Prefs) {
 
     data class Status(val ort: String, val since: Long, val notices: List<String>)
 
+    /** PC einschalten: Aufwach-Paket an alle sinnvollen Adressen. */
+    fun wakePc() = wake(prefs.pcMac, prefs.pcBroadcast, listOfNotNull(wifiBroadcast(context), prefs.pcHost))
+
+    /**
+     * Unterscheidet „PC aus“ von „PC an, aber Nova läuft dort nicht“: Ein eingeschalteter Windows-PC lehnt eine
+     * Verbindung auf einen Port ohne Programm sofort ab, ein ausgeschalteter antwortet gar nicht.
+     */
+    fun probe(): Reach {
+        if (prefs.pcHost.isEmpty()) return Reach.NICHT_ERREICHBAR
+        return try {
+            Socket().use { it.connect(InetSocketAddress(prefs.pcHost, PORT), 2500) }
+            Reach.NOVA
+        } catch (e: ConnectException) {
+            if (e.message?.contains("ECONNREFUSED") == true || e.message?.contains("refused", true) == true) Reach.PC_AN_NOVA_AUS
+            else Reach.NICHT_ERREICHBAR
+        } catch (e: Exception) {
+            Reach.NICHT_ERREICHBAR
+        }
+    }
+
     /** Wo lebt Nova laut PC? null = PC nicht erreichbar. */
     fun status(): Status? = runCatching {
         val r = Http.json(url("/status"), headers = auth(), timeoutMs = 3000)
+        r.optString("mac").takeIf { it.isNotEmpty() }?.let { prefs.pcMac = it }
+        r.optString("broadcast").takeIf { it.isNotEmpty() }?.let { prefs.pcBroadcast = it }
         val n = r.optJSONArray("nachrichten") ?: JSONArray()
         Status(r.optString("ort", "pc"), r.optLong("seit", 0), (0 until n.length()).map { n.getString(it) })
     }.getOrElse { e ->
         // IP-Adresse geändert? Einmal neu suchen.
-        if (e !is HttpException) discover(1500)?.let { (ip, _) ->
+        if (e !is HttpException) discover(context, 1500)?.let { (ip, _) ->
             if (ip != prefs.pcHost) {
                 prefs.pcHost = ip
                 return status()

@@ -52,6 +52,8 @@ pub struct Link {
     last_seen: Mutex<Option<Instant>>,
     /// Erinnerungen und Gedanken vom PC, die die App beim nächsten Melden abholt und vorliest
     notices: Mutex<Vec<String>>,
+    /// Eigene IP-Adresse der letzten Verbindung vom Handy (zeigt, welche Netzwerkkarte zählt)
+    local_ip: Mutex<Option<std::net::IpAddr>>,
 }
 
 pub struct Response {
@@ -84,22 +86,29 @@ fn same(a: &str, b: &str) -> bool {
     a.len() == b.len() && a.bytes().zip(b.bytes()).fold(0u8, |acc, (x, y)| acc | (x ^ y)) == 0
 }
 
-/// MAC-Adresse und Broadcast-Adresse der Netzwerkkarte, über die der PC im Heimnetz hängt (für Wake-on-LAN).
-pub fn wake_info() -> (String, String) {
-    match netdev::get_default_interface() {
-        Ok(i) => {
-            let mac = i.mac_addr.map(|m| m.to_string()).unwrap_or_default();
-            let bcast = i
-                .ipv4
-                .first()
-                .map(|n| {
-                    let ip = u32::from(n.addr());
-                    let mask = u32::from(n.netmask());
-                    std::net::Ipv4Addr::from(ip | !mask).to_string()
-                })
-                .unwrap_or_else(|| "255.255.255.255".into());
-            (mac, bcast)
+/// MAC-Adresse und Broadcast-Adresse der Netzwerkkarte, über die das Handy den PC erreicht (für Wake-on-LAN).
+/// `local` = die eigene IP-Adresse dieser Verbindung; ohne sie die Standard-Netzwerkkarte.
+pub fn wake_info(local: Option<std::net::IpAddr>) -> (String, String) {
+    let pick = |i: &netdev::Interface| {
+        let mac = i.mac_addr.map(|m| m.to_string()).unwrap_or_default();
+        let bcast = i
+            .ipv4
+            .first()
+            .map(|n| {
+                let ip = u32::from(n.addr());
+                let mask = u32::from(n.netmask());
+                std::net::Ipv4Addr::from(ip | !mask).to_string()
+            })
+            .unwrap_or_else(|| "255.255.255.255".into());
+        (mac, bcast)
+    };
+    if let Some(std::net::IpAddr::V4(ip)) = local {
+        if let Some(i) = netdev::get_interfaces().iter().find(|i| i.ipv4.iter().any(|n| n.addr() == ip)) {
+            return pick(i);
         }
+    }
+    match netdev::get_default_interface() {
+        Ok(i) => pick(&i),
         Err(_) => (String::new(), "255.255.255.255".into()),
     }
 }
@@ -110,7 +119,7 @@ fn pc_name() -> String {
 
 impl Link {
     pub fn new(settings: Arc<RwLock<Settings>>, settings_path: std::path::PathBuf, memory: Memory) -> Self {
-        Self { settings, settings_path, memory, pairing: Mutex::new(None), last_seen: Mutex::new(None), notices: Mutex::new(vec![]) }
+        Self { settings, settings_path, memory, pairing: Mutex::new(None), last_seen: Mutex::new(None), notices: Mutex::new(vec![]), local_ip: Mutex::new(None) }
     }
 
     fn settings(&self) -> Settings {
@@ -189,7 +198,7 @@ impl Link {
         }
         *self.settings.write().unwrap_or_else(|e| e.into_inner()) = s.clone();
         *self.last_seen.lock().unwrap_or_else(|e| e.into_inner()) = Some(Instant::now());
-        let (mac, broadcast) = wake_info();
+        let (mac, broadcast) = wake_info(*self.local_ip.lock().unwrap_or_else(|e| e.into_inner()));
         ok(json!({
             "token": s.handy_token,
             "pc": pc_name(),
@@ -263,7 +272,11 @@ impl Link {
                 } else {
                     vec![]
                 };
-                ok(json!({"ort": ort(host.location()), "seit": host.since(), "pc": pc_name(), "nachrichten": notices}))
+                let (mac, broadcast) = wake_info(*self.local_ip.lock().unwrap_or_else(|e| e.into_inner()));
+                ok(json!({
+                    "ort": ort(host.location()), "seit": host.since(), "pc": pc_name(), "nachrichten": notices,
+                    "mac": mac, "broadcast": broadcast,
+                }))
             }
             ("GET", "/kontext") => self.context(),
             ("POST", "/wechsel") => {
@@ -334,6 +347,9 @@ async fn serve_conn(link: Arc<Link>, host: Arc<dyn LinkHost>, mut sock: tokio::n
         }
     };
     let (method, path, auth, start, len) = parsed;
+    if let Ok(addr) = sock.local_addr() {
+        *link.local_ip.lock().unwrap_or_else(|e| e.into_inner()) = Some(addr.ip());
+    }
     let body: Value = serde_json::from_slice(&raw[start..start + len]).unwrap_or(Value::Null);
     let resp = link.handle(host.as_ref(), &method, &path, auth.as_deref(), &body).await;
     let text = resp.body.to_string();
