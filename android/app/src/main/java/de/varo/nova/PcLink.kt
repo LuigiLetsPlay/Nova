@@ -201,6 +201,12 @@ class PcLink(private val context: Context, private val prefs: Prefs, private val
         runCatching { call("POST", "/angekommen", JSONObject().put("lebt", true), timeoutMs = 4000) }
     }
 
+    /** Den PC fragen, ob der Satz an Nova gerichtet ist. null = PC nicht erreichbar. */
+    fun addressed(text: String, followup: Boolean, lastReply: String): Boolean? = runCatching {
+        call("POST", "/angesprochen", JSONObject().put("text", text).put("folgesatz", followup).put("zuletzt", lastReply.take(300)),
+            timeoutMs = 7000, viaInternet = false).getBoolean("ja")
+    }.getOrNull()
+
     fun context(viaInternet: Boolean = true): JSONObject = call("GET", "/kontext", timeoutMs = 8000, viaInternet = viaInternet)
 
     /** Auftrag an Nova am PC (dort mit allen PC-Werkzeugen). */

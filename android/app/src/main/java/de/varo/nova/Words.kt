@@ -21,6 +21,31 @@ object Words {
         return null
     }
 
+    enum class Verdict { JA, NEIN, UNSICHER }
+
+    private val ABOUT = setOf("ist", "war", "hat", "hatte", "kann", "konnte", "macht", "sagt", "sagte", "weiss", "findet",
+        "wird", "soll", "muss", "mag", "versteht", "redet", "spricht", "antwortet", "und")
+    private val GREET = setOf("hey", "hallo", "hi", "ok", "okay", "ja", "also", "jo", "na")
+    private val YOU = setOf("du", "dir", "dich", "dein", "deine", "kannst", "bitte", "mach", "zeig", "sag", "schreib", "spiel")
+
+    /** Redet er mit Nova? Schnelle Regel wie am PC; UNSICHER = den PC (freie KI) fragen. */
+    fun addressed(text: String, wake: String, followup: Boolean): Verdict {
+        val words = text.trim().split(Regex("\\s+")).map(::norm).filter { it.isNotEmpty() }
+        if (words.isEmpty()) return Verdict.NEIN
+        if (followup) return Verdict.UNSICHER
+        if (splitWake(text, wake) == null) return Verdict.NEIN
+        val w0 = norm(wake)
+        val pos = words.indexOfFirst { it == w0 || it in VARIANTS }
+        if (pos < 0) return Verdict.UNSICHER
+        if (pos > 0 && !words.take(pos).all { it in GREET }) return Verdict.UNSICHER
+        val next = words.getOrNull(pos + 1) ?: return Verdict.JA
+        return if (next in ABOUT) Verdict.UNSICHER else Verdict.JA
+    }
+
+    /** Ersatzregel ohne PC: mit Weckwort reagieren, ohne nur bei klarer Anrede. */
+    fun fallback(text: String, followup: Boolean): Boolean =
+        !followup || text.trim().split(Regex("\\s+")).map(::norm).any { it in YOU }
+
     enum class Target { PC, HANDY }
 
     fun switchCommand(text: String): Target? {

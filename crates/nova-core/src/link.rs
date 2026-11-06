@@ -446,6 +446,19 @@ impl Link {
                 }))
             }
             ("GET", "/kontext") => self.context(host),
+            // Die App fragt: Redet er gerade mit Nova? (Der PC kann dafür kurz eine freie KI fragen.)
+            ("POST", "/angesprochen") => {
+                let s = self.settings();
+                let yes = crate::angesprochen::check(
+                    crate::angesprochen::client(),
+                    &s,
+                    body["text"].as_str().unwrap_or(""),
+                    body["folgesatz"] == true,
+                    body["zuletzt"].as_str().unwrap_or(""),
+                )
+                .await;
+                ok(json!({"ja": yes}))
+            }
             // Die App meldet: Nova ist jetzt wirklich auf dem Handy (oder nicht, z. B. weil Android es verhindert hat)
             ("POST", "/angekommen") => {
                 if body["lebt"] != false {
@@ -705,6 +718,10 @@ mod tests {
         let r = link.handle(&host, "POST", "/angekommen", Some(&auth), &json!({"lebt": true})).await;
         assert_eq!(r.body["ort"], "handy");
         assert!(link.arrived_since(t0));
+        let r = link.handle(&host, "POST", "/angesprochen", Some(&auth), &json!({"text": "Nova, mach Musik an"})).await;
+        assert_eq!(r.body["ja"], true);
+        let r = link.handle(&host, "POST", "/angesprochen", Some(&auth), &json!({"text": "Ich komm gleich", "folgesatz": true})).await;
+        assert_eq!(r.body["ja"], false);
         link.push_notice("Trink was.");
         let r = link.handle(&host, "GET", "/status", Some(&auth), &Value::Null).await;
         assert_eq!(r.body["nachrichten"][0], "Trink was.");

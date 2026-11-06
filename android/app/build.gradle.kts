@@ -11,8 +11,8 @@ android {
         applicationId = "de.varo.nova"
         minSdk = 26
         targetSdk = 35
-        versionCode = 8
-        versionName = "0.11.0"
+        versionCode = 9
+        versionName = "0.11.1"
     }
 
     signingConfigs {

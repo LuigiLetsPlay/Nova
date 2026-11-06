@@ -20,4 +20,16 @@ class WordsTest {
         assertNull(Words.switchCommand("Nova switch"))
         assertNull(Words.switchCommand("Ich will nachher mein Handy auf den PC switchen und dann noch Musik hören"))
     }
+
+    @Test
+    fun addressed() {
+        assertEquals(Words.Verdict.JA, Words.addressed("Nova, wie spät ist es?", "nova", false))
+        assertEquals(Words.Verdict.JA, Words.addressed("Hey Nova mach Musik an", "nova", false))
+        assertEquals(Words.Verdict.UNSICHER, Words.addressed("Nova ist echt cool", "nova", false))
+        assertEquals(Words.Verdict.UNSICHER, Words.addressed("Frag mal Nova danach", "nova", false))
+        assertEquals(Words.Verdict.NEIN, Words.addressed("Was machst du heute?", "nova", false))
+        assertEquals(Words.Verdict.UNSICHER, Words.addressed("Und morgen?", "nova", true))
+        assertEquals(true, Words.fallback("Kannst du das lauter machen?", true))
+        assertEquals(false, Words.fallback("Ja, ich komm gleich runter", true))
+    }
 }

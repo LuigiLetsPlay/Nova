@@ -429,14 +429,14 @@ class NovaService : Service() {
     }
 
     /** Einmal zuhören (nach Tippen oder bei einer Rückfrage). */
-    private suspend fun listenOnce(waitMs: Long, checkVoice: Boolean = true): String? {
+    private suspend fun listenOnce(waitMs: Long, checkVoice: Boolean = true, quiet: Boolean = false): String? {
         pttActive = true
         setMood(Mood.LISTENING)
         return try {
             val u = ear.record(waitMs) { !pttActive || !living } ?: return null
             setMood(Mood.THINKING)
             if (checkVoice && !isOwner(u)) {
-                bubble.say("Das war nicht deine Stimme.", 2500)
+                if (!quiet) bubble.say("Das war nicht deine Stimme.", 2500)
                 return null
             }
             voice.transcribe(u).takeIf { it.isNotBlank() }
@@ -474,6 +474,8 @@ class NovaService : Service() {
                 if (!isOwner(u)) continue // fremde Stimme: still ignorieren
                 val heard = voice.transcribe(u)
                 var command = Words.splitWake(heard, prefs.wakeWord) ?: continue
+                // „Nova ist cool“ zu einem Freund: nicht reagieren
+                if (command.isNotBlank() && !isForNova(heard, followup = false, lastReply = "")) continue
                 turn.withLock {
                     if (command.isBlank()) {
                         speak("Ja, Sir?")
@@ -506,11 +508,21 @@ class NovaService : Service() {
             switchAfterReply = false
             return goToPc()
         }
-        // Rückfrage? Dann kurz ohne Weckwort weiterhören.
-        if (reply.trim().endsWith("?") && depth < 3) {
-            listenOnce(6000)?.let { handle(it, depth + 1) }
+        // Kurz ohne Weckwort weiterhören: redet er weiter mit Nova, geht das Gespräch weiter, sonst bleibt Nova still.
+        if (depth < 5 && living && (prefs.listenMode == "immer" || reply.trim().endsWith("?"))) {
+            val next = listenOnce(6000, quiet = true) ?: return
+            if (isForNova(next, followup = true, lastReply = reply)) handle(next, depth + 1)
         }
     }
+
+    /** Ist der Satz an Nova gerichtet? Erst die Regel, wenn unsicher der PC (freie KI), sonst die Ersatzregel. */
+    private suspend fun isForNova(text: String, followup: Boolean, lastReply: String): Boolean =
+        when (Words.addressed(text, prefs.wakeWord, followup)) {
+            Words.Verdict.JA -> true
+            Words.Verdict.NEIN -> false
+            Words.Verdict.UNSICHER -> (if (prefs.paired) withContext(Dispatchers.IO) { link.addressed(text, followup, lastReply) } else null)
+                ?: Words.fallback(text, followup)
+        }
 
     // ---------------------------------------------------------------- Werkzeuge
 
