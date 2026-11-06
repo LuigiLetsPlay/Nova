@@ -6,6 +6,8 @@
 //!
 //! Claude sieht das neue Werkzeug dann automatisch.
 
+pub mod anleitungen;
+pub mod beobachter;
 pub mod calendar;
 pub mod discord;
 pub mod display;

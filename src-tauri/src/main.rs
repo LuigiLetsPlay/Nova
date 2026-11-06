@@ -609,6 +609,11 @@ fn main() {
             registry.register(Arc::new(ListsPlugin { memory: memory.clone() }))?;
             registry.register(Arc::new(nova_core::tools::ki::KiPlugin::new(settings.clone())))?;
             registry.register(Arc::new(nova_core::tools::internet::InternetPlugin::new(Arc::new(skills::PowerShell))))?;
+            registry.register(Arc::new(nova_core::tools::anleitungen::AnleitungenPlugin::new(
+                data_dir.join("anleitungen"),
+                Arc::new(skills::PowerShell),
+            )))?;
+            registry.register(Arc::new(nova_core::tools::beobachter::BeobachterPlugin { memory: memory.clone() }))?;
             registry.register(Arc::new(nova_core::tools::video::VideoPlugin::new(
                 settings.clone(),
                 settings_path.clone(),
