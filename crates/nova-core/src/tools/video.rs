@@ -18,6 +18,9 @@ use std::path::{Component, Path, PathBuf};
 use std::sync::{Arc, RwLock};
 use std::time::Duration;
 
+/// Der Ordner, den varo für Nova angelegt hat; wird automatisch gesucht, solange nichts eingetragen ist.
+const DEFAULT_FOLDER: &str = "NOVA VIDEO YT";
+
 const MAX_OUT: usize = 8_000;
 const MAX_READ: u64 = 120_000;
 const MAX_UPLOAD: u64 = 1_000_000_000;
@@ -67,12 +70,25 @@ impl VideoPlugin {
 
     fn workspace(&self) -> Result<PathBuf, ToolError> {
         let dir = self.settings.read().unwrap_or_else(|e| e.into_inner()).video_ordner.trim().to_string();
-        if dir.is_empty() {
-            return Err(ToolError::new(
-                "Der Video-Ordner ist noch nicht festgelegt. Frag ihn nach dem Pfad und setze ihn mit video_ordner_festlegen.",
-            ));
+        if is_abs(&dir) {
+            return Ok(PathBuf::from(dir));
         }
-        Ok(PathBuf::from(dir))
+        // Nur ein Name (oder noch leer): varos Ordner selbst suchen und den Fund merken.
+        let name = if dir.is_empty() { DEFAULT_FOLDER } else { dir.as_str() };
+        let hits = find_folder(&search_roots(), name);
+        if hits.len() == 1 {
+            let found = hits[0].to_string_lossy().to_string();
+            let snapshot = {
+                let mut s = self.settings.write().unwrap_or_else(|e| e.into_inner());
+                s.video_ordner = found.clone();
+                s.clone()
+            };
+            let _ = snapshot.save(&self.settings_path);
+            return Ok(PathBuf::from(found));
+        }
+        Err(ToolError::new(
+            "Der Video-Ordner ist noch nicht festgelegt. Frag ihn nach dem Ordner und setze ihn mit video_ordner_festlegen.",
+        ))
     }
 
     async fn script(&self, script: &'static str, args: Value, timeout: Duration) -> Result<String, ToolError> {
@@ -241,6 +257,58 @@ pub fn inside(ws: &Path, rel: &str) -> Result<PathBuf, ToolError> {
         return Err(bad());
     }
     Ok(p)
+}
+
+/// Orte, an denen ein Ordner nur über seinen Namen gesucht wird.
+fn search_roots() -> Vec<PathBuf> {
+    let mut roots = vec![];
+    if let Ok(home) = std::env::var("USERPROFILE").or_else(|_| std::env::var("HOME")) {
+        let home = PathBuf::from(home);
+        for sub in ["Desktop", "Documents", "Dokumente", "Downloads", "Videos", "OneDrive", "OneDrive/Desktop",
+            "OneDrive/Documents", "OneDrive/Dokumente", "OneDrive/Videos"] {
+            roots.push(home.join(sub));
+        }
+        roots.push(home);
+    }
+    if cfg!(windows) {
+        for d in b'C'..=b'Z' {
+            let root = PathBuf::from(format!("{}:\\", d as char));
+            if root.exists() {
+                roots.push(root);
+            }
+        }
+    }
+    roots
+}
+
+/// Sucht einen Ordner mit diesem Namen (ohne Groß/Klein) direkt in den Orten und eine Ebene tiefer.
+pub fn find_folder(roots: &[PathBuf], name: &str) -> Vec<PathBuf> {
+    let want = name.trim().to_lowercase();
+    let mut hits: Vec<PathBuf> = vec![];
+    let mut check = |dir: &Path, hits: &mut Vec<PathBuf>| -> Vec<PathBuf> {
+        let mut subs = vec![];
+        if let Ok(rd) = std::fs::read_dir(dir) {
+            for e in rd.flatten() {
+                let p = e.path();
+                if !p.is_dir() {
+                    continue;
+                }
+                if e.file_name().to_string_lossy().to_lowercase() == want {
+                    if !hits.iter().any(|h| h == &p) {
+                        hits.push(p.clone());
+                    }
+                }
+                subs.push(p);
+            }
+        }
+        subs
+    };
+    for r in roots {
+        for sub in check(r, &mut hits).into_iter().take(200) {
+            check(&sub, &mut hits);
+        }
+    }
+    hits
 }
 
 fn rel_of(ws: &Path, p: &Path) -> String {
@@ -537,8 +605,9 @@ impl Plugin for VideoPlugin {
         vec![
             tool(
                 "video_ordner_festlegen",
-                "Legt den Arbeitsordner für das Video-Studio fest (Pfad auf dem PC, den er dir nennt). Nur dort wird \
-                 gearbeitet.",
+                "Legt den Arbeitsordner für das Video-Studio fest. pfad = voller Pfad oder nur der Ordnername \
+                 (z. B. \"NOVA VIDEO YT\"); einen Namen sucht Nova selbst auf Desktop, Dokumenten, Downloads, Videos, \
+                 OneDrive und den Laufwerken. Nur dort wird gearbeitet.",
                 json!({"pfad": {"type": "string"}}),
                 &["pfad"],
             ),
@@ -608,10 +677,33 @@ impl Plugin for VideoPlugin {
     async fn handle_async(&self, name: &str, args: &Value) -> Result<String, ToolError> {
         match name {
             "video_ordner_festlegen" => {
-                let pfad = arg_str(args, "pfad").ok_or_else(|| ToolError::new("pfad fehlt"))?;
-                if !is_abs(pfad) || pfad.replace('\\', "/").split('/').any(|p| p == "..") {
+                let eingabe = arg_str(args, "pfad").ok_or_else(|| ToolError::new("pfad fehlt"))?;
+                if eingabe.replace('\\', "/").split('/').any(|p| p == "..") {
                     return Err(ToolError::new("Bitte einen vollständigen Pfad wie D:\\Nova-Videos."));
                 }
+                let gefunden;
+                let pfad = if is_abs(eingabe) {
+                    eingabe
+                } else {
+                    let treffer = find_folder(&search_roots(), eingabe);
+                    match treffer.len() {
+                        1 => {
+                            gefunden = treffer[0].to_string_lossy().to_string();
+                            gefunden.as_str()
+                        }
+                        0 => {
+                            return Err(ToolError::new(format!(
+                                "Keinen Ordner \"{eingabe}\" gefunden. Frag ihn nach dem vollen Pfad (Explorer-Adressleiste)."
+                            )))
+                        }
+                        _ => {
+                            return Err(ToolError::new(format!(
+                                "Mehrere Ordner \"{eingabe}\" gefunden, frag welcher:\n{}",
+                                treffer.iter().map(|p| p.display().to_string()).collect::<Vec<_>>().join("\n")
+                            )))
+                        }
+                    }
+                };
                 std::fs::create_dir_all(pfad).map_err(|e| ToolError::new(format!("Ordner geht nicht: {e}")))?;
                 let snapshot = {
                     let mut s = self.settings.write().unwrap_or_else(|e| e.into_inner());
@@ -726,9 +818,16 @@ impl Plugin for VideoPlugin {
     }
 
     fn context(&self) -> String {
-        let Ok(ws) = self.workspace() else {
-            return "Video-Studio: Ordner noch nicht festgelegt (video_ordner_festlegen).".into();
-        };
+        // Hier nicht suchen (läuft bei jeder Anfrage), nur die Einstellung ansehen.
+        let dir = self.settings.read().unwrap_or_else(|e| e.into_inner()).video_ordner.trim().to_string();
+        if !is_abs(&dir) {
+            return format!(
+                "Video-Studio: Ordner noch nicht festgelegt. Er hat dafür den Ordner \"{}\" angelegt: \
+                 video_ordner_festlegen mit diesem Namen findet ihn.",
+                if dir.is_empty() { DEFAULT_FOLDER } else { dir.as_str() }
+            );
+        }
+        let ws = PathBuf::from(dir);
         if !ws.join("remotion").join("package.json").exists() {
             return format!("Video-Studio: Ordner {}, noch nicht eingerichtet (video_studio_einrichten).", ws.display());
         }
@@ -760,6 +859,17 @@ mod tests {
         let fake = Arc::new(Fake(Mutex::new(vec![])));
         let s = Settings { video_ordner: dir.to_string_lossy().into(), ..Default::default() };
         (VideoPlugin::new(Arc::new(RwLock::new(s)), dir.join("settings.json"), fake.clone()), fake)
+    }
+
+    #[test]
+    fn finds_folder_by_name() {
+        let base = std::env::temp_dir().join(format!("nova-find-{}", std::process::id()));
+        std::fs::create_dir_all(base.join("Desktop/NOVA VIDEO YT")).unwrap();
+        std::fs::create_dir_all(base.join("Andere")).unwrap();
+        let hits = find_folder(&[base.clone()], "nova video yt");
+        assert_eq!(hits, vec![base.join("Desktop/NOVA VIDEO YT")]);
+        assert!(find_folder(&[base.clone()], "gibtsnicht").is_empty());
+        std::fs::remove_dir_all(&base).ok();
     }
 
     #[test]
