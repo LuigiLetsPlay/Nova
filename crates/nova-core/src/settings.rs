@@ -40,6 +40,13 @@ pub struct Settings {
     /// Briefkasten-Server für die Fernverbindung Handy <-> PC (leer = nur Heimnetz)
     pub relay_url: String,
 
+    /// FreeLLMAPI (lokaler Sammel-Zugang zu vielen kostenlosen KIs), z. B. http://127.0.0.1:31415
+    pub freellm_url: String,
+    /// Der „unified key“ aus FreeLLMAPI (freellmapi-…)
+    pub freellm_key: String,
+    /// "zuerst" = freie KIs antworten, Claude übernimmt Schweres; "helfer" = Claude antwortet und gibt Teilaufgaben ab; "aus"
+    pub freellm_mode: String,
+
     /// Nova wohnt klein in der linken oberen Ecke eines Bildschirms (sonst normales Fenster)
     pub corner: bool,
     /// Welcher Bildschirm (1 = ganz links)
@@ -77,6 +84,9 @@ impl Default for Settings {
             discord_user_id: String::new(),
             handy_token: String::new(),
             relay_url: crate::relay::DEFAULT_URL.into(),
+            freellm_url: "http://127.0.0.1:31415".into(),
+            freellm_key: String::new(),
+            freellm_mode: "zuerst".into(),
             corner: true,
             corner_monitor: 2,
             computer_use: true,
@@ -100,6 +110,7 @@ pub struct PublicSettings {
     pub has_elevenlabs_key: bool,
     pub has_discord_token: bool,
     pub has_handy_app: bool,
+    pub has_freellm_key: bool,
 }
 
 impl Settings {
@@ -124,12 +135,14 @@ impl Settings {
         s.elevenlabs_api_key.clear();
         s.discord_bot_token.clear();
         s.handy_token.clear();
+        s.freellm_key.clear();
         PublicSettings {
             settings: s,
             has_anthropic_key: !self.anthropic_api_key.is_empty(),
             has_elevenlabs_key: !self.elevenlabs_api_key.is_empty(),
             has_discord_token: !self.discord_bot_token.is_empty(),
             has_handy_app: !self.handy_token.is_empty(),
+            has_freellm_key: !self.freellm_key.is_empty(),
         }
     }
 
@@ -144,12 +157,28 @@ impl Settings {
         if incoming.discord_bot_token.trim().is_empty() {
             incoming.discord_bot_token = self.discord_bot_token.clone();
         }
+        if incoming.freellm_key.trim().is_empty() {
+            incoming.freellm_key = self.freellm_key.clone();
+        }
+        incoming.freellm_key = incoming.freellm_key.trim().to_string();
+        incoming.freellm_url = incoming.freellm_url.trim().trim_end_matches('/').to_string();
         // Der Handy-Schlüssel wird nur beim Koppeln gesetzt, nie über die Oberfläche
         incoming.handy_token = self.handy_token.clone();
         incoming.discord_bot_token = incoming.discord_bot_token.trim().to_string();
         incoming.anthropic_api_key = incoming.anthropic_api_key.trim().to_string();
         incoming.elevenlabs_api_key = incoming.elevenlabs_api_key.trim().to_string();
         incoming
+    }
+
+    /// Ist FreeLLMAPI eingerichtet und eingeschaltet?
+    pub fn freellm_on(&self) -> bool {
+        self.freellm_mode != "aus" && !self.freellm_key.is_empty() && !self.freellm_url.is_empty()
+    }
+
+    /// Basis-URL mit /v1 (egal, ob der Nutzer es mit oder ohne eingetragen hat).
+    pub fn freellm_base(&self) -> String {
+        let u = self.freellm_url.trim().trim_end_matches('/');
+        if u.ends_with("/v1") { u.to_string() } else { format!("{u}/v1") }
     }
 
     pub fn is_active_hour(&self, hour: u32) -> bool {

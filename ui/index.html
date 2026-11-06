@@ -60,6 +60,17 @@
         </div>
         <label class="check"><input type="checkbox" name="fallbacks" /> Ersatzmodell, falls eine Anfrage abgelehnt wird</label>
 
+        <h3>Freie KIs (FreeLLMAPI)</h3>
+        <label>Modus
+          <select name="freellm_mode">
+            <option value="zuerst">Freie KIs zuerst, Claude nur für Schweres</option>
+            <option value="helfer">Claude antwortet und gibt Teilaufgaben an freie KIs ab</option>
+            <option value="aus">Aus (nur Claude)</option>
+          </select>
+        </label>
+        <label>Adresse <input name="freellm_url" placeholder="http://127.0.0.1:31415" /></label>
+        <label>Unified Key (freellmapi-…) <input name="freellm_key" type="password" autocomplete="off" /></label>
+
         <h3>Stimme &amp; Zuhören</h3>
         <label>Stimme
           <select name="voice_engine">

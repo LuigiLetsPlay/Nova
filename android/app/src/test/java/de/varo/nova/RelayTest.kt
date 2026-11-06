@@ -24,3 +24,11 @@ class RelayTest {
         assertTrue(k.pcTopic != k.handyTopic)
     }
 }
+
+class WebLocalTest {
+    @Test fun parsesDuckDuckGo() {
+        val html = """<a rel="nofollow" class="result__a" href="//duckduckgo.com/l/?uddg=https%3A%2F%2Fexample.com%2Fa&amp;rut=x">Beispiel &amp; Co</a>
+            <a class="result__snippet" href="x">Ein <b>Test</b></a>"""
+        assertEquals(listOf(Triple("Beispiel & Co", "https://example.com/a", "Ein Test")), WebLocal.parse(html))
+    }
+}

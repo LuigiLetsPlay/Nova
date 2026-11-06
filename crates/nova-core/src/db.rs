@@ -32,6 +32,14 @@ CREATE TABLE IF NOT EXISTS events (
     notes TEXT NOT NULL DEFAULT '',
     created_at TEXT NOT NULL
 );
+CREATE TABLE IF NOT EXISTS episodes (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    ts TEXT NOT NULL,
+    summary TEXT NOT NULL,
+    upto_log_id INTEGER NOT NULL DEFAULT 0
+);
+CREATE VIRTUAL TABLE IF NOT EXISTS episodes_fts USING fts5(summary, tokenize = 'unicode61 remove_diacritics 2');
+CREATE VIRTUAL TABLE IF NOT EXISTS log_fts USING fts5(text, tokenize = 'unicode61 remove_diacritics 2');
 CREATE TABLE IF NOT EXISTS notified (
     event_id INTEGER NOT NULL,
     occurrence TEXT NOT NULL,
@@ -57,6 +65,11 @@ impl Db {
 
     fn init(conn: Connection) -> rusqlite::Result<Self> {
         conn.execute_batch(SCHEMA)?;
+        // Alte Gesprächszeilen nachträglich durchsuchbar machen (nur was noch fehlt)
+        conn.execute_batch(
+            "INSERT INTO log_fts(rowid, text) SELECT id, text FROM conversation_log \
+             WHERE id > (SELECT IFNULL(MAX(rowid), 0) FROM log_fts);",
+        )?;
         Ok(Db(Arc::new(Mutex::new(conn))))
     }
 

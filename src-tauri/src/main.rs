@@ -537,6 +537,8 @@ fn start_scheduler(app: tauri::AppHandle) {
             let busy = state.busy.load(Ordering::Relaxed);
             // Nach 10 Minuten Pause: Gelerntes sichern, dann frisches Gespräch
             state.brain.consolidate_if_idle(std::time::Duration::from_secs(10 * 60)).await;
+            // Abgeschlossene Gespräche (PC und Handy) zusammenfassen und durchsuchbar ablegen
+            state.brain.build_episodes().await;
             let result = scheduler.tick(Local::now().naive_local(), &settings, &state.memory, &state.calendar, busy);
             // Lebt Nova auf dem Handy, kommen Erinnerungen und Gedanken dort als Nachricht an.
             let on_handy = state.handy.device() == Device::Handy;
@@ -605,6 +607,8 @@ fn main() {
             registry.register(Arc::new(MemoryPlugin { memory: memory.clone() }))?;
             registry.register(Arc::new(CalendarPlugin { calendar: calendar.clone() }))?;
             registry.register(Arc::new(ListsPlugin { memory: memory.clone() }))?;
+            registry.register(Arc::new(nova_core::tools::ki::KiPlugin::new(settings.clone())))?;
+            registry.register(Arc::new(nova_core::tools::internet::InternetPlugin::new(Arc::new(skills::PowerShell))))?;
             registry.register(Arc::new(PcPlugin { settings: settings.clone(), system: Arc::new(RealSystem) }))?;
             let handle = app.handle().clone();
             let emit: Emit = Arc::new(move |event: BoardEvent| {
@@ -676,7 +680,8 @@ fn main() {
             let monitor = Arc::new(std::sync::atomic::AtomicUsize::new(0));
             registry.register(Arc::new(desktop::DesktopPlugin { monitor: monitor.clone() }))?;
 
-            let brain = Brain::new(settings.clone(), memory.clone(), registry, Arc::new(HttpTransport::default()));
+            let brain = Brain::new(settings.clone(), memory.clone(), registry, Arc::new(HttpTransport::default()))
+                .with_free(Arc::new(nova_core::brain::FreeTransport::new(settings.clone())));
             let control_active = Arc::new(AtomicBool::new(false));
             let stop = brain.stop_flag();
             let brain = Arc::new(brain.with_computer(Arc::new(computer::Control {

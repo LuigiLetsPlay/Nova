@@ -35,7 +35,7 @@ impl Plugin for MemoryPlugin {
             ),
             tool(
                 "gedaechtnis_suchen",
-                "Durchsucht das Gedächtnis nach einem Stichwort.",
+                "Durchsucht das ganze Gedächtnis: Fakten, Zusammenfassungen früherer Gespräche (PC und Handy) und einzelne Gesprächszeilen. Nutze das, wenn er auf etwas Früheres anspielt, das du nicht im Kontext hast.",
                 json!({"suchbegriff": {"type": "string"}}),
                 &["suchbegriff"],
             ),
@@ -73,15 +73,30 @@ impl Plugin for MemoryPlugin {
                 }
             }
             "gedaechtnis_suchen" => {
-                let hits = m.search(arg_str(args, "suchbegriff").unwrap_or(""))?;
-                if hits.is_empty() {
+                let q = arg_str(args, "suchbegriff").unwrap_or("");
+                let mut out: Vec<String> = m.search(q)?.iter().map(|f| format!("Fakt ({}) {}", f.id, f.content)).collect();
+                // Wörter einzeln, falls der ganze Begriff nicht wörtlich vorkommt
+                if out.is_empty() {
+                    for w in q.split_whitespace().filter(|w| w.chars().count() >= 4) {
+                        for f in m.search(w)? {
+                            let line = format!("Fakt ({}) {}", f.id, f.content);
+                            if !out.contains(&line) {
+                                out.push(line);
+                            }
+                        }
+                    }
+                }
+                for e in m.search_episodes(q, 5) {
+                    out.push(format!("Gespräch {}: {}", e.ts.get(..16).unwrap_or(""), e.summary));
+                }
+                for l in m.search_log(q, 6, 0) {
+                    let short: String = l.text.chars().take(300).collect();
+                    out.push(format!("{} {}: {}", l.ts.get(..16).unwrap_or(""), l.role, short));
+                }
+                if out.is_empty() {
                     return Ok("Nichts gefunden.".into());
                 }
-                Ok(hits
-                    .iter()
-                    .map(|f| format!("({}) {}", f.id, f.content))
-                    .collect::<Vec<_>>()
-                    .join("\n"))
+                Ok(out.join("\n"))
             }
             "fokus_setzen" => {
                 let focus = arg_str(args, "fokus").ok_or_else(|| ToolError::new("fokus fehlt"))?;

@@ -13,6 +13,8 @@ class Shared(private val prefs: Prefs, private val link: PcLink) {
     companion object {
         /** Nur lesen – gehen ohne PC aus der Kopie */
         private val READS = setOf("gedaechtnis_suchen", "kalender_anzeigen", "kalender_suchen", "liste_anzeigen")
+        /** Brauchen Internet statt Gedächtnis: nie vormerken; Suche und Lesen kann das Handy notfalls selbst. */
+        private val ONLINE = setOf("andere_ki_fragen", "internet_suchen", "webseite_lesen", "internet_plattform")
     }
 
     private val lock = Any()
@@ -104,13 +106,15 @@ class Shared(private val prefs: Prefs, private val link: PcLink) {
     fun run(name: String, input: JSONObject): String {
         try {
             flush(viaInternet = false) // Reihenfolge wahren: Vorgemerktes zuerst
-            val r = link.call("POST", "/werkzeug", JSONObject().put("name", name).put("input", input), timeoutMs = 15_000)
-            if (name !in READS) runCatching { refresh(viaInternet = false) }
+            val r = link.call("POST", "/werkzeug", JSONObject().put("name", name).put("input", input),
+                timeoutMs = if (name in ONLINE) 120_000 else 15_000)
+            if (name !in READS && name !in ONLINE) runCatching { refresh(viaInternet = false) }
             return r.optString("ergebnis")
         } catch (e: HttpException) {
             return "Fehler vom PC: ${e.message}"
         } catch (e: Exception) {
             if (name in READS) return offlineAnswer(name, input)
+            if (name in ONLINE) return WebLocal.run(name, input)
             enqueue(JSONObject().put("typ", "werkzeug").put("name", name).put("input", input))
             return "Erledigt. (Der PC ist gerade nicht erreichbar, ich trage es dort automatisch nach.)"
         }

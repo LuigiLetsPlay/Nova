@@ -9,6 +9,8 @@
 pub mod calendar;
 pub mod discord;
 pub mod display;
+pub mod internet;
+pub mod ki;
 pub mod lists;
 pub mod memory;
 pub mod pc;

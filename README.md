@@ -60,6 +60,18 @@ Nova startet mit Windows und läuft weiter, wenn du sein Fenster schließt (Tray
 
 PC einschalten per Handy (Wake-on-LAN): Im BIOS „Wake on LAN“ einschalten und in Windows im Geräte-Manager bei der Netzwerkkarte unter Energieverwaltung „Gerät kann den Computer aus dem Ruhezustand aktivieren“ und unter Erweitert „Wake on Magic Packet“ aktivieren. Am zuverlässigsten klappt es aus dem Energiesparmodus; aus dem ausgeschalteten Zustand meist nur mit LAN-Kabel und ausgeschaltetem Schnellstart.
 
+### Freie KIs (FreeLLMAPI)
+
+In FreeLLMAPI unter „Keys“ die kostenlosen Schlüssel der Anbieter eintragen und den „Unified Key“ (freellmapi-…) kopieren. In Nova unter Einstellungen → Freie KIs den Key und die Adresse eintragen (Standard `http://127.0.0.1:31415`, sonst die Adresse, die die App anzeigt). Modus „Freie KIs zuerst“: normale Fragen beantworten freie Modelle, Bildschirmsteuerung und Schweres übernimmt automatisch Claude. Fällt FreeLLMAPI aus oder sind alle Limits erreicht, antwortet Claude.
+
+### Internet (Agent Reach)
+
+Nova sucht und liest Webseiten auch ohne Zusatzprogramm. Für YouTube, GitHub, Reddit, X und Co. sagst du „Richte Agent Reach ein“, dann installiert Nova es selbst (über uv). Reddit, X und Co. brauchen einen Login, den Agent Reach aus Chrome übernimmt – dafür besser ein Zweitkonto nehmen.
+
+### Gedächtnis
+
+Jedes Gespräch (PC und Handy) wird nach 30 Minuten Pause automatisch kurz zusammengefasst und durchsuchbar abgelegt. Zu jeder Frage holt Nova passende frühere Gespräche dazu.
+
 ### Discord verbinden
 
 Discord erlaubt nicht, dass Programme dein eigenes Konto steuern (das kann zur Sperre führen). Der

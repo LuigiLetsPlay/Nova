@@ -865,7 +865,7 @@ function fillSettings(s) {
     else if (f.type === "checkbox") f.checked = !!s[f.name];
     else if (f.type === "password") {
       f.value = "";
-      const has = { anthropic_api_key: s.has_anthropic_key, elevenlabs_api_key: s.has_elevenlabs_key, discord_bot_token: s.has_discord_token }[f.name];
+      const has = { anthropic_api_key: s.has_anthropic_key, elevenlabs_api_key: s.has_elevenlabs_key, discord_bot_token: s.has_discord_token, freellm_key: s.has_freellm_key }[f.name];
       f.placeholder = has ? "gespeichert – leer lassen zum Behalten" : "noch nicht eingetragen";
     } else if (s[f.name] !== undefined) f.value = s[f.name];
   }
@@ -887,6 +887,9 @@ $("#settings-form").addEventListener("submit", async (e) => {
     discord_user_id: f.discord_user_id.value.trim(),
     elevenlabs_voice_id: f.elevenlabs_voice_id.value.trim(),
     voice_engine: f.voice_engine.value,
+    freellm_mode: f.freellm_mode.value,
+    freellm_url: f.freellm_url.value.trim(),
+    freellm_key: f.freellm_key.value,
     listen_mode: f.listen_mode.value,
     wake_word: f.wake_word.value.trim().toLowerCase() || "nova",
     water_interval_min: num("water_interval_min"),
@@ -901,6 +904,8 @@ $("#settings-form").addEventListener("submit", async (e) => {
   delete next.has_anthropic_key;
   delete next.has_elevenlabs_key;
   delete next.has_discord_token;
+  delete next.has_freellm_key;
+  delete next.has_handy_app;
   try {
     const firstKey = !settings.has_anthropic_key;
     settings = await invoke("save_settings", { settings: next });

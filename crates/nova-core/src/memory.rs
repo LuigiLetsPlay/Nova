@@ -20,6 +20,39 @@ pub struct LogLine {
     pub ts: String,
 }
 
+/// Zusammenfassung eines vergangenen Gesprächs (wie bei Claude-Mem: komprimiert, durchsuchbar).
+#[derive(Debug, Clone, Serialize)]
+pub struct Episode {
+    pub id: i64,
+    pub ts: String,
+    pub summary: String,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct LogHit {
+    pub id: i64,
+    pub role: String,
+    pub text: String,
+    pub ts: String,
+}
+
+/// Suchbegriff -> FTS5-Abfrage: wichtige Wörter, ODER-verknüpft, Präfixsuche.
+pub fn fts_query(text: &str) -> Option<String> {
+    const STOP: [&str; 40] = [
+        "aber", "alle", "also", "auch", "bitte", "dann", "dass", "denn", "dich", "dein", "deine", "doch", "eine",
+        "einen", "einer", "habe", "hast", "hat", "ich", "ihr", "kann", "kannst", "mal", "mein", "meine", "mich",
+        "mir", "noch", "nova", "oder", "schon", "sein", "sich", "sind", "und", "was", "wenn", "wie", "wir", "nicht",
+    ];
+    let words: Vec<String> = text
+        .split(|c: char| !c.is_alphanumeric())
+        .map(|w| w.to_lowercase())
+        .filter(|w| w.chars().count() >= 3 && !STOP.contains(&w.as_str()))
+        .take(12)
+        .map(|w| format!("\"{w}\"*"))
+        .collect();
+    if words.is_empty() { None } else { Some(words.join(" OR ")) }
+}
+
 #[derive(Clone)]
 pub struct Memory {
     db: Db,
@@ -28,6 +61,11 @@ pub struct Memory {
 impl Memory {
     pub fn new(db: Db) -> Self {
         Self { db }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn db(&self) -> &Db {
+        &self.db
     }
 
     pub fn remember(&self, content: &str, category: &str) -> anyhow::Result<i64> {
@@ -132,11 +170,115 @@ impl Memory {
     }
 
     pub fn log(&self, role: &str, text: &str) -> anyhow::Result<()> {
-        self.db.conn().execute(
+        let conn = self.db.conn();
+        conn.execute(
             "INSERT INTO conversation_log (role, text, ts) VALUES (?1, ?2, ?3)",
             params![role, text, now_iso()],
         )?;
+        let id = conn.last_insert_rowid();
+        conn.execute("INSERT INTO log_fts(rowid, text) VALUES (?1, ?2)", params![id, text])?;
         Ok(())
+    }
+
+    /// Gesprächszeilen nach `after_id`, die noch in keiner Zusammenfassung stecken (höchstens `limit`).
+    pub fn log_since(&self, after_id: i64, limit: usize) -> anyhow::Result<Vec<LogHit>> {
+        let conn = self.db.conn();
+        let mut stmt = conn.prepare(
+            "SELECT id, role, text, ts FROM conversation_log WHERE id > ?1 ORDER BY id LIMIT ?2",
+        )?;
+        let rows = stmt
+            .query_map(params![after_id, limit as i64], |r| {
+                Ok(LogHit { id: r.get(0)?, role: r.get(1)?, text: r.get(2)?, ts: r.get(3)? })
+            })?
+            .collect::<Result<Vec<_>, _>>()?;
+        Ok(rows)
+    }
+
+    pub fn max_log_id(&self) -> i64 {
+        self.db
+            .conn()
+            .query_row("SELECT IFNULL(MAX(id), 0) FROM conversation_log", [], |r| r.get(0))
+            .unwrap_or(0)
+    }
+
+    /// Bis zu welcher Gesprächszeile schon zusammengefasst wurde.
+    pub fn episodes_upto(&self) -> i64 {
+        self.db
+            .conn()
+            .query_row("SELECT IFNULL(MAX(upto_log_id), 0) FROM episodes", [], |r| r.get(0))
+            .unwrap_or(0)
+    }
+
+    pub fn add_episode(&self, summary: &str, upto_log_id: i64, ts: &str) -> anyhow::Result<i64> {
+        let conn = self.db.conn();
+        conn.execute(
+            "INSERT INTO episodes (ts, summary, upto_log_id) VALUES (?1, ?2, ?3)",
+            params![ts, summary.trim(), upto_log_id],
+        )?;
+        let id = conn.last_insert_rowid();
+        conn.execute("INSERT INTO episodes_fts(rowid, summary) VALUES (?1, ?2)", params![id, summary.trim()])?;
+        Ok(id)
+    }
+
+    pub fn recent_episodes(&self, limit: usize) -> Vec<Episode> {
+        let conn = self.db.conn();
+        let Ok(mut stmt) = conn.prepare("SELECT id, ts, summary FROM episodes ORDER BY id DESC LIMIT ?1") else {
+            return vec![];
+        };
+        let mut rows: Vec<Episode> = stmt
+            .query_map([limit as i64], |r| Ok(Episode { id: r.get(0)?, ts: r.get(1)?, summary: r.get(2)? }))
+            .map(|it| it.filter_map(Result::ok).collect())
+            .unwrap_or_default();
+        rows.reverse();
+        rows
+    }
+
+    /// Passende frühere Gespräche (Zusammenfassungen), beste zuerst.
+    pub fn search_episodes(&self, text: &str, limit: usize) -> Vec<Episode> {
+        let Some(q) = fts_query(text) else { return vec![] };
+        let conn = self.db.conn();
+        let Ok(mut stmt) = conn.prepare(
+            "SELECT e.id, e.ts, e.summary FROM episodes_fts f JOIN episodes e ON e.id = f.rowid \
+             WHERE episodes_fts MATCH ?1 ORDER BY bm25(episodes_fts) LIMIT ?2",
+        ) else {
+            return vec![];
+        };
+        stmt.query_map(params![q, limit as i64], |r| Ok(Episode { id: r.get(0)?, ts: r.get(1)?, summary: r.get(2)? }))
+            .map(|it| it.filter_map(Result::ok).collect())
+            .unwrap_or_default()
+    }
+
+    /// Passende einzelne Gesprächszeilen (ohne die neuesten `skip_recent`), beste zuerst.
+    pub fn search_log(&self, text: &str, limit: usize, skip_recent: i64) -> Vec<LogHit> {
+        let Some(q) = fts_query(text) else { return vec![] };
+        let conn = self.db.conn();
+        let max: i64 = conn
+            .query_row("SELECT IFNULL(MAX(id), 0) FROM conversation_log", [], |r| r.get(0))
+            .unwrap_or(0);
+        let Ok(mut stmt) = conn.prepare(
+            "SELECT c.id, c.role, c.text, c.ts FROM log_fts f JOIN conversation_log c ON c.id = f.rowid \
+             WHERE log_fts MATCH ?1 AND c.id <= ?2 ORDER BY bm25(log_fts) LIMIT ?3",
+        ) else {
+            return vec![];
+        };
+        stmt.query_map(params![q, max - skip_recent, limit as i64], |r| {
+            Ok(LogHit { id: r.get(0)?, role: r.get(1)?, text: r.get(2)?, ts: r.get(3)? })
+        })
+        .map(|it| it.filter_map(Result::ok).collect())
+        .unwrap_or_default()
+    }
+
+    /// Erinnerungen, die zu dem passen, was er gerade sagt (für den Kontext eines Gesprächszugs).
+    pub fn recall(&self, text: &str) -> String {
+        let mut out = Vec::new();
+        for e in self.search_episodes(text, 3) {
+            out.push(format!("- Gespräch {}: {}", e.ts.get(..10).unwrap_or(""), e.summary));
+        }
+        for l in self.search_log(text, 3, 30) {
+            let short: String = l.text.chars().take(200).collect();
+            out.push(format!("- {} {}: {}", l.ts.get(..16).unwrap_or(""), l.role, short));
+        }
+        out.join("\n")
     }
 
     pub fn recent_log(&self, limit: usize) -> anyhow::Result<Vec<LogLine>> {
@@ -178,6 +320,13 @@ impl Memory {
                 lines.push(format!("- {k}: {v}"));
             }
         }
+        let episodes = self.recent_episodes(5);
+        if !episodes.is_empty() {
+            lines.push("Letzte Gespräche (Zusammenfassungen):".to_string());
+            for e in episodes {
+                lines.push(format!("- {}: {}", e.ts.get(..16).unwrap_or(""), e.summary));
+            }
+        }
         let lists = crate::tools::lists::summary(self);
         if !lists.is_empty() {
             lines.push("Listen:".to_string());
@@ -197,6 +346,21 @@ mod tests {
 
     fn mem() -> Memory {
         Memory::new(Db::in_memory().unwrap())
+    }
+
+    #[test]
+    fn episodes_and_recall() {
+        let m = mem();
+        m.log("Varo", "Setz die Nintendo Switch auf meine Wunschliste").unwrap();
+        m.log("Nova", "Erledigt.").unwrap();
+        let upto = m.log_since(0, 100).unwrap().last().unwrap().id;
+        m.add_episode("Varo wünscht sich eine Nintendo Switch (auf die Wunschliste gesetzt).", upto, "2026-11-06T18:00:00").unwrap();
+        assert_eq!(m.episodes_upto(), upto);
+        assert_eq!(m.search_episodes("Was wollte ich mir wünschen? Switch", 3).len(), 1);
+        assert_eq!(m.search_log("nintendo", 3, 0).len(), 1);
+        assert!(m.recall("Wie war das mit der Switch?").contains("Gespräch 2026-11-06"));
+        assert!(m.summary_for_prompt().contains("Letzte Gespräche"));
+        assert!(fts_query("und oder\"").is_none());
     }
 
     #[test]
