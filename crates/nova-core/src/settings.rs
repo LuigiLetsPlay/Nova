@@ -15,7 +15,7 @@ pub struct Settings {
     /// Lehnt ein Modell ab, springt serverseitig ein anderes ein
     pub fallbacks: bool,
 
-    /// "kostenlos" = beste freie Stimme des Geräts, "elevenlabs" = ElevenLabs (kostet Credits)
+    /// "elevenlabs" = ElevenLabs, solange Credits da sind, danach automatisch die beste freie Stimme; "kostenlos" = nur die freie Stimme
     pub voice_engine: String,
     pub elevenlabs_api_key: String,
     pub elevenlabs_voice_id: String,
@@ -64,7 +64,7 @@ impl Default for Settings {
             model: "claude-opus-5-5".into(),
             effort: "low".into(),
             fallbacks: true,
-            voice_engine: "kostenlos".into(),
+            voice_engine: "elevenlabs".into(),
             elevenlabs_api_key: String::new(),
             // "Adam" – eine Standardstimme, die auch im Gratis-Tarif über die API geht
             elevenlabs_voice_id: "pNInz6obpgDQGcFmaJgB".into(),

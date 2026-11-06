@@ -536,7 +536,7 @@ class NovaService : Service() {
         ) { a -> withContext(Dispatchers.Main) { Messages.whatsapp(this@NovaService, a.optString("kontakt"), a.optString("text")) } },
         Tool(
             "einstellung_aendern",
-            "Ändert eine deiner Handy-Einstellungen, wenn er es wünscht. name: zuhoeren (immer/tippen), weckwort, stimme (kostenlos/elevenlabs), " +
+            "Ändert eine deiner Handy-Einstellungen, wenn er es wünscht. name: zuhoeren (immer/tippen), weckwort, stimme (elevenlabs = ElevenLabs solange Credits da sind, sonst kostenlos / kostenlos = nur kostenlose Stimme), " +
                 "ecke (oben_links/oben_rechts/unten_links/unten_rechts), empfindlichkeit (1 = nur laut bis 5 = auch leise), stimmschloss (an/aus), " +
                 "bildschirm_aus_zuhoeren (an/aus), name.",
             JSONObject().put("name", p("string", "")).put("wert", p("string", "")), listOf("name", "wert"),
@@ -598,6 +598,7 @@ class NovaService : Service() {
             "stimme", "voice_engine" -> {
                 if (v.startsWith("eleven") && prefs.elevenKey.isEmpty()) return "Dafür fehlt der ElevenLabs-Schlüssel."
                 prefs.voiceEngine = if (v.startsWith("eleven")) "elevenlabs" else "kostenlos"
+                prefs.elevenPauseUntil = 0
             }
             "ecke", "corner" -> prefs.corner = when {
                 v.contains("oben") && v.contains("links") -> 0

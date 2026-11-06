@@ -33,8 +33,8 @@ import java.util.UUID
 
 /**
  * Novas Stimme und Ohren.
- * Kostenlos (Standard): Sprechen mit der besten deutschen Android-Stimme, Verstehen mit der Spracherkennung des
- * Handys (Google, wenn möglich direkt auf dem Gerät). ElevenLabs nur, wenn du es einstellst – das kostet Credits.
+ * Sprechen: ElevenLabs, solange Credits da sind, sonst die beste deutsche Android-Stimme.
+ * Verstehen: kostenlos mit der Spracherkennung des Handys (wenn möglich direkt auf dem Gerät), ElevenLabs nur als Ersatz.
  */
 class Voice(private val context: Context, private val prefs: Prefs) {
     private val audio = context.getSystemService(Context.AUDIO_SERVICE) as AudioManager
@@ -77,10 +77,19 @@ class Voice(private val context: Context, private val prefs: Prefs) {
         ).build()
 
     /** Spricht den Text und kehrt zurück, wenn er fertig ist (oder `stop()` gerufen wurde). */
-    suspend fun speak(text: String) {
+    suspend fun speak(text: String, freeOnly: Boolean = false) {
         if (text.isBlank()) return
-        val premium = prefs.voiceEngine == "elevenlabs" && prefs.elevenKey.isNotEmpty()
-        val mp3 = if (premium) withContext(Dispatchers.IO) { runCatching { elevenTts(text) }.getOrNull() } else null
+        // ElevenLabs zuerst; sind die Credits leer, die beste kostenlose Stimme (und ElevenLabs erst später wieder probieren)
+        val premium = !freeOnly && prefs.voiceEngine != "kostenlos" && prefs.elevenKey.isNotEmpty() && System.currentTimeMillis() > prefs.elevenPauseUntil
+        val mp3 = if (premium) withContext(Dispatchers.IO) {
+            try {
+                elevenTts(text)
+            } catch (e: Exception) {
+                val credits = e is HttpException && (e.status == 402 || e.status == 429 || e.message?.contains("Credits") == true)
+                prefs.elevenPauseUntil = System.currentTimeMillis() + if (credits) 6 * 3600_000L else 120_000L
+                null
+            }
+        } else null
         audio.requestAudioFocus(focus)
         try {
             if (mp3 != null) playMp3(mp3) else androidTts(text)
@@ -162,14 +171,14 @@ class Voice(private val context: Context, private val prefs: Prefs) {
 
     /** Satz -> Text. Kostenlos über die Spracherkennung des Handys, sonst (oder als Ersatz) ElevenLabs. */
     suspend fun transcribe(u: Utterance): String {
-        val premium = prefs.voiceEngine == "elevenlabs" && prefs.elevenKey.isNotEmpty()
-        if (!premium && Build.VERSION.SDK_INT >= 33 && SpeechRecognizer.isRecognitionAvailable(context)) {
+        // Verstehen immer zuerst kostenlos, damit die ElevenLabs-Credits fürs Sprechen bleiben
+        if (Build.VERSION.SDK_INT >= 33 && SpeechRecognizer.isRecognitionAvailable(context)) {
             val onDevice = SpeechRecognizer.isOnDeviceRecognitionAvailable(context)
             val text = (if (onDevice) runCatching { androidStt(u, true) }.getOrNull() else null)
                 ?: runCatching { androidStt(u, false) }.getOrNull()
             if (text != null) return text
         }
-        if (prefs.elevenKey.isEmpty()) {
+        if (prefs.elevenKey.isEmpty() || prefs.voiceEngine == "kostenlos") {
             if (Build.VERSION.SDK_INT < 33) throw IllegalStateException("Kostenlose Spracherkennung braucht Android 13 oder neuer")
             return ""
         }
@@ -253,7 +262,7 @@ class Voice(private val context: Context, private val prefs: Prefs) {
         return JSONObject(text).optString("text").trim()
     }
 
-    private fun explain(status: Int, body: String) = when (status) {
+    private fun explain(status: Int, body: String) = if (body.contains("quota", true) || body.contains("credits", true)) "ElevenLabs-Credits aufgebraucht." else when (status) {
         401 -> "ElevenLabs-Schlüssel ungültig."
         402 -> "ElevenLabs verlangt ein Abo für diese Stimme."
         429 -> "ElevenLabs-Kontingent erschöpft."

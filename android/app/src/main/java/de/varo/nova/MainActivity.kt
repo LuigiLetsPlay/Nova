@@ -150,24 +150,24 @@ class MainActivity : Activity() {
 
         col.addView(heading("5  NOVAS STIMME"))
         val voiceInfo = text("", 14f, Color.rgb(139, 148, 158))
-        fun voiceText() = if (prefs.voiceEngine == "elevenlabs") "ElevenLabs (kostet Credits)."
-            else "Kostenlose Handy-Stimme: ${prefs.androidVoice.ifEmpty { "beste deutsche" }}. Bessere Stimmen: Einstellungen → Sprachausgabe → Google → Sprachdaten installieren."
+        fun voiceText() = if (prefs.voiceEngine != "kostenlos") "ElevenLabs. Sind die Credits leer, spricht Nova mit der kostenlosen Handy-Stimme: ${prefs.androidVoice.ifEmpty { "beste deutsche" }}."
+            else "Nur kostenlose Handy-Stimme: ${prefs.androidVoice.ifEmpty { "beste deutsche" }}. Bessere Stimmen: Einstellungen → Sprachausgabe → Google → Sprachdaten installieren."
         voiceInfo.text = voiceText()
         col.addView(voiceInfo)
-        col.addView(button("Andere Stimme probieren") {
+        col.addView(button("Kostenlose Stimme wechseln") {
             val v = voice ?: Voice(this, prefs).also { voice = it }
             val list = v.germanVoices()
             if (list.isEmpty()) { voiceInfo.text = "Noch keine deutsche Stimme bereit, gleich nochmal tippen."; return@button }
             val i = list.indexOfFirst { it.name == prefs.androidVoice }
             prefs.androidVoice = list[(i + 1) % list.size].name
-            prefs.voiceEngine = "kostenlos"
             v.pickVoice()
             voiceInfo.text = voiceText() + " (${(i + 1) % list.size + 1} von ${list.size})"
-            thread { runBlocking { v.speak("Hallo ${prefs.userName}, so klinge ich jetzt.") } }
+            thread { runBlocking { v.speak("Hallo ${prefs.userName}, so klinge ich ohne Credits.", freeOnly = true) } }
             reloadService()
         })
-        col.addView(switch("ElevenLabs statt kostenloser Stimme (verbraucht Credits)", prefs.voiceEngine == "elevenlabs") {
+        col.addView(switch("ElevenLabs nutzen, solange Credits da sind", prefs.voiceEngine != "kostenlos") {
             prefs.voiceEngine = if (it) "elevenlabs" else "kostenlos"
+            prefs.elevenPauseUntil = 0
             voiceInfo.text = voiceText()
         })
 

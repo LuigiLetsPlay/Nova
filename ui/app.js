@@ -567,9 +567,15 @@ function ensureAudioCtx() {
   return audioCtx;
 }
 
+// ElevenLabs zuerst; sind die Credits leer (oder klappt es nicht), spricht Nova mit der besten kostenlosen Stimme
+// und versucht ElevenLabs erst später wieder (Credits leer: in 6 Stunden, sonst in 2 Minuten).
+let elevenPauseUntil = 0;
+try { elevenPauseUntil = Number(localStorage.getItem("nova-eleven-pause")) || 0; } catch {}
+
 async function say(text) {
   setState("speaking");
-  if (!settings || settings.voice_engine !== "elevenlabs") {
+  const useEleven = settings && settings.voice_engine !== "kostenlos" && settings.has_elevenlabs_key && Date.now() > elevenPauseUntil;
+  if (!useEleven) {
     await speakFallback(text);
     setState("idle");
     return;
@@ -578,7 +584,13 @@ async function say(text) {
     const b64 = await invoke("speak", { text });
     await playMp3(b64);
   } catch (e) {
-    if (!warnedVoice) { toast(`Stimme: ${e} – ich nutze die Windows-Stimme.`, 8000); warnedVoice = true; }
+    const credits = /credits|kontingent/i.test(String(e));
+    elevenPauseUntil = Date.now() + (credits ? 6 * 3600e3 : 120e3);
+    try { localStorage.setItem("nova-eleven-pause", String(elevenPauseUntil)); } catch {}
+    if (!warnedVoice) {
+      toast(credits ? "ElevenLabs-Credits sind leer – ich spreche solange mit der kostenlosen Stimme." : `Stimme: ${e} – ich nutze kurz die kostenlose Stimme.`, 8000);
+      warnedVoice = true;
+    }
     await speakFallback(text);
   }
   setState("idle");

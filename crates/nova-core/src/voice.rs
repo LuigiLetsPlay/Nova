@@ -15,10 +15,14 @@ fn client() -> reqwest::Client {
 }
 
 fn explain(status: u16, body: &str) -> String {
+    let lower = body.to_lowercase();
+    if lower.contains("quota") || lower.contains("credits") {
+        return "ElevenLabs-Credits aufgebraucht.".into();
+    }
     match status {
         401 => "ElevenLabs-Schlüssel ungültig.".into(),
         402 => "ElevenLabs verlangt ein Abo für diese Stimme. Nimm eine Standardstimme (premade) oder upgrade.".into(),
-        429 => "ElevenLabs-Kontingent erschöpft oder zu viele Anfragen.".into(),
+        429 => "ElevenLabs-Credits aufgebraucht oder zu viele Anfragen.".into(),
         _ => format!("ElevenLabs-Fehler {status}: {}", body.chars().take(200).collect::<String>()),
     }
 }

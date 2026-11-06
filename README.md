@@ -52,7 +52,7 @@ Alle Schlüssel und alles, was Nova über dich weiß, liegen **nur auf deinem PC
 
 Unterwegs erreicht das Handy den PC über eine verschlüsselte Fernverbindung (ntfy.sh, Ende-zu-Ende mit AES-256 verschlüsselt). Gedächtnis, Listen und Kalender liegen am PC und sind von beiden Seiten aus dieselben; ist der PC aus, merkt sich das Handy Änderungen und gibt sie weiter, sobald er wieder da ist. Einschalten per Wake-on-LAN geht nur aus dem Heim-WLAN.
 
-Stimme: Standard ist kostenlos (beste deutsche Stimme des Geräts, Spracherkennung des Handys ab Android 13). ElevenLabs nur, wenn du es in den Einstellungen wählst.
+Stimme: Nova spricht mit ElevenLabs, solange Credits da sind. Sind sie leer, nimmt er automatisch die beste kostenlose Stimme des Geräts und probiert ElevenLabs alle paar Stunden wieder. Verstehen läuft auf dem Handy kostenlos (Spracherkennung des Handys ab Android 13).
 
 Symbol antippen = sprechen, gedrückt halten = App öffnen, ziehen = andere Ecke.
 

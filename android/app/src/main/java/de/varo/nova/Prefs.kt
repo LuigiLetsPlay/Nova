@@ -88,8 +88,13 @@ class Prefs(context: Context) {
         set(v) = put("pc_calendar", v)
 
     /** "kostenlos" = Stimme und Spracherkennung des Handys, "elevenlabs" = ElevenLabs (kostet Credits) */
+    /** Bis wann ElevenLabs pausiert (Credits leer oder Fehler), danach wieder versuchen. */
+    var elevenPauseUntil: Long
+        get() = p.getLong("eleven_pause", 0)
+        set(v) = p.edit().putLong("eleven_pause", v).apply()
+
     var voiceEngine: String
-        get() = str("voice_engine", "kostenlos")
+        get() = str("voice_engine", "elevenlabs")
         set(v) = put("voice_engine", v)
 
     /** Name der gewählten Android-Stimme (leer = automatisch die beste deutsche) */
