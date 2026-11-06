@@ -93,6 +93,11 @@ class Prefs(context: Context) {
         get() = p.getLong("eleven_pause", 0)
         set(v) = p.edit().putLong("eleven_pause", v).apply()
 
+    /** Nova startet mit dem Handy (aus = nur, wenn du ihn in der App startest). */
+    var autostart: Boolean
+        get() = p.getBoolean("autostart", true)
+        set(v) = p.edit().putBoolean("autostart", v).apply()
+
     var voiceEngine: String
         get() = str("voice_engine", "elevenlabs")
         set(v) = put("voice_engine", v)

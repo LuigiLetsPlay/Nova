@@ -38,13 +38,17 @@ class NovaService : Service() {
         const val ACTION_SUMMON = "summon"
         const val ACTION_TO_PC = "to_pc"
         const val ACTION_RELOAD = "reload"
+        /** Mikrofon freischalten (kommt von [Wecker], solange dieser kurz im Vordergrund ist). */
+        const val ACTION_MIC = "mic"
         private const val CHANNEL = "nova"
+        private const val CHANNEL_QUIET = "nova_ruhe"
         private const val NOTE_ID = 7341
 
         @Volatile var running = false
         @Volatile var status = "Aus"
 
         fun start(context: Context, action: String = ACTION_START) {
+            if (action == ACTION_START) Prefs(context).autostart = true
             context.startForegroundService(Intent(context, NovaService::class.java).setAction(action))
         }
     }
@@ -86,17 +90,49 @@ class NovaService : Service() {
         ear = Ear(onLevel = { bubble.level(it) }, onSpeech = { bubble.hearing(it) })
         brain = Brain(prefs, ::tools)
         reloadSettings()
-        getSystemService(NotificationManager::class.java).createNotificationChannel(
-            NotificationChannel(CHANNEL, "Nova", NotificationManager.IMPORTANCE_LOW)
-        )
-        val note = notification()
-        if (Build.VERSION.SDK_INT >= 29) {
-            startForeground(NOTE_ID, note, ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE)
-        } else {
-            startForeground(NOTE_ID, note)
+        getSystemService(NotificationManager::class.java).apply {
+            createNotificationChannel(NotificationChannel(CHANNEL, "Nova ist hier", NotificationManager.IMPORTANCE_LOW))
+            createNotificationChannel(NotificationChannel(CHANNEL_QUIET, "Nova ist am PC", NotificationManager.IMPORTANCE_MIN))
         }
+        living = prefs.living || !prefs.paired
+        // Erst ohne Mikrofon starten: Das darf Android auch nach einem Neustart oder aus dem Hintergrund.
+        // Das Mikrofon kommt dazu, sobald Nova hier lebt (siehe [enableMic]).
+        startForegroundSafe(mic = false)
         if (prefs.paired) relay.start()
         running = true
+    }
+
+    @Volatile private var micOn = false
+
+    private fun startForegroundSafe(mic: Boolean): Boolean {
+        val note = notification()
+        return try {
+            when {
+                Build.VERSION.SDK_INT >= 34 -> startForeground(
+                    NOTE_ID, note,
+                    if (mic) ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE or ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE
+                    else ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE,
+                )
+                Build.VERSION.SDK_INT >= 29 -> startForeground(NOTE_ID, note, ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE)
+                else -> startForeground(NOTE_ID, note)
+            }
+            micOn = mic || Build.VERSION.SDK_INT < 34
+            true
+        } catch (e: Exception) {
+            if (mic) false else runCatching { startForeground(NOTE_ID, note) }.isSuccess
+        }
+    }
+
+    /**
+     * Mikrofon für den Dienst freischalten. Android erlaubt das nur, wenn Nova gerade sichtbar ist – das schwebende
+     * Symbol zählt dafür meist schon. Klappt es trotzdem nicht, öffnet Nova kurz ein unsichtbares Fenster ([Wecker]).
+     */
+    private fun enableMic() {
+        if (micOn) return
+        if (startForegroundSafe(mic = true)) return
+        runCatching {
+            startActivity(Intent(this, Wecker::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_NO_ANIMATION))
+        }
     }
 
     private fun reloadSettings() {
@@ -109,6 +145,7 @@ class NovaService : Service() {
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         when (intent?.action) {
             ACTION_STOP -> {
+                prefs.autostart = false // bewusst beendet: nicht von selbst wiederkommen
                 stopSelf()
                 return START_NOT_STICKY
             }
@@ -118,6 +155,7 @@ class NovaService : Service() {
                 reloadSettings()
                 if (prefs.paired) relay.start()
             }
+            ACTION_MIC -> if (living) startForegroundSafe(mic = true)
         }
         if (!loopsStarted) {
             loopsStarted = true
@@ -161,7 +199,7 @@ class NovaService : Service() {
 
     private fun notification(): Notification {
         val open = PendingIntent.getActivity(this, 0, Intent(this, MainActivity::class.java), PendingIntent.FLAG_IMMUTABLE)
-        val b = Notification.Builder(this, CHANNEL)
+        val b = Notification.Builder(this, if (living) CHANNEL else CHANNEL_QUIET)
             .setSmallIcon(R.drawable.ic_stat_nova)
             .setOngoing(true)
             .setContentIntent(open)
@@ -171,7 +209,7 @@ class NovaService : Service() {
             if (prefs.paired) b.addAction(action("Zum PC", ACTION_TO_PC, 1))
         } else {
             b.setContentTitle("Nova ist am PC")
-            b.setContentText("„Nova switch Handy“ am PC holt ihn her")
+            b.setContentText("Kommt von selbst, wenn du am PC „Nova switch Handy“ sagst")
             b.addAction(action("Hierher holen", ACTION_SUMMON, 2))
         }
         b.addAction(action("Beenden", ACTION_STOP, 3))
@@ -197,6 +235,8 @@ class NovaService : Service() {
         prefs.since = System.currentTimeMillis()
         bubble.show()
         refreshNotification()
+        delay(400) // Symbol ist sichtbar -> Android erlaubt das Mikrofon
+        enableMic()
         updateWakeLock()
         brain.reset()
         if (prefs.paired) withContext(Dispatchers.IO) {
@@ -216,6 +256,8 @@ class NovaService : Service() {
         voice.stop()
         bubble.hide(animated)
         setMood(Mood.IDLE)
+        // Mikrofon ganz abgeben: am Handy ist Nova jetzt wirklich weg, nur der Briefkasten für die Rückkehr bleibt
+        if (Build.VERSION.SDK_INT >= 34 && micOn) { startForegroundSafe(mic = false); micOn = false }
         refreshNotification()
         updateWakeLock()
     }

@@ -1,4 +1,9 @@
-//! Verbindung zur Nova-App auf dem Handy (nur im Heimnetz).
+//! Verbindung zur Nova-App auf dem Handy (im Heimnetz; unterwegs über `relay`).
+//!
+//! Sicherheit: Im Heimnetz geht nichts im Klartext über die Leitung. Beim Koppeln tauschen PC und App einen
+//! Schlüssel aus (ECDH P-256, dazu der Code vom PC-Bildschirm); danach ist jede Anfrage mit AES-256-GCM
+//! verschlüsselt (Route `/sicher`, derselbe Schlüssel wie die Fernverbindung) und enthält Zeit und Kennung gegen
+//! Wiederholungen. Der Kopplungs-Schlüssel selbst wird nie mitgeschickt.
 //!
 //! Nova lebt immer auf genau einem Gerät. Die Handy-App fragt den PC alle paar Sekunden, wo Nova gerade wohnt,
 //! und zieht auf „Nova switch Handy“ hin zu sich bzw. meldet „Nova switch PC“ hierher. Außerdem kann Nova vom
@@ -86,6 +91,21 @@ pub struct Link {
     local_ip: Mutex<Option<std::net::IpAddr>>,
     /// Fernverbindung übers Internet (falls eingerichtet)
     pub relay: std::sync::OnceLock<Arc<crate::relay::Relay>>,
+    /// Schon gesehene verschlüsselte Anfragen (gegen Wiederholen)
+    seen: Mutex<std::collections::HashMap<String, Instant>>,
+}
+
+/// So alt darf eine verschlüsselte Anfrage höchstens sein.
+const MAX_AGE_SECS: i64 = 120;
+
+/// Schlüssel für die Kopplungs-Antwort: aus dem ECDH-Geheimnis und dem Code (genauso in der App, `PcLink.kt`).
+pub fn pairing_key(shared_x: &[u8], code: &str) -> [u8; 32] {
+    use sha2::{Digest, Sha256};
+    let mut h = Sha256::new();
+    h.update(b"nova-koppeln:");
+    h.update(shared_x);
+    h.update(code.as_bytes());
+    h.finalize().into()
 }
 
 pub struct Response {
@@ -151,7 +171,7 @@ fn pc_name() -> String {
 
 impl Link {
     pub fn new(settings: Arc<RwLock<Settings>>, settings_path: std::path::PathBuf, memory: Memory) -> Self {
-        Self { settings, settings_path, memory, pairing: Mutex::new(None), last_seen: Mutex::new(None), notices: Mutex::new(vec![]), local_ip: Mutex::new(None), relay: std::sync::OnceLock::new() }
+        Self { settings, settings_path, memory, pairing: Mutex::new(None), last_seen: Mutex::new(None), notices: Mutex::new(vec![]), local_ip: Mutex::new(None), relay: std::sync::OnceLock::new(), seen: Mutex::new(Default::default()) }
     }
 
     fn settings(&self) -> Settings {
@@ -223,6 +243,17 @@ impl Link {
 
     fn pair(&self, body: &Value) -> Response {
         let code = body["code"].as_str().unwrap_or("").trim().to_string();
+        // Öffentlicher Schlüssel der App (für den Schlüsseltausch). Alte Apps schicken keinen.
+        use base64::Engine;
+        use p256::pkcs8::DecodePublicKey;
+        let b64 = base64::engine::general_purpose::STANDARD;
+        let Some(app_pub) = body["pub"]
+            .as_str()
+            .and_then(|p| b64.decode(p.trim()).ok())
+            .and_then(|der| p256::PublicKey::from_public_key_der(&der).ok())
+        else {
+            return fail(400, "Bitte die neue Nova-App (ab 0.9.1) installieren.");
+        };
         {
             let mut guard = self.pairing.lock().unwrap_or_else(|e| e.into_inner());
             let Some(p) = guard.as_mut() else {
@@ -250,7 +281,7 @@ impl Link {
         *self.settings.write().unwrap_or_else(|e| e.into_inner()) = s.clone();
         *self.last_seen.lock().unwrap_or_else(|e| e.into_inner()) = Some(Instant::now());
         let (mac, broadcast) = wake_info(*self.local_ip.lock().unwrap_or_else(|e| e.into_inner()));
-        ok(json!({
+        let payload = json!({
             "token": s.handy_token,
             "pc": pc_name(),
             "name": s.user_name,
@@ -265,7 +296,52 @@ impl Link {
             "mac": mac,
             "broadcast": broadcast,
             "relay_url": s.relay_url,
+        });
+        // Schlüsseltausch: Nur PC und App kennen das gemeinsame Geheimnis; wer mithört, sieht nichts davon.
+        let mine = p256::ecdh::EphemeralSecret::random(&mut p256::elliptic_curve::rand_core::OsRng);
+        let shared = mine.diffie_hellman(&app_pub);
+        let key = pairing_key(shared.raw_secret_bytes(), &code);
+        let my_pub = p256::EncodedPoint::from(mine.public_key());
+        ok(json!({
+            "pub": b64.encode(my_pub.as_bytes()),
+            "zu": crate::relay::seal(&key, payload.to_string().as_bytes()),
         }))
+    }
+
+    fn first_time(&self, id: &str) -> bool {
+        let mut seen = self.seen.lock().unwrap_or_else(|e| e.into_inner());
+        seen.retain(|_, t| t.elapsed() < Duration::from_secs(MAX_AGE_SECS as u64 * 2));
+        seen.insert(id.to_string(), Instant::now()).is_none()
+    }
+
+    /// Verschlüsselte Anfrage aus dem Heimnetz: auspacken, prüfen, bearbeiten, Antwort verschlüsselt zurück.
+    async fn sealed(&self, host: &dyn LinkHost, body: &Value) -> Response {
+        let token = self.settings().handy_token;
+        if token.is_empty() {
+            return fail(401, "Nicht gekoppelt. Verbinde das Handy neu.");
+        }
+        let key = crate::relay::keys(&token).key;
+        let Some(req) = body["zu"]
+            .as_str()
+            .and_then(|z| crate::relay::open(&key, z))
+            .and_then(|p| serde_json::from_slice::<Value>(&p).ok())
+        else {
+            return fail(401, "Nicht gekoppelt. Verbinde das Handy neu.");
+        };
+        let id = req["id"].as_str().unwrap_or("");
+        let age = chrono::Utc::now().timestamp() - req["zeit"].as_i64().unwrap_or(0);
+        if id.is_empty() || age.abs() > MAX_AGE_SECS || !self.first_time(id) {
+            return fail(401, "Anfrage zu alt oder doppelt (Uhrzeit am Handy prüfen).");
+        }
+        let method = req["method"].as_str().unwrap_or("GET").to_string();
+        let path = req["path"].as_str().unwrap_or("").to_string();
+        if path == "/sicher" || path == "/koppeln" {
+            return fail(400, "Ungültig");
+        }
+        let auth = format!("Bearer {token}");
+        let inner = Box::pin(self.handle(host, &method, &path, Some(&auth), &req["body"])).await;
+        let answer = json!({"id": id, "status": inner.status, "body": inner.body});
+        ok(json!({"zu": crate::relay::seal(&key, answer.to_string().as_bytes())}))
     }
 
     fn context(&self, host: &dyn LinkHost) -> Response {
@@ -337,6 +413,9 @@ impl Link {
     pub async fn handle(&self, host: &dyn LinkHost, method: &str, path: &str, auth: Option<&str>, body: &Value) -> Response {
         if method == "POST" && path == "/koppeln" {
             return self.pair(body);
+        }
+        if method == "POST" && path == "/sicher" {
+            return Box::pin(self.sealed(host, body)).await;
         }
         if method == "GET" && path == "/hallo" {
             return ok(json!({"nova": "pc", "pc": pc_name(), "gekoppelt": self.paired()}));
@@ -453,7 +532,12 @@ async fn serve_conn(link: Arc<Link>, host: Arc<dyn LinkHost>, mut sock: tokio::n
         *link.local_ip.lock().unwrap_or_else(|e| e.into_inner()) = Some(addr.ip());
     }
     let body: Value = serde_json::from_slice(&raw[start..start + len]).unwrap_or(Value::Null);
-    let resp = link.handle(host.as_ref(), &method, &path, auth.as_deref(), &body).await;
+    // Übers Netz nur Koppeln, Hallo und verschlüsselte Anfragen – nie ein Schlüssel im Klartext.
+    let resp = if matches!(path.as_str(), "/koppeln" | "/hallo" | "/sicher") {
+        link.handle(host.as_ref(), &method, &path, auth.as_deref(), &body).await
+    } else {
+        fail(426, "Bitte die neue Nova-App (ab 0.9.1) installieren.")
+    };
     let text = resp.body.to_string();
     let reason = match resp.status {
         200 => "OK",
@@ -496,6 +580,39 @@ pub async fn serve(link: Arc<Link>, host: Arc<dyn LinkHost>) -> std::io::Result<
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Koppeln wie die App: Schlüsseltausch, Antwort entschlüsseln.
+    fn pair_request(code: &str) -> (Value, p256::ecdh::EphemeralSecret) {
+        use base64::Engine;
+        use p256::pkcs8::EncodePublicKey;
+        let secret = p256::ecdh::EphemeralSecret::random(&mut p256::elliptic_curve::rand_core::OsRng);
+        let der = secret.public_key().to_public_key_der().unwrap();
+        (json!({"code": code, "pub": base64::engine::general_purpose::STANDARD.encode(der.as_bytes())}), secret)
+    }
+
+    fn pair_unpack(r: &Response, secret: &p256::ecdh::EphemeralSecret, code: &str) -> Value {
+        use base64::Engine;
+        let pc = base64::engine::general_purpose::STANDARD.decode(r.body["pub"].as_str().unwrap()).unwrap();
+        let pc = p256::PublicKey::from_sec1_bytes(&pc).unwrap();
+        let key = pairing_key(secret.diffie_hellman(&pc).raw_secret_bytes(), code);
+        serde_json::from_slice(&crate::relay::open(&key, r.body["zu"].as_str().unwrap()).unwrap()).unwrap()
+    }
+
+    async fn koppeln(link: &Link, host: &dyn LinkHost, code: &str) -> Response {
+        let (body, secret) = pair_request(code);
+        let r = link.handle(host, "POST", "/koppeln", None, &body).await;
+        if r.status != 200 {
+            return r;
+        }
+        assert!(r.body.get("token").is_none(), "nichts im Klartext");
+        let plain = pair_unpack(&r, &secret, code);
+        Response { status: 200, body: plain }
+    }
+
+    fn sealed_req(token: &str, method: &str, path: &str, body: Value) -> Value {
+        let req = json!({"id": random_token(), "zeit": chrono::Utc::now().timestamp(), "method": method, "path": path, "body": body});
+        json!({"zu": crate::relay::seal(&crate::relay::keys(token).key, req.to_string().as_bytes())})
+    }
     use crate::db::Db;
     use std::sync::atomic::{AtomicBool, Ordering};
 
@@ -550,18 +667,18 @@ mod tests {
         let host = Host::default();
         let r = link.handle(&host, "GET", "/status", None, &Value::Null).await;
         assert_eq!(r.status, 401);
-        let r = link.handle(&host, "POST", "/koppeln", None, &json!({"code": "123"})).await;
+        let r = koppeln(&link, &host, "123").await;
         assert_eq!(r.status, 403);
 
         let code = link.start_pairing();
         assert_eq!(code.len(), 6);
-        let r = link.handle(&host, "POST", "/koppeln", None, &json!({"code": code})).await;
+        let r = koppeln(&link, &host, &code).await;
         assert_eq!(r.status, 200);
         assert_eq!(r.body["anthropic_api_key"], "sk-test");
         let token = r.body["token"].as_str().unwrap().to_string();
         assert!(link.paired() && link.phone_alive());
         // Code gilt nur einmal
-        let r = link.handle(&host, "POST", "/koppeln", None, &json!({"code": code})).await;
+        let r = koppeln(&link, &host, &code).await;
         assert_eq!(r.status, 403);
 
         let auth = format!("Bearer {token}");
@@ -619,9 +736,9 @@ mod tests {
         let code = link.start_pairing();
         let wrong = if code == "000000" { "111111" } else { "000000" };
         for _ in 0..MAX_TRIES {
-            link.handle(&host, "POST", "/koppeln", None, &json!({"code": wrong})).await;
+            koppeln(&link, &host, &wrong).await;
         }
-        let r = link.handle(&host, "POST", "/koppeln", None, &json!({"code": code})).await;
+        let r = koppeln(&link, &host, &code).await;
         assert_eq!(r.status, 403);
     }
 
@@ -643,14 +760,48 @@ mod tests {
 
         let client = reqwest::Client::new();
         let base = format!("http://127.0.0.1:{PORT}");
-        let r: Value = client.post(format!("{base}/koppeln")).json(&json!({"code": code})).send().await.unwrap().json().await.unwrap();
-        let token = r["token"].as_str().unwrap();
+        // Alte App ohne Schlüsseltausch wird abgewiesen
+        let resp = client.post(format!("{base}/koppeln")).json(&json!({"code": code})).send().await.unwrap();
+        assert_eq!(resp.status(), 400);
+        let (body, secret) = pair_request(&code);
+        let resp = client.post(format!("{base}/koppeln")).json(&body).send().await.unwrap();
+        let r = Response { status: 200, body: resp.json().await.unwrap() };
+        let plain = pair_unpack(&r, &secret, &code);
+        let token = plain["token"].as_str().unwrap();
+        // Klartext-Anfragen gehen übers Netz gar nicht mehr, auch nicht mit Schlüssel
         let resp = client.get(format!("{base}/status")).bearer_auth(token).send().await.unwrap();
+        assert_eq!(resp.status(), 426);
+        let req = sealed_req(token, "GET", "/status", Value::Null);
+        let resp = client.post(format!("{base}/sicher")).json(&req).send().await.unwrap();
         assert_eq!(resp.status(), 200);
-        let st: Value = resp.json().await.unwrap();
-        assert_eq!(st["ort"], "pc");
-        let resp = client.get(format!("{base}/status")).send().await.unwrap();
+        let outer: Value = resp.json().await.unwrap();
+        let inner: Value = serde_json::from_slice(
+            &crate::relay::open(&crate::relay::keys(token).key, outer["zu"].as_str().unwrap()).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(inner["status"], 200);
+        assert_eq!(inner["body"]["ort"], "pc");
+        // Dieselbe Anfrage nochmal (mitgeschnitten und wiederholt) wird abgelehnt
+        let resp = client.post(format!("{base}/sicher")).json(&req).send().await.unwrap();
         assert_eq!(resp.status(), 401);
+        // Fremder Schlüssel
+        let resp = client.post(format!("{base}/sicher")).json(&sealed_req("falsch", "GET", "/status", Value::Null)).send().await.unwrap();
+        assert_eq!(resp.status(), 401);
+    }
+
+    /// Feste Werte, die `PcLinkTest.kt` genauso nachrechnet (App-Schlüssel 1…1, PC-Schlüssel 2…2, Code 123456).
+    #[test]
+    fn pairing_key_same_as_app() {
+        let app = p256::SecretKey::from_slice(&[0x11; 32]).unwrap();
+        let pc = p256::SecretKey::from_slice(&[0x22; 32]).unwrap();
+        let shared = p256::ecdh::diffie_hellman(app.to_nonzero_scalar(), pc.public_key().as_affine());
+        let key = pairing_key(shared.raw_secret_bytes(), "123456");
+        let hex = |b: &[u8]| b.iter().map(|x| format!("{x:02x}")).collect::<String>();
+        assert_eq!(
+            hex(p256::EncodedPoint::from(pc.public_key()).as_bytes()),
+            "04d65a93977caa3d1b081852ff57a79e465f1660577304baead505dd3a48589cf350185e895372df6221ea3a137557e473fddb6755f05bd507c3c533fce9c91285"
+        );
+        assert_eq!(hex(&key), "ae0c02dd377ce98d21bd520d8929e0e79850e1871ec71a41b4dfacbe6ae3652f");
     }
 
     #[test]

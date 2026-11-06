@@ -85,11 +85,28 @@ class PcLink(private val context: Context, private val prefs: Prefs, private val
         private set
 
     private fun url(path: String) = "http://${prefs.pcHost}:$PORT$path"
-    private fun auth() = mapOf("Authorization" to "Bearer ${prefs.pcToken}")
 
+    /** Im Heimnetz: Anfrage verschlüsselt verpacken (der Schlüssel selbst geht nie über die Leitung). */
     private fun lan(method: String, path: String, body: JSONObject?, timeoutMs: Int): JSONObject {
         if (prefs.pcHost.isEmpty()) throw ConnectException("keine PC-Adresse")
-        return Http.json(url(path), method, auth(), body, timeoutMs).also { lastRoute = "wlan" }
+        val key = RelayCrypto.keys(prefs.pcToken).key
+        val id = java.util.UUID.randomUUID().toString()
+        val req = JSONObject().put("id", id).put("zeit", System.currentTimeMillis() / 1000)
+            .put("method", method).put("path", path).put("body", body ?: JSONObject.NULL)
+        val outer = try {
+            Http.json(url("/sicher"), "POST", body = JSONObject().put("zu", RelayCrypto.seal(key, req.toString().toByteArray())), timeoutMs = timeoutMs)
+        } catch (e: HttpException) {
+            if (e.status == 401) throw HttpException(401, "Nova am PC kennt dieses Handy nicht mehr. Bitte neu koppeln.")
+            throw e
+        }
+        val plain = RelayCrypto.open(key, outer.optString("zu")) ?: throw HttpException(401, "Antwort vom PC nicht lesbar. Bitte neu koppeln.")
+        val inner = JSONObject(String(plain))
+        if (inner.optString("id") != id) throw HttpException(500, "Falsche Antwort vom PC")
+        val status = inner.optInt("status", 500)
+        val b = inner.optJSONObject("body") ?: JSONObject()
+        if (status !in 200..299) throw HttpException(status, b.optString("fehler", "Fehler $status"))
+        lastRoute = "wlan"
+        return b
     }
 
     /**
@@ -117,7 +134,14 @@ class PcLink(private val context: Context, private val prefs: Prefs, private val
 
     /** Koppeln mit dem Code vom PC (nur im Heimnetz). Übernimmt Schlüssel und Einstellungen. */
     fun pair(host: String, code: String) {
-        val r = Http.json("http://$host:$PORT/koppeln", "POST", body = JSONObject().put("code", code.trim()), timeoutMs = 8000)
+        // Schlüsseltausch: Schlüssel und Einstellungen kommen verschlüsselt, auch wenn jemand im WLAN mithört.
+        val own = RelayCrypto.newKeyPair()
+        val outer = Http.json(
+            "http://$host:$PORT/koppeln", "POST",
+            body = JSONObject().put("code", code.trim()).put("pub", RelayCrypto.b64(own.public.encoded)), timeoutMs = 8000,
+        )
+        val key = RelayCrypto.pairingKey(RelayCrypto.sharedSecret(own, RelayCrypto.unb64(outer.getString("pub"))), code.trim())
+        val r = JSONObject(String(RelayCrypto.open(key, outer.getString("zu")) ?: throw HttpException(500, "Antwort vom PC nicht lesbar")))
         prefs.pcHost = host
         prefs.pcToken = r.getString("token")
         prefs.pcName = r.optString("pc", "PC")

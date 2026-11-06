@@ -42,6 +42,29 @@ object RelayCrypto {
         c.doFinal(raw, 12, raw.size - 12)
     }.getOrNull()
 
+    /** Schlüssel für die Kopplungs-Antwort (genauso am PC, `link.rs` pairing_key). */
+    fun pairingKey(sharedX: ByteArray, code: String): ByteArray =
+        MessageDigest.getInstance("SHA-256").run {
+            update("nova-koppeln:".toByteArray()); update(sharedX); update(code.toByteArray()); digest()
+        }
+
+    /** Eigenes Schlüsselpaar für den Schlüsseltausch beim Koppeln (P-256). */
+    fun newKeyPair(): java.security.KeyPair = java.security.KeyPairGenerator.getInstance("EC").run {
+        initialize(java.security.spec.ECGenParameterSpec("secp256r1")); generateKeyPair()
+    }
+
+    /** Gemeinsames Geheimnis aus dem eigenen Schlüssel und dem öffentlichen Punkt des PCs (65 Bytes, 04|x|y). */
+    fun sharedSecret(own: java.security.KeyPair, pcPoint: ByteArray): ByteArray {
+        require(pcPoint.size == 65 && pcPoint[0] == 4.toByte()) { "ungültiger Schlüssel vom PC" }
+        val params = (own.public as java.security.interfaces.ECPublicKey).params
+        val point = java.security.spec.ECPoint(java.math.BigInteger(1, pcPoint.copyOfRange(1, 33)), java.math.BigInteger(1, pcPoint.copyOfRange(33, 65)))
+        val pc = java.security.KeyFactory.getInstance("EC").generatePublic(java.security.spec.ECPublicKeySpec(point, params))
+        return javax.crypto.KeyAgreement.getInstance("ECDH").run { init(own.private); doPhase(pc, true); generateSecret() }
+    }
+
+    fun b64(b: ByteArray): String = b64enc(b)
+    fun unb64(s: String): ByteArray = b64dec(s)
+
     // java.util.Base64 (ab Android 8) läuft auch in den JVM-Tests
     private fun b64enc(b: ByteArray): String = java.util.Base64.getEncoder().encodeToString(b)
     private fun b64dec(s: String): ByteArray = java.util.Base64.getDecoder().decode(s)
