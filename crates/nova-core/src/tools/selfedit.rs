@@ -69,6 +69,30 @@ pub fn serve(
     }
 }
 
+/// Beruht die eigene Oberfläche auf dieser Programmversion?
+pub fn custom_current(ui_dir: &Path, version: &str) -> bool {
+    active_dir(ui_dir).is_some_and(|d| std::fs::read_to_string(d.join(BASIS)).unwrap_or_default().trim() == version)
+}
+
+/// Was das Fenster lädt: die eigene Oberfläche nur, wenn sie zur installierten Version passt. Nach einem Update
+/// läuft sonst das Original (eine alte Oberfläche passt nicht mehr zum neuen Programm und würde Fehler machen),
+/// bis Nova die Neuerungen in seine Fassung übernommen hat.
+pub fn serve_live(
+    ui_dir: &Path,
+    version: &str,
+    bundled: &dyn Fn(&str) -> Option<Vec<u8>>,
+    file: &str,
+) -> Option<Vec<u8>> {
+    if !valid_file(file) {
+        return None;
+    }
+    if custom_current(ui_dir, version) {
+        serve(ui_dir, bundled, file)
+    } else {
+        bundled(file)
+    }
+}
+
 /// Übernimmt den Entwurf. Gibt false zurück, wenn es keinen gibt.
 pub fn approve(ui_dir: &Path) -> std::io::Result<bool> {
     let draft = ui_dir.join("entwurf");
@@ -486,11 +510,11 @@ impl Plugin for SelfEditPlugin {
                     out.push('\n');
                 }
                 out.push_str(&format!(
-                    "Nova wurde aktualisiert (Version {}), deine eigene Oberfläche beruht aber auf einer älteren \
-                     Version. Neue Funktionen des Originals fehlen dir deshalb vielleicht. Sag das dem Nutzer bei \
-                     passender Gelegenheit kurz und biete an, die Neuerungen zu übernehmen: Original und deine Fassung \
-                     mit oberflaeche_lesen vergleichen, Neues einbauen, sein Aussehen behalten, dann \
-                     oberflaeche_fertig mit neuerungen_uebernommen=true.",
+                    "Nova wurde aktualisiert (Version {}). Deine eigene Oberfläche beruht auf einer älteren Version \
+                     und ist deshalb pausiert: Gerade läuft das Original. Biete dem Nutzer bei passender Gelegenheit \
+                     kurz an, sein Aussehen auf die neue Version zu übertragen: Original (original=true) und deine \
+                     Fassung mit oberflaeche_lesen vergleichen, sein Aussehen ins neue Original einbauen, nichts \
+                     Neues weglassen, dann oberflaeche_fertig mit neuerungen_uebernommen=true.",
                     self.version
                 ));
             }
@@ -634,8 +658,12 @@ mod tests {
         t.p.handle("oberflaeche_fertig", &json!({"beschreibung": "x"}))
             .unwrap();
         assert!(!t.p.context().contains("aktualisiert"));
+        assert!(custom_current(&t.p.ui_dir, "1.0"));
         t.p.version = "1.1".into(); // Update installiert
         assert!(t.p.context().contains("aktualisiert"));
+        // Das Fenster bekommt jetzt das Original, die Werkzeuge sehen weiter die eigene Fassung
+        assert_eq!(serve_live(&t.p.ui_dir, "1.1", &*t.p.bundled, "style.css"), (t.p.bundled)("style.css"));
+        assert_eq!(served(&t, "style.css"), "x");
         t.p.handle(
             "oberflaeche_aendern",
             &json!({"datei": "style.css", "inhalt": "y"}),

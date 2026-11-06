@@ -683,7 +683,7 @@ fn main() {
             let resolver = app.asset_resolver();
             let bundled = |f: &str| resolver.get(f.to_string()).map(|a| a.bytes);
             let builder = tauri::http::Response::builder();
-            match selfedit::serve(&ui_dir, &bundled, file) {
+            match selfedit::serve_live(&ui_dir, &app.package_info().version.to_string(), &bundled, file) {
                 Some(bytes) => {
                     let mime = match file.rsplit('.').next().unwrap_or("") {
                         "html" => "text/html; charset=utf-8",
