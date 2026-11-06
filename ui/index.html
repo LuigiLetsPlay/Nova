@@ -85,10 +85,21 @@
         <label>Stimme
           <select name="voice_engine">
             <option value="elevenlabs">ElevenLabs, wenn die Credits leer sind: kostenlose Stimme</option>
-            <option value="kostenlos">Nur kostenlos (beste Windows-Stimme, keine Credits)</option>
+            <option value="kostenlos">Nur kostenlos (Azure-Gratisstufe oder Piper auf dem PC)</option>
           </select>
         </label>
-        <label>ElevenLabs API-Schlüssel <input name="elevenlabs_api_key" type="password" autocomplete="off" /></label>
+        <p class="hint" id="voice-status"></p>
+        <div class="row">
+          <label>ElevenLabs API-Schlüssel (beginnt mit sk_) <input name="elevenlabs_api_key" type="password" autocomplete="off" /></label>
+          <button type="button" class="ghost" id="btn-check-key">Prüfen</button>
+        </div>
+        <p class="hint" id="key-hint"></p>
+        <label>Kostenlose KI-Stimme: Azure-Speech-Schlüssel <small>Gratis-Stufe F0, 500.000 Zeichen im Monat</small>
+          <input name="azure_speech_key" type="password" autocomplete="off" /></label>
+        <div class="row">
+          <label>Azure-Region <input name="azure_speech_region" placeholder="westeurope" /></label>
+          <label>Azure-Stimme <input name="azure_voice" placeholder="de-DE-ConradNeural" /></label>
+        </div>
         <div class="row">
           <label>Stimmen-ID <input name="elevenlabs_voice_id" /></label>
           <button type="button" class="ghost" id="btn-voices">Stimmen</button>

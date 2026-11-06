@@ -450,6 +450,25 @@ fn voice_enrolled(state: State<'_, AppState>) -> bool {
     voice_profile(&state).is_some()
 }
 
+/// ElevenLabs-Schlüssel prüfen (der eingetippte oder, falls leer, der gespeicherte)
+#[tauri::command]
+async fn check_voice_key(state: State<'_, AppState>, key: Option<String>) -> CmdResult<String> {
+    let key = key.filter(|k| !k.trim().is_empty()).unwrap_or_else(|| state.settings().elevenlabs_api_key);
+    Ok(voice::check_eleven_key(&key).await)
+}
+
+/// Stand der Stimmen für die Einstellungen
+#[tauri::command]
+fn voice_status(state: State<'_, AppState>) -> serde_json::Value {
+    let s = state.settings();
+    serde_json::json!({
+        "version": env!("CARGO_PKG_VERSION"),
+        "eleven": voice::eleven_usable(&s),
+        "azure": voice::azure_on(&s),
+        "frei": nova_core::freistimme::status(),
+    })
+}
+
 /// ElevenLabs-Problem seit dem letzten Abholen (leer = alles gut)
 #[tauri::command]
 fn voice_problem() -> String {
@@ -901,6 +920,8 @@ fn main() {
             get_location,
             hear,
             voice_problem,
+            check_voice_key,
+            voice_status,
             voice_check,
             voice_features,
             voice_enroll,

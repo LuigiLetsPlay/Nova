@@ -572,29 +572,22 @@ function ensureAudioCtx() {
 // ElevenLabs zuerst; sind die Credits leer (oder klappt es nicht), spricht Nova mit der besten kostenlosen Stimme
 // und versucht ElevenLabs erst später wieder (Credits leer: in 6 Stunden, sonst in 2 Minuten).
 let elevenPauseUntil = 0;
-try { elevenPauseUntil = Number(localStorage.getItem("nova-eleven-pause")) || 0; } catch {}
+try { localStorage.removeItem("nova-eleven-pause"); } catch {}
 
+// Reihenfolge macht der Kern: ElevenLabs -> Azure (gratis) -> Piper auf dem PC. Nur wenn alles scheitert: Windows-Stimme.
 async function say(text) {
   if (novaWhere === "handy") return; // auf dem Handy: der PC schweigt ganz
   setState("speaking");
-  const useEleven = settings && settings.voice_engine !== "kostenlos" && settings.has_elevenlabs_key && Date.now() > elevenPauseUntil;
-  if (!useEleven) {
-    await speakFallback(text);
-    setState("idle");
-    return;
-  }
   try {
     const a = await invoke("speak", { text });
     await playMp3(a.b64, a.mime);
+    showVoiceProblem();
   } catch (e) {
-    const credits = /credits|kontingent/i.test(String(e));
-    elevenPauseUntil = Date.now() + (credits ? 6 * 3600e3 : 120e3);
-    try { localStorage.setItem("nova-eleven-pause", String(elevenPauseUntil)); } catch {}
     if (!warnedVoice) {
-      toast(credits ? "ElevenLabs-Credits sind leer – ich spreche solange mit der kostenlosen Stimme." : `Stimme: ${e} – ich nutze kurz die kostenlose Stimme.`, 8000);
+      toast(`Stimme: ${e}`, 10000);
       warnedVoice = true;
     }
-    await speakFallback(text);
+    await speakWindows(text);
   }
   setState("idle");
 }
@@ -959,7 +952,7 @@ function fillSettings(s) {
     else if (f.type === "checkbox") f.checked = !!s[f.name];
     else if (f.type === "password") {
       f.value = "";
-      const has = { anthropic_api_key: s.has_anthropic_key, elevenlabs_api_key: s.has_elevenlabs_key, discord_bot_token: s.has_discord_token, freellm_key: s.has_freellm_key }[f.name];
+      const has = { anthropic_api_key: s.has_anthropic_key, elevenlabs_api_key: s.has_elevenlabs_key, discord_bot_token: s.has_discord_token, freellm_key: s.has_freellm_key, azure_speech_key: s.has_azure_key }[f.name];
       f.placeholder = has ? "gespeichert – leer lassen zum Behalten" : "noch nicht eingetragen";
     } else if (s[f.name] !== undefined) f.value = s[f.name];
   }
@@ -976,7 +969,10 @@ $("#settings-form").addEventListener("submit", async (e) => {
     model: f.model.value.trim() || "claude-opus-5-5",
     effort: f.effort.value,
     fallbacks: f.fallbacks.checked,
-    elevenlabs_api_key: f.elevenlabs_api_key.value,
+    elevenlabs_api_key: f.elevenlabs_api_key.value.trim(),
+    azure_speech_key: f.azure_speech_key.value.trim(),
+    azure_speech_region: f.azure_speech_region.value.trim() || "westeurope",
+    azure_voice: f.azure_voice.value.trim() || "de-DE-ConradNeural",
     discord_bot_token: f.discord_bot_token.value,
     discord_user_id: f.discord_user_id.value.trim(),
     elevenlabs_voice_id: f.elevenlabs_voice_id.value.trim(),
@@ -1004,6 +1000,11 @@ $("#settings-form").addEventListener("submit", async (e) => {
   delete next.has_elevenlabs_key;
   delete next.has_discord_token;
   delete next.has_freellm_key;
+  delete next.has_azure_key;
+  if (next.elevenlabs_api_key && !next.elevenlabs_api_key.startsWith("sk_")) {
+    $("#key-hint").textContent = "Das ist nicht der ElevenLabs-Schlüssel (der beginnt mit sk_). Vermutlich die Schlüssel-ID. Nicht gespeichert.";
+    next.elevenlabs_api_key = "";
+  }
   delete next.has_handy_app;
   try {
     const firstKey = !settings.has_anthropic_key;
@@ -1011,6 +1012,9 @@ $("#settings-form").addEventListener("submit", async (e) => {
     fillSettings(settings);
     $("#settings-hint").textContent = "Gespeichert.";
     warnedVoice = false;
+    shownProblem = "";
+    refreshVoiceStatus();
+    if (next.elevenlabs_api_key) $("#key-hint").textContent = await invoke("check_voice_key", {}).catch((e) => String(e));
     setState("idle");
     if (settings.listen_mode === "immer") runAlwaysListening();
     if (firstKey && settings.has_anthropic_key) {
@@ -1021,6 +1025,19 @@ $("#settings-form").addEventListener("submit", async (e) => {
     $("#settings-hint").textContent = `Fehler: ${err}`;
   }
 });
+
+$("#btn-check-key").addEventListener("click", async () => {
+  const hint = $("#key-hint");
+  hint.textContent = "Prüfe …";
+  hint.textContent = await invoke("check_voice_key", { key: $("#settings-form").elevenlabs_api_key.value }).catch((e) => String(e));
+});
+
+async function refreshVoiceStatus() {
+  const st = await invoke("voice_status").catch(() => null);
+  if (!st) return;
+  const parts = [`Nova ${st.version}`, `ElevenLabs: ${st.eleven ? "an" : "aus/pausiert"}`, `Azure: ${st.azure ? "eingetragen" : "nicht eingetragen"}`, `PC-Stimme (Piper): ${st.frei}`];
+  $("#voice-status").textContent = parts.join(" · ");
+}
 
 $("#btn-voices").addEventListener("click", async () => {
   const list = $("#voice-list");
@@ -1206,6 +1223,7 @@ async function start() {
 
   settings = await invoke("get_settings");
   fillSettings(settings);
+  refreshVoiceStatus();
   setLocation(await invoke("get_location").catch(() => "pc"));
   setState("idle");
 

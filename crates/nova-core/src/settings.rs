@@ -28,6 +28,12 @@ pub struct Settings {
     /// "elevenlabs" = ElevenLabs, solange Credits da sind, danach automatisch die beste freie Stimme; "kostenlos" = nur die freie Stimme
     pub voice_engine: String,
     pub elevenlabs_api_key: String,
+    /// Microsoft Azure Speech (Gratis-Stufe F0: 500.000 Zeichen Stimme und 5 Std. Spracherkennung pro Monat)
+    pub azure_speech_key: String,
+    /// Azure-Region des Speech-Dienstes, z. B. westeurope
+    pub azure_speech_region: String,
+    /// Azure-Stimme, z. B. de-DE-ConradNeural
+    pub azure_voice: String,
     pub elevenlabs_voice_id: String,
     pub elevenlabs_model: String,
     pub stt_model: String,
@@ -92,6 +98,9 @@ impl Default for Settings {
             fallbacks: true,
             voice_engine: "elevenlabs".into(),
             elevenlabs_api_key: String::new(),
+            azure_speech_key: String::new(),
+            azure_speech_region: "westeurope".into(),
+            azure_voice: "de-DE-ConradNeural".into(),
             // "Adam" – eine Standardstimme, die auch im Gratis-Tarif über die API geht
             elevenlabs_voice_id: "pNInz6obpgDQGcFmaJgB".into(),
             elevenlabs_model: "eleven_multilingual_v2".into(),
@@ -131,6 +140,7 @@ pub struct PublicSettings {
     pub settings: Settings,
     pub has_anthropic_key: bool,
     pub has_elevenlabs_key: bool,
+    pub has_azure_key: bool,
     pub has_discord_token: bool,
     pub has_handy_app: bool,
     pub has_freellm_key: bool,
@@ -158,6 +168,7 @@ impl Settings {
         let mut s = self.clone();
         s.anthropic_api_key.clear();
         s.elevenlabs_api_key.clear();
+        s.azure_speech_key.clear();
         s.discord_bot_token.clear();
         s.handy_token.clear();
         s.freellm_key.clear();
@@ -170,6 +181,7 @@ impl Settings {
             settings: s,
             has_anthropic_key: !self.anthropic_api_key.is_empty(),
             has_elevenlabs_key: !self.elevenlabs_api_key.is_empty(),
+            has_azure_key: !self.azure_speech_key.is_empty(),
             has_discord_token: !self.discord_bot_token.is_empty(),
             has_handy_app: !self.handy_token.is_empty(),
             has_freellm_key: !self.freellm_key.is_empty(),
@@ -184,6 +196,11 @@ impl Settings {
         if incoming.elevenlabs_api_key.trim().is_empty() {
             incoming.elevenlabs_api_key = self.elevenlabs_api_key.clone();
         }
+        if incoming.azure_speech_key.trim().is_empty() {
+            incoming.azure_speech_key = self.azure_speech_key.clone();
+        }
+        incoming.azure_speech_key = incoming.azure_speech_key.trim().to_string();
+        incoming.azure_speech_region = incoming.azure_speech_region.trim().to_lowercase().replace(' ', "");
         if incoming.discord_bot_token.trim().is_empty() {
             incoming.discord_bot_token = self.discord_bot_token.clone();
         }

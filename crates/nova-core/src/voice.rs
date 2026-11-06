@@ -111,6 +111,14 @@ pub async fn transcribe_any(settings: &Settings, audio: Vec<u8>, mime: &str, pcm
     } else if settings.elevenlabs_api_key.is_empty() {
         crate::freistimme::ensure_installed();
     }
+    if azure_on(settings) {
+        if let Some(p) = pcm.as_ref().filter(|p| !p.is_empty()) {
+            match transcribe_azure(settings, p).await {
+                Ok(t) => return Ok(t),
+                Err(e) => log::warn!("Azure-Spracherkennung: {e}"),
+            }
+        }
+    }
     if settings.freellm_on() {
         if let Ok(t) = transcribe_freellm(settings, audio.clone(), mime).await {
             return Ok(t);
@@ -146,6 +154,113 @@ async fn transcribe_freellm(settings: &Settings, audio: Vec<u8>, mime: &str) -> 
     Ok(text.trim().to_string())
 }
 
+fn xml_escape(t: &str) -> String {
+    t.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;").replace('"', "&quot;").replace('\'', "&apos;")
+}
+
+pub fn azure_on(s: &Settings) -> bool {
+    !s.azure_speech_key.is_empty() && !s.azure_speech_region.is_empty()
+}
+
+fn azure_error(status: u16, body: &str) -> String {
+    match status {
+        401 | 403 => "Azure-Speech-Schlüssel oder Region falsch.".into(),
+        429 => "Azure-Speech: Gratis-Kontingent für diesen Monat aufgebraucht.".into(),
+        _ => format!("Azure-Speech-Fehler {status}: {}", body.chars().take(200).collect::<String>()),
+    }
+}
+
+/// Text -> MP3 über Microsoft Azure Speech (neuronale Stimmen, Gratis-Stufe).
+pub async fn speak_azure(s: &Settings, text: &str) -> anyhow::Result<Vec<u8>> {
+    let lang = s.azure_voice.split('-').take(2).collect::<Vec<_>>().join("-");
+    let ssml = format!(
+        "<speak version='1.0' xml:lang='{lang}'><voice name='{}'>{}</voice></speak>",
+        xml_escape(&s.azure_voice),
+        xml_escape(text)
+    );
+    let resp = client()
+        .post(format!("https://{}.tts.speech.microsoft.com/cognitiveservices/v1", s.azure_speech_region))
+        .header("Ocp-Apim-Subscription-Key", &s.azure_speech_key)
+        .header("Content-Type", "application/ssml+xml")
+        .header("X-Microsoft-OutputFormat", "audio-24khz-48kbitrate-mono-mp3")
+        .header("User-Agent", "Nova")
+        .body(ssml)
+        .send()
+        .await?;
+    let status = resp.status().as_u16();
+    if status != 200 {
+        anyhow::bail!(azure_error(status, &resp.text().await.unwrap_or_default()));
+    }
+    Ok(resp.bytes().await?.to_vec())
+}
+
+/// 16-kHz-Aufnahme -> Text über Azure Speech (kurze Sätze).
+pub async fn transcribe_azure(s: &Settings, pcm: &[i16]) -> anyhow::Result<String> {
+    let samples: Vec<f32> = pcm.iter().map(|x| *x as f32 / 32768.0).collect();
+    let lang = match s.language.as_str() {
+        "" | "de" => "de-DE".to_string(),
+        l if l.contains('-') => l.to_string(),
+        l => format!("{l}-{}", l.to_uppercase()),
+    };
+    let resp = client()
+        .post(format!(
+            "https://{}.stt.speech.microsoft.com/speech/recognition/conversation/cognitiveservices/v1",
+            s.azure_speech_region
+        ))
+        .query(&[("language", lang.as_str())])
+        .header("Ocp-Apim-Subscription-Key", &s.azure_speech_key)
+        .header("Content-Type", "audio/wav; codecs=audio/pcm; samplerate=16000")
+        .body(crate::hearing::wav(&samples))
+        .send()
+        .await?;
+    let status = resp.status().as_u16();
+    let body = resp.text().await.unwrap_or_default();
+    if status != 200 {
+        anyhow::bail!(azure_error(status, &body));
+    }
+    let v: serde_json::Value = serde_json::from_str(&body)?;
+    Ok(v["DisplayText"].as_str().unwrap_or("").trim().to_string())
+}
+
+/// ElevenLabs-Schlüssel prüfen: gültig? wie viele Zeichen sind noch übrig?
+pub async fn check_eleven_key(key: &str) -> String {
+    let key = key.trim();
+    if key.is_empty() {
+        return "Kein ElevenLabs-Schlüssel eingetragen.".into();
+    }
+    if !key.starts_with("sk_") {
+        return "Das ist kein ElevenLabs-API-Schlüssel: Der richtige beginnt mit sk_ (nicht die Schlüssel-ID). Leg bei \
+                ElevenLabs unter „API Keys“ einen neuen an und kopier ihn direkt beim Erstellen."
+            .into();
+    }
+    let resp = match client()
+        .get("https://api.elevenlabs.io/v1/user/subscription")
+        .header("xi-api-key", key)
+        .send()
+        .await
+    {
+        Ok(r) => r,
+        Err(e) => return format!("ElevenLabs nicht erreichbar: {e}"),
+    };
+    let status = resp.status().as_u16();
+    let body = resp.text().await.unwrap_or_default();
+    if status != 200 {
+        // Schlüssel ohne Leserecht fürs Konto ist trotzdem gültig für Stimme/Erkennung
+        if body.contains("missing_permissions") && body.contains("user_read") {
+            return "Schlüssel ist gültig (Credits kann ich ohne Recht „User lesen“ nicht anzeigen).".into();
+        }
+        return explain(status, &body);
+    }
+    let v: serde_json::Value = serde_json::from_str(&body).unwrap_or_default();
+    let (used, limit) = (v["character_count"].as_i64().unwrap_or(0), v["character_limit"].as_i64().unwrap_or(0));
+    let left = (limit - used).max(0);
+    if left == 0 && limit > 0 {
+        "Schlüssel ist gültig, aber die Credits sind für diesen Monat aufgebraucht.".into()
+    } else {
+        format!("Schlüssel ist gültig. Noch {left} von {limit} Zeichen übrig diesen Monat.")
+    }
+}
+
 /// Text -> Sprache mit Ersatz. Gibt (Audio-Bytes, MIME-Typ) zurück: ElevenLabs (MP3), sonst Piper auf dem PC (WAV).
 pub async fn speak_any(settings: &Settings, text: &str, free_only: bool) -> anyhow::Result<(Vec<u8>, &'static str)> {
     let mut why = String::new();
@@ -155,6 +270,15 @@ pub async fn speak_any(settings: &Settings, text: &str, free_only: bool) -> anyh
             Err(e) => {
                 why = e.to_string();
                 maybe_pause(&why);
+            }
+        }
+    }
+    if azure_on(settings) {
+        match speak_azure(settings, text).await {
+            Ok(mp3) => return Ok((mp3, "audio/mpeg")),
+            Err(e) => {
+                log::warn!("Azure-Stimme: {e}");
+                *LAST_PROBLEM.lock().unwrap_or_else(|e| e.into_inner()) = e.to_string();
             }
         }
     }
@@ -210,6 +334,15 @@ mod tests {
         let e = explain(401, r#"{"detail":{"status":"missing_permissions","message":"The API key is missing the permission speech_to_text"}}"#);
         assert!(e.contains("speech_to_text") && e.contains("Rechte"), "{e}");
         assert!(explain(401, r#"{"detail":{"message":"quota exceeded"}}"#).contains("aufgebraucht"));
+    }
+
+    #[tokio::test]
+    async fn key_check_catches_key_id() {
+        assert!(check_eleven_key("").await.contains("Kein"));
+        assert!(check_eleven_key("abc123keyid").await.contains("sk_"));
+        assert_eq!(xml_escape("a<b & 'c'"), "a&lt;b &amp; &apos;c&apos;");
+        let s = Settings { azure_speech_key: "k".into(), ..Default::default() };
+        assert!(azure_on(&s) && !azure_on(&Settings::default()));
     }
 
     #[test]

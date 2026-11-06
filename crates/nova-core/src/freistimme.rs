@@ -11,6 +11,19 @@ use std::sync::OnceLock;
 
 static DIR: OnceLock<PathBuf> = OnceLock::new();
 static INSTALLING: AtomicBool = AtomicBool::new(false);
+static INSTALL_ERROR: std::sync::Mutex<String> = std::sync::Mutex::new(String::new());
+
+/// Stand für die Einstellungen: bereit / wird geladen / Fehler
+pub fn status() -> String {
+    match (tts_ready(), stt_ready(), installing()) {
+        (true, true, _) => "bereit".into(),
+        (_, _, true) => "wird gerade heruntergeladen (einmalig, etwa 330 MB) …".into(),
+        _ => {
+            let e = INSTALL_ERROR.lock().unwrap_or_else(|e| e.into_inner()).clone();
+            if e.is_empty() { "noch nicht eingerichtet".into() } else { format!("Einrichten fehlgeschlagen: {e}") }
+        }
+    }
+}
 
 /// Beim Start einmal setzen: <Datenordner>/sprache
 pub fn set_dir(data_dir: &Path) {
@@ -130,8 +143,12 @@ pub fn ensure_installed() {
         .output();
         match out {
             Ok(o) if o.status.success() => log::info!("Kostenlose Sprache eingerichtet."),
-            Ok(o) => log::warn!("Kostenlose Sprache: {}", String::from_utf8_lossy(&o.stderr).chars().take(400).collect::<String>()),
-            Err(e) => log::warn!("Kostenlose Sprache: {e}"),
+            Ok(o) => {
+                let e: String = String::from_utf8_lossy(&o.stderr).chars().take(300).collect();
+                log::warn!("Kostenlose Sprache: {e}");
+                *INSTALL_ERROR.lock().unwrap_or_else(|x| x.into_inner()) = e;
+            }
+            Err(e) => *INSTALL_ERROR.lock().unwrap_or_else(|x| x.into_inner()) = e.to_string(),
         }
         INSTALLING.store(false, Ordering::SeqCst);
     });
