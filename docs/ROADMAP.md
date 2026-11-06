@@ -28,7 +28,7 @@
 | Discord | eigener Bot | ✅ | Server-Kanäle und DMs über den Bot; das eigene Konto zu steuern verbietet Discord |
 | Twitch | offizielle API | 2 | gut machbar |
 | Garmin (Puls, Schritte) | Garmin Health API / Export übers Handy | 2–3 | offizielle API nur auf Antrag |
-| Videos schneiden | ffmpeg + Remotion auf dem Server | 2 | |
+| Videos schneiden | Video-Studio am PC (FFmpeg, yt-dlp, Whisper/ElevenLabs-Untertitel, Remotion, HyperFrames, Skills) | 2 | ✅ 0.10 |
 | Anrufe | Telefonie-Dienst (z.B. Twilio) | 3 | über die eigene Handynummer nur eingeschränkt |
 | WhatsApp / Instagram / TikTok | – | später | offizielle Schnittstellen für Privatkonten stark beschränkt |
 

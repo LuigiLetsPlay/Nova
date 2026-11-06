@@ -59,6 +59,8 @@ pub struct Settings {
 
     /// Fertige MCP-Server, die Nova (über Claude) mitbenutzt
     pub mcp_servers: Vec<McpServer>,
+    /// Arbeitsordner für das Video-Studio (leer = noch nicht festgelegt)
+    pub video_ordner: String,
 
     /// Nova wohnt klein in der linken oberen Ecke eines Bildschirms (sonst normales Fenster)
     pub corner: bool,
@@ -101,6 +103,7 @@ impl Default for Settings {
             freellm_key: String::new(),
             freellm_mode: "zuerst".into(),
             mcp_servers: vec![],
+            video_ordner: String::new(),
             corner: true,
             corner_monitor: 2,
             computer_use: true,

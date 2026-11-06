@@ -891,6 +891,7 @@ $("#settings-form").addEventListener("submit", async (e) => {
     freellm_mode: f.freellm_mode.value,
     freellm_url: f.freellm_url.value.trim(),
     freellm_key: f.freellm_key.value,
+    video_ordner: f.video_ordner.value.trim(),
     listen_mode: f.listen_mode.value,
     wake_word: f.wake_word.value.trim().toLowerCase() || "nova",
     water_interval_min: num("water_interval_min"),

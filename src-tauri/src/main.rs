@@ -609,6 +609,11 @@ fn main() {
             registry.register(Arc::new(ListsPlugin { memory: memory.clone() }))?;
             registry.register(Arc::new(nova_core::tools::ki::KiPlugin::new(settings.clone())))?;
             registry.register(Arc::new(nova_core::tools::internet::InternetPlugin::new(Arc::new(skills::PowerShell))))?;
+            registry.register(Arc::new(nova_core::tools::video::VideoPlugin::new(
+                settings.clone(),
+                settings_path.clone(),
+                Arc::new(skills::PowerShell),
+            )))?;
             registry.register(Arc::new(PcPlugin { settings: settings.clone(), system: Arc::new(RealSystem) }))?;
             let handle = app.handle().clone();
             let emit: Emit = Arc::new(move |event: BoardEvent| {
