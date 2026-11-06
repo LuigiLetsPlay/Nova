@@ -584,8 +584,8 @@ async function say(text) {
     return;
   }
   try {
-    const b64 = await invoke("speak", { text });
-    await playMp3(b64);
+    const a = await invoke("speak", { text });
+    await playMp3(a.b64, a.mime);
   } catch (e) {
     const credits = /credits|kontingent/i.test(String(e));
     elevenPauseUntil = Date.now() + (credits ? 6 * 3600e3 : 120e3);
@@ -603,10 +603,10 @@ function fakeLevel() {
   return setInterval(() => (level = 0.25 + Math.random() * 0.5), 90);
 }
 
-function playMp3(b64) {
+function playMp3(b64, mime = "audio/mpeg") {
   return new Promise((resolve) => {
     const bytes = Uint8Array.from(atob(b64), (c) => c.charCodeAt(0));
-    const url = URL.createObjectURL(new Blob([bytes], { type: "audio/mpeg" }));
+    const url = URL.createObjectURL(new Blob([bytes], { type: mime }));
     const audio = new Audio(url);
     const ac = ensureAudioCtx();
     let pulse = null, alive = true;
@@ -654,7 +654,17 @@ function bestVoice() {
 }
 if ("speechSynthesis" in window) speechSynthesis.getVoices();
 
-function speakFallback(text) {
+/** Kostenlose Stimme: erst Piper auf dem PC (klingt natürlich), nur wenn das (noch) nicht geht die Windows-Stimme. */
+async function speakFallback(text) {
+  try {
+    const a = await invoke("speak", { text, freeOnly: true });
+    return await playMp3(a.b64, a.mime);
+  } catch {
+    return speakWindows(text);
+  }
+}
+
+function speakWindows(text) {
   return new Promise((resolve) => {
     if (!("speechSynthesis" in window)) return resolve();
     const u = new SpeechSynthesisUtterance(text);
@@ -777,11 +787,25 @@ async function recordUtterance({ waitForSpeech = 6000, maxMs = 15000, cancel = (
   return new Blob(chunks, { type: mime });
 }
 
+// ElevenLabs geht nicht (Schlüssel, Credits)? Einmal sagen, warum – Nova läuft mit dem kostenlosen Ersatz weiter.
+let shownProblem = "";
+async function showVoiceProblem() {
+  const p = await invoke("voice_problem").catch(() => "");
+  if (p && p !== shownProblem) {
+    shownProblem = p;
+    toast(`${p} Ich nutze solange die kostenlose Spracherkennung und Stimme.`, 15000);
+  }
+}
+
 async function blobToText(blob) {
   const buf = new Uint8Array(await blob.arrayBuffer());
   let bin = "";
   for (let i = 0; i < buf.length; i += 0x8000) bin += String.fromCharCode(...buf.subarray(i, i + 0x8000));
-  return invoke("transcribe", { audioB64: btoa(bin), mime: blob.type.split(";")[0] });
+  let pcmB64 = "";
+  try { pcmB64 = await blobToPcm16(blob); } catch {}
+  const text = await invoke("transcribe", { audioB64: btoa(bin), mime: blob.type.split(";")[0], pcmB64 });
+  showVoiceProblem();
+  return text;
 }
 
 let pttActive = false;

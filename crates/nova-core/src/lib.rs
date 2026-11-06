@@ -5,6 +5,7 @@ pub mod brain;
 pub mod calendar;
 pub mod computer;
 pub mod db;
+pub mod freistimme;
 pub mod handy;
 pub mod hearing;
 pub mod link;

@@ -19,6 +19,10 @@ pub trait AudioCapture: Send + Sync {
     fn capture(&self, sink: &mut dyn FnMut(&[f32]) -> bool) -> Result<(), String>;
 }
 
+pub fn to_i16(samples: &[f32]) -> Vec<i16> {
+    samples.iter().map(|s| (s.clamp(-1.0, 1.0) * 32767.0) as i16).collect()
+}
+
 /// 16-bit-PCM-WAV, mono.
 pub fn wav(samples: &[f32]) -> Vec<u8> {
     let data_len = (samples.len() * 2) as u32;
@@ -242,7 +246,7 @@ impl HearingPlugin {
         tokio::spawn(async move {
             while let Some(utterance) = rx.recv().await {
                 let s = settings.read().map(|s| s.clone()).unwrap_or_default();
-                match voice::transcribe(&s, wav(&utterance), "audio/wav").await {
+                match voice::transcribe_any(&s, wav(&utterance), "audio/wav", Some(to_i16(&utterance))).await {
                     Ok(text) if !text.trim().is_empty() => on_heard(text.trim().to_string()),
                     Ok(_) => {}
                     Err(e) => log::warn!("Mithören, Spracherkennung: {e}"),
@@ -290,7 +294,7 @@ impl Plugin for HearingPlugin {
                 if !loud {
                     return Ok("(Auf dem PC war nichts zu hören.)".into());
                 }
-                let text = voice::transcribe(&self.settings(), wav(&samples), "audio/wav")
+                let text = voice::transcribe_any(&self.settings(), wav(&samples), "audio/wav", Some(to_i16(&samples)))
                     .await
                     .map_err(ToolError::from)?;
                 Ok(if text.trim().is_empty() {

@@ -346,7 +346,7 @@ fn start_handy_loop(app: tauri::AppHandle) {
                 let mut text = msg.text.trim().to_string();
                 if let Some(url) = &msg.audio_url {
                     let heard = match handy::fetch_audio(url).await {
-                        Ok(audio) => voice::transcribe(&state.settings(), audio, &msg.audio_mime).await.map_err(|e| e.to_string()),
+                        Ok(audio) => voice::transcribe_any(&state.settings(), audio, &msg.audio_mime, None).await.map_err(|e| e.to_string()),
                         Err(e) => Err(e.0),
                     };
                     match heard {
@@ -384,15 +384,18 @@ async fn new_conversation(state: State<'_, AppState>) -> CmdResult<()> {
 
 /// Gibt MP3 als Base64 zurück. Fehler -> die Oberfläche nutzt die Windows-Stimme.
 #[tauri::command]
-async fn speak(state: State<'_, AppState>, text: String) -> CmdResult<String> {
-    let audio = voice::speak(&state.settings(), &text).await.map_err(err)?;
-    Ok(base64::engine::general_purpose::STANDARD.encode(audio))
+async fn speak(state: State<'_, AppState>, text: String, free_only: Option<bool>) -> CmdResult<serde_json::Value> {
+    let s = state.settings();
+    let free = free_only.unwrap_or(false) || s.voice_engine == "kostenlos";
+    let (audio, mime) = voice::speak_any(&s, &text, free).await.map_err(err)?;
+    Ok(serde_json::json!({"b64": base64::engine::general_purpose::STANDARD.encode(audio), "mime": mime}))
 }
 
 #[tauri::command]
-async fn transcribe(state: State<'_, AppState>, audio_b64: String, mime: String) -> CmdResult<String> {
+async fn transcribe(state: State<'_, AppState>, audio_b64: String, mime: String, pcm_b64: Option<String>) -> CmdResult<String> {
     let audio = base64::engine::general_purpose::STANDARD.decode(audio_b64).map_err(err)?;
-    voice::transcribe(&state.settings(), audio, &mime).await.map_err(err)
+    let pcm = pcm_b64.filter(|p| !p.is_empty()).map(|p| pcm_from_b64(&p)).transpose()?;
+    voice::transcribe_any(&state.settings(), audio, &mime, pcm).await.map_err(err)
 }
 
 #[tauri::command]
@@ -447,6 +450,12 @@ fn voice_enrolled(state: State<'_, AppState>) -> bool {
     voice_profile(&state).is_some()
 }
 
+/// ElevenLabs-Problem seit dem letzten Abholen (leer = alles gut)
+#[tauri::command]
+fn voice_problem() -> String {
+    voice::take_problem()
+}
+
 #[tauri::command]
 async fn list_voices(state: State<'_, AppState>) -> CmdResult<Vec<voice::Voice>> {
     voice::list_voices(&state.settings()).await.map_err(err)
@@ -465,6 +474,7 @@ fn get_settings(state: State<'_, AppState>) -> PublicSettings {
 #[tauri::command]
 fn save_settings(state: State<'_, AppState>, settings: Settings) -> CmdResult<PublicSettings> {
     let merged = state.settings().merge_from_ui(settings);
+    voice::reset_pause();
     merged.save(&state.settings_path).map_err(err)?;
     *state.settings.write().unwrap_or_else(|e| e.into_inner()) = merged.clone();
     Ok(merged.public())
@@ -677,6 +687,9 @@ fn main() {
         .setup(|app| {
             let data_dir = app.path().app_data_dir()?;
             std::fs::create_dir_all(&data_dir)?;
+            // Kostenlose Stimme und Spracherkennung als Ersatz für ElevenLabs bereitlegen (einmalig im Hintergrund)
+            nova_core::freistimme::set_dir(&data_dir);
+            nova_core::freistimme::ensure_installed();
             let settings_path = data_dir.join("settings.json");
             let settings = Arc::new(RwLock::new(Settings::load(&settings_path)));
             let db = Db::open(&data_dir.join("nova.db"))?;
@@ -887,6 +900,7 @@ fn main() {
             ui_ready,
             get_location,
             hear,
+            voice_problem,
             voice_check,
             voice_features,
             voice_enroll,
