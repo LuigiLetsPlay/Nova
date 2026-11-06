@@ -60,7 +60,62 @@ class Prefs(context: Context) {
         get() = str("pc_broadcast", "255.255.255.255")
         set(v) = put("pc_broadcast", v.trim())
 
-    val paired get() = pcHost.isNotEmpty() && pcToken.isNotEmpty()
+    val paired get() = pcToken.isNotEmpty()
+
+    /** Briefkasten-Server für die Fernverbindung (kommt vom PC) */
+    var relayUrl: String
+        get() = str("relay_url", "https://ntfy.sh")
+        set(v) = put("relay_url", v.trim())
+
+    /** Werkzeuge, die Handy und PC gemeinsam nutzen (Definitionen vom PC, JSON-Liste) */
+    var sharedTools: String
+        get() = str("shared_tools", "[]")
+        set(v) = put("shared_tools", v)
+
+    /** Was noch an den PC muss (Werkzeug-Aufrufe und Gesprächszeilen), JSON-Liste */
+    var outbox: String
+        get() = str("outbox", "[]")
+        set(v) = put("outbox", v)
+
+    /** Wann das Wissen vom PC zuletzt geholt wurde (ms) */
+    var snapshotAt: Long
+        get() = p.getLong("snapshot_at", 0)
+        set(v) = p.edit().putLong("snapshot_at", v).apply()
+
+    /** Kalender-Kopie vom PC (Text) */
+    var pcCalendar: String
+        get() = str("pc_calendar")
+        set(v) = put("pc_calendar", v)
+
+    /** "kostenlos" = Stimme und Spracherkennung des Handys, "elevenlabs" = ElevenLabs (kostet Credits) */
+    var voiceEngine: String
+        get() = str("voice_engine", "kostenlos")
+        set(v) = put("voice_engine", v)
+
+    /** Name der gewählten Android-Stimme (leer = automatisch die beste deutsche) */
+    var androidVoice: String
+        get() = str("android_voice")
+        set(v) = put("android_voice", v)
+
+    /** Nur auf die eingelernte Stimme hören */
+    var voiceLock: Boolean
+        get() = p.getBoolean("voice_lock", false)
+        set(v) = p.edit().putBoolean("voice_lock", v).apply()
+
+    /** Stimmprofil (Merkmale, JSON) */
+    var voicePrint: String
+        get() = str("voice_print")
+        set(v) = put("voice_print", v)
+
+    /** Auch bei ausgeschaltetem Bildschirm zuhören (kostet mehr Akku) */
+    var listenScreenOff: Boolean
+        get() = p.getBoolean("listen_screen_off", true)
+        set(v) = p.edit().putBoolean("listen_screen_off", v).apply()
+
+    /** Empfindlichkeit fürs Zuhören 1 (nur laut und nah) .. 5 (auch leise) */
+    var sensitivity: Int
+        get() = p.getInt("sensitivity", 3)
+        set(v) = p.edit().putInt("sensitivity", v.coerceIn(1, 5)).apply()
 
     /** Lebt Nova gerade hier? */
     var living: Boolean

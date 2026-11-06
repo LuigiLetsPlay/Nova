@@ -45,9 +45,14 @@ Alle Schlüssel und alles, was Nova über dich weiß, liegen **nur auf deinem PC
 ### Handy-App (Android)
 
 1. `Nova-Android.apk` aufs Handy laden und öffnen (Installation aus unbekannten Quellen erlauben).
-2. In der App „Berechtigungen erteilen“ antippen: Mikrofon, Über anderen Apps anzeigen, Benachrichtigungen, Akku nicht einschränken.
-3. Am PC zu Nova sagen: „Verbinde mein Handy“ (oder Einstellungen → Handy verbinden). Den sechsstelligen Code in der App eingeben und „Koppeln“ tippen. Handy und PC müssen im selben WLAN sein. Fragt Windows, ob Nova ins Netzwerk darf: für private Netzwerke zulassen.
+2. In der App „Berechtigungen erteilen“ antippen: Mikrofon, Über anderen Apps anzeigen, Benachrichtigungen, Akku nicht einschränken. Für Nachrichten zusätzlich „Zugriff auf Benachrichtigungen“ und „Kontakte erlauben“.
+3. Am PC zu Nova sagen: „Verbinde mein Handy“ (oder Einstellungen → Handy verbinden). Den sechsstelligen Code in der App eingeben und „Koppeln“ tippen. Zum Koppeln einmal im selben WLAN sein. Fragt Windows, ob Nova ins Netzwerk darf: für private Netzwerke zulassen.
 4. „Nova starten“. Schlüssel, Stimme und die MAC-Adresse des PCs kommen beim Koppeln automatisch vom PC.
+5. Optional: „Stimme einlernen“ (fünf Sätze), dann hört Nova nur noch auf dich.
+
+Unterwegs erreicht das Handy den PC über eine verschlüsselte Fernverbindung (ntfy.sh, Ende-zu-Ende mit AES-256 verschlüsselt). Gedächtnis, Listen und Kalender liegen am PC und sind von beiden Seiten aus dieselben; ist der PC aus, merkt sich das Handy Änderungen und gibt sie weiter, sobald er wieder da ist. Einschalten per Wake-on-LAN geht nur aus dem Heim-WLAN.
+
+Stimme: Standard ist kostenlos (beste deutsche Stimme des Geräts, Spracherkennung des Handys ab Android 13). ElevenLabs nur, wenn du es in den Einstellungen wählst.
 
 Symbol antippen = sprechen, gedrückt halten = App öffnen, ziehen = andere Ecke.
 

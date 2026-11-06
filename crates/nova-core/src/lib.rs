@@ -8,6 +8,7 @@ pub mod handy;
 pub mod hearing;
 pub mod link;
 pub mod memory;
+pub mod relay;
 pub mod scheduler;
 pub mod settings;
 pub mod tools;

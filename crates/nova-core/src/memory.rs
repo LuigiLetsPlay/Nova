@@ -174,9 +174,14 @@ impl Memory {
         let profile = self.profile().unwrap_or_default();
         if !profile.is_empty() {
             lines.push("Profil:".to_string());
-            for (k, v) in profile {
+            for (k, v) in profile.iter().filter(|(k, _)| !k.starts_with('_')) {
                 lines.push(format!("- {k}: {v}"));
             }
+        }
+        let lists = crate::tools::lists::summary(self);
+        if !lists.is_empty() {
+            lines.push("Listen:".to_string());
+            lines.push(lists);
         }
         if lines.is_empty() {
             "Du weißt noch nichts über ihn. Lerne ihn kennen.".to_string()

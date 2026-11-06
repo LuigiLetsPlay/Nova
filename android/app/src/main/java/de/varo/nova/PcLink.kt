@@ -12,8 +12,12 @@ import java.net.InetAddress
 import java.net.InetSocketAddress
 import java.net.Socket
 
-/** Verbindung zum PC im Heimnetz (Port 7341) und Wake-on-LAN. Alles blockierend – aus Dispatchers.IO aufrufen. */
-class PcLink(private val context: Context, private val prefs: Prefs) {
+/**
+ * Verbindung zum PC: zuerst direkt im Heimnetz (Port 7341, schnell, kostet nichts), sonst über die
+ * Fernverbindung (ntfy.sh, verschlüsselt, klappt überall). Wake-on-LAN geht nur im Heimnetz.
+ * Alles blockierend – aus Dispatchers.IO aufrufen.
+ */
+class PcLink(private val context: Context, private val prefs: Prefs, private val relay: RelayClient? = null) {
     /** Was am PC gerade los ist */
     enum class Reach { NOVA, PC_AN_NOVA_AUS, NICHT_ERREICHBAR }
 
@@ -29,6 +33,12 @@ class PcLink(private val context: Context, private val prefs: Prefs) {
             val mask = if (la.prefixLength == 0) 0L else (0xFFFFFFFFL shl (32 - la.prefixLength)) and 0xFFFFFFFFL
             val b = (ip or (mask.inv() and 0xFFFFFFFFL))
             "${(b shr 24) and 255}.${(b shr 16) and 255}.${(b shr 8) and 255}.${b and 255}"
+        }.getOrNull()
+
+        /** Eigene IP-Adresse des Handys im WLAN (für die Fehlersuche). */
+        fun ownIp(context: Context): String? = runCatching {
+            val cm = context.getSystemService(ConnectivityManager::class.java)
+            cm.getLinkProperties(cm.activeNetwork)?.linkAddresses?.firstOrNull { it.address is Inet4Address }?.address?.hostAddress
         }.getOrNull()
 
         /** Sucht Nova-PCs im WLAN per Rundruf. Gibt die IP-Adresse des ersten zurück, der antwortet. */
@@ -70,10 +80,42 @@ class PcLink(private val context: Context, private val prefs: Prefs) {
         }
     }
 
+    /** Über welchen Weg die letzte Anfrage lief: "wlan" oder "internet" */
+    @Volatile var lastRoute = ""
+        private set
+
     private fun url(path: String) = "http://${prefs.pcHost}:$PORT$path"
     private fun auth() = mapOf("Authorization" to "Bearer ${prefs.pcToken}")
 
-    /** Koppeln mit dem Code vom PC. Übernimmt Schlüssel und Einstellungen. */
+    private fun lan(method: String, path: String, body: JSONObject?, timeoutMs: Int): JSONObject {
+        if (prefs.pcHost.isEmpty()) throw ConnectException("keine PC-Adresse")
+        return Http.json(url(path), method, auth(), body, timeoutMs).also { lastRoute = "wlan" }
+    }
+
+    /**
+     * Anfrage an Nova am PC. [viaInternet] = darf die Fernverbindung benutzen, wenn das Heimnetz nicht klappt
+     * (sparsam einsetzen: ntfy.sh erlaubt nur begrenzt viele Nachrichten am Tag).
+     */
+    fun call(method: String, path: String, body: JSONObject? = null, timeoutMs: Int = 10_000, viaInternet: Boolean = true): JSONObject {
+        try {
+            return lan(method, path, body, timeoutMs)
+        } catch (e: HttpException) {
+            throw e
+        } catch (e: Exception) {
+            // PC-Adresse geändert? Einmal im WLAN neu suchen.
+            discover(context, 1200)?.let { (ip, _) ->
+                if (ip != prefs.pcHost) {
+                    prefs.pcHost = ip
+                    runCatching { return lan(method, path, body, timeoutMs) }
+                }
+            }
+            val r = relay
+            if (!viaInternet || r == null || !r.connected) throw e
+            return r.request(method, path, body, maxOf(timeoutMs, 15_000).toLong()).also { lastRoute = "internet" }
+        }
+    }
+
+    /** Koppeln mit dem Code vom PC (nur im Heimnetz). Übernimmt Schlüssel und Einstellungen. */
     fun pair(host: String, code: String) {
         val r = Http.json("http://$host:$PORT/koppeln", "POST", body = JSONObject().put("code", code.trim()), timeoutMs = 8000)
         prefs.pcHost = host
@@ -88,11 +130,14 @@ class PcLink(private val context: Context, private val prefs: Prefs) {
         r.optString("stt_model").takeIf { it.isNotEmpty() }?.let { prefs.sttModel = it }
         r.optString("language").takeIf { it.isNotEmpty() }?.let { prefs.language = it }
         r.optString("wake_word").takeIf { it.isNotEmpty() }?.let { prefs.wakeWord = it }
-        r.optString("mac").takeIf { it.isNotEmpty() }?.let { prefs.pcMac = it }
-        r.optString("broadcast").takeIf { it.isNotEmpty() }?.let { prefs.pcBroadcast = it }
+        applyCommon(r)
     }
 
-    data class Status(val ort: String, val since: Long, val notices: List<String>)
+    private fun applyCommon(r: JSONObject) {
+        r.optString("mac").takeIf { it.isNotEmpty() }?.let { prefs.pcMac = it }
+        r.optString("broadcast").takeIf { it.isNotEmpty() }?.let { prefs.pcBroadcast = it }
+        if (r.has("relay_url")) prefs.relayUrl = r.optString("relay_url")
+    }
 
     /** PC einschalten: Aufwach-Paket an alle sinnvollen Adressen. */
     fun wakePc() = wake(prefs.pcMac, prefs.pcBroadcast, listOfNotNull(wifiBroadcast(context), prefs.pcHost))
@@ -114,33 +159,22 @@ class PcLink(private val context: Context, private val prefs: Prefs) {
         }
     }
 
+    data class Status(val ort: String, val since: Long, val notices: List<String>)
+
     /** Wo lebt Nova laut PC? null = PC nicht erreichbar. */
-    fun status(): Status? = runCatching {
-        val r = Http.json(url("/status"), headers = auth(), timeoutMs = 3000)
-        r.optString("mac").takeIf { it.isNotEmpty() }?.let { prefs.pcMac = it }
-        r.optString("broadcast").takeIf { it.isNotEmpty() }?.let { prefs.pcBroadcast = it }
+    fun status(viaInternet: Boolean = false): Status? = runCatching {
+        val r = call("GET", "/status", timeoutMs = 3000, viaInternet = viaInternet)
+        applyCommon(r)
         val n = r.optJSONArray("nachrichten") ?: JSONArray()
         Status(r.optString("ort", "pc"), r.optLong("seit", 0), (0 until n.length()).map { n.getString(it) })
-    }.getOrElse { e ->
-        // IP-Adresse geändert? Einmal neu suchen.
-        if (e !is HttpException) discover(context, 1500)?.let { (ip, _) ->
-            if (ip != prefs.pcHost) {
-                prefs.pcHost = ip
-                return status()
-            }
-        }
-        null
-    }
+    }.getOrNull()
 
-    fun switchTo(ort: String, verlauf: JSONArray? = null): String {
-        val body = JSONObject().put("ort", ort)
-        if (verlauf != null) body.put("verlauf", verlauf)
-        return Http.json(url("/wechsel"), "POST", auth(), body, timeoutMs = 10_000).optString("antwort")
-    }
+    fun switchTo(ort: String): String =
+        call("POST", "/wechsel", JSONObject().put("ort", ort)).optString("antwort")
 
-    fun context(): JSONObject = Http.json(url("/kontext"), headers = auth(), timeoutMs = 8000)
+    fun context(viaInternet: Boolean = true): JSONObject = call("GET", "/kontext", timeoutMs = 8000, viaInternet = viaInternet)
 
     /** Auftrag an Nova am PC (dort mit allen PC-Werkzeugen). */
     fun task(text: String): String =
-        Http.json(url("/auftrag"), "POST", auth(), JSONObject().put("text", text), timeoutMs = 180_000).optString("antwort")
+        call("POST", "/auftrag", JSONObject().put("text", text), timeoutMs = 180_000).optString("antwort")
 }

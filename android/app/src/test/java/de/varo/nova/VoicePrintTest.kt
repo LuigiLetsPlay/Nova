@@ -1,0 +1,37 @@
+package de.varo.nova
+
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
+import org.junit.Test
+import kotlin.math.PI
+import kotlin.math.sin
+import kotlin.random.Random
+
+/** Grobe Plausibilität: eine "Stimme" (Grundton + Obertöne) wird wiedererkannt, eine deutlich andere nicht. */
+class VoicePrintTest {
+    private fun voice(f0: Double, formant: Double, seed: Int): ShortArray {
+        val r = Random(seed)
+        val n = Ear.RATE * 2
+        return ShortArray(n) { i ->
+            val t = i.toDouble() / Ear.RATE
+            val f = f0 * (1 + 0.03 * sin(2 * PI * 3 * t + seed))
+            var x = 0.0
+            for (h in 1..20) {
+                val hz = f * h
+                val gain = 1.0 / (1 + ((hz - formant) / 300).let { it * it })
+                x += gain * sin(2 * PI * hz * t)
+            }
+            val env = 0.6 + 0.4 * sin(2 * PI * 2 * t + seed)
+            (x * env * 3000 + r.nextGaussian() * 200).toInt().coerceIn(-32768, 32767).toShort()
+        }
+    }
+
+    private fun Random.nextGaussian(): Double = (1..6).sumOf { nextDouble() } - 3.0
+
+    @Test fun recognisesOwnVoiceOnly() {
+        val own = (1..5).map { VoicePrint.features(voice(110.0 + it, 700.0 + it * 10, it))!! }
+        val p = VoicePrint.enroll(own)
+        assertTrue(p.distance(VoicePrint.features(voice(112.0, 720.0, 42))!!) <= p.threshold)
+        assertFalse(p.distance(VoicePrint.features(voice(220.0, 1400.0, 7))!!) <= p.threshold)
+    }
+}

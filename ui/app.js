@@ -27,12 +27,11 @@ const ctx = canvas.getContext("2d");
 let level = 0;                    // 0..1 Lautstärke (Mikro oder Novas Stimme)
 let lvl = 0;                      // geglättet
 let spectrum = null;              // Frequenzdaten (Uint8Array) während Sprechen/Zuhören
-const RAYS = 72;
-const rayJitter = Array.from({ length: RAYS }, (_, i) => ({
-  len: 0.75 + ((Math.sin(i * 12.9898) * 43758.5453) % 1 + 1) % 1 * 0.5,   // feste Unregelmäßigkeit wie in der Skizze
-  ang: (((Math.sin(i * 78.233) * 12345.678) % 1) - 0.5) * 0.05,
-}));
-const rayLen = new Float32Array(RAYS);
+// Schallwelle: ein glatter Ring um die Augen, der sich nur bewegt, wenn wirklich jemand spricht
+const BANDS = 6;
+const bandLv = new Float32Array(BANDS);
+const BAND_PHASE = [0.3, 1.9, 4.1, 2.7, 5.2, 0.9];
+let waveGlow = 0;                 // 0 = unsichtbar, 1 = voll leuchtend
 
 const gaze = { x: 0, y: 0, tx: 0, ty: 0, until: 0 };
 let blinkQueue = [];              // geplante Blinzel-Zeitpunkte
@@ -113,37 +112,60 @@ function drawEyes(t) {
   const [r, g, b] = look.color.map(Math.round);
   const rgba = (a) => `rgba(${r},${g},${b},${a})`;
 
-  // --- Strahlenkranz ---
+  // --- Schallwelle ---
   const rcx = cxBase + gaze.x * U * 3, rcy = cyBase + gaze.y * U * 3;
-  const inner = 31 * U;
-  const thinkAngle = (t / 600) % (Math.PI * 2);
-  for (let i = 0; i < RAYS; i++) {
-    const a = (i / RAYS) * Math.PI * 2 - Math.PI / 2 + rayJitter[i].ang;
-    let want;
-    if ((state === "speaking" || state === "listening") && spectrum) {
-      // Spektrum spiegeln, damit der Kranz symmetrisch schwingt
-      const k = i < RAYS / 2 ? i : RAYS - 1 - i;
-      const bin = Math.floor((k / (RAYS / 2)) * spectrum.length * 0.6);
-      want = 2.5 + (spectrum[bin] / 255) * 15 + lvl * 6;
-    } else if (state === "thinking") {
-      let d = Math.abs(((a - thinkAngle + Math.PI * 3) % (Math.PI * 2)) - Math.PI);
-      want = 2.5 + Math.max(0, 1 - d / 0.9) * 9;
-    } else {
-      want = 2.2 + Math.sin(t / 1100 + i * 0.45) * 0.9 + lvl * 8;
+  const inner = 33 * U;
+  const active = state === "speaking" || state === "listening";
+  for (let j = 0; j < BANDS; j++) {
+    let want = 0;
+    if (active && spectrum) {
+      // logarithmisch verteilte Bänder über den Sprachbereich
+      const from = Math.floor(spectrum.length * 0.02 * Math.pow(1.8, j));
+      const to = Math.min(spectrum.length - 1, Math.floor(spectrum.length * 0.02 * Math.pow(1.8, j + 1)));
+      let sum = 0;
+      for (let k = from; k <= to; k++) sum += spectrum[k];
+      want = sum / Math.max(1, to - from + 1) / 255;
+    } else if (active) {
+      want = lvl * (0.9 - j * 0.1);
     }
-    want *= rayJitter[i].len;
-    rayLen[i] += (want - rayLen[i]) * 0.3;
-    const L = rayLen[i] * U;
-    const r0 = inner + Math.sin(t / 1500 + i) * 0.4 * U;
-    const x0 = rcx + Math.cos(a) * r0, y0 = rcy + Math.sin(a) * r0;
-    const x1 = rcx + Math.cos(a) * (r0 + L), y1 = rcy + Math.sin(a) * (r0 + L);
-    ctx.strokeStyle = rgba(Math.min(0.9, 0.22 + rayLen[i] / 22));
-    ctx.lineWidth = 0.75 * U;
-    ctx.lineCap = "round";
+    bandLv[j] += (want - bandLv[j]) * (want > bandLv[j] ? 0.35 : 0.12);
+  }
+  const energy = bandLv.reduce((x, y) => x + y, 0) / BANDS;
+  // Ruhe: kaum sichtbar. Zuhören: leuchtet erst auf, wenn er dich wirklich hört.
+  const wantGlow = state === "thinking" ? 0.45 : active ? Math.min(1, 0.08 + energy * 2.2) : 0.06;
+  waveGlow += (wantGlow - waveGlow) * 0.08;
+  const N = 160;
+  for (let layer = 2; layer >= 0; layer--) {
+    const dir = layer % 2 ? -1 : 1;
     ctx.beginPath();
-    ctx.moveTo(x0, y0);
-    ctx.lineTo(x1, y1);
+    for (let k = 0; k <= N; k++) {
+      const a = (k / N) * Math.PI * 2;
+      let d = 0;
+      for (let j = 0; j < BANDS; j++) {
+        d += bandLv[j] * Math.sin(a * (j + 2) + dir * t / (700 + j * 180) + BAND_PHASE[j] + layer);
+      }
+      const r = inner + layer * 1.8 * U + d * U * (5.5 - layer * 1.4) + Math.sin(t / 1800 + a * 2) * 0.25 * U;
+      const x = rcx + Math.cos(a) * r, y = rcy + Math.sin(a) * r;
+      if (k === 0) ctx.moveTo(x, y); else ctx.lineTo(x, y);
+    }
+    ctx.closePath();
+    ctx.lineWidth = (layer === 0 ? 0.7 : 0.4) * U;
+    ctx.strokeStyle = rgba(waveGlow * (layer === 0 ? 0.95 : 0.4 - layer * 0.1));
+    ctx.shadowColor = rgba(waveGlow * 0.8);
+    ctx.shadowBlur = layer === 0 ? 4 * U * waveGlow : 0;
     ctx.stroke();
+  }
+  ctx.shadowBlur = 0;
+  if (state === "thinking") {
+    // Nachdenken: ein Lichtpunkt läuft sanft um den Ring
+    const a0 = (t / 520) % (Math.PI * 2);
+    for (let i = 0; i < 18; i++) {
+      ctx.beginPath();
+      ctx.arc(rcx, rcy, inner, a0 - i * 0.05, a0 - i * 0.05 + 0.05);
+      ctx.lineWidth = 0.9 * U;
+      ctx.strokeStyle = rgba(0.85 * (1 - i / 18));
+      ctx.stroke();
+    }
   }
 
   // --- Augen ---
@@ -547,6 +569,11 @@ function ensureAudioCtx() {
 
 async function say(text) {
   setState("speaking");
+  if (!settings || settings.voice_engine !== "elevenlabs") {
+    await speakFallback(text);
+    setState("idle");
+    return;
+  }
   try {
     const b64 = await invoke("speak", { text });
     await playMp3(b64);
@@ -596,13 +623,30 @@ function playMp3(b64) {
   });
 }
 
+// Beste kostenlose deutsche Stimme: neuronale („Natural“/„Online“) vor den alten Windows-Stimmen, männlich bevorzugt.
+function bestVoice() {
+  const de = speechSynthesis.getVoices().filter((v) => v.lang && v.lang.toLowerCase().startsWith("de"));
+  const score = (v) => {
+    const n = v.name.toLowerCase();
+    let s = 0;
+    if (n.includes("natural")) s += 10;
+    if (n.includes("online")) s += 4;
+    if (/(conrad|florian|killian|ralf|stefan)/.test(n)) s += 3;
+    if (v.lang.toLowerCase() === "de-de") s += 1;
+    return s;
+  };
+  return de.sort((a, b) => score(b) - score(a))[0];
+}
+if ("speechSynthesis" in window) speechSynthesis.getVoices();
+
 function speakFallback(text) {
   return new Promise((resolve) => {
     if (!("speechSynthesis" in window)) return resolve();
     const u = new SpeechSynthesisUtterance(text);
     u.lang = "de-DE";
-    const voice = speechSynthesis.getVoices().find((v) => v.lang && v.lang.startsWith("de"));
+    const voice = bestVoice();
     if (voice) u.voice = voice;
+    u.rate = 1.05;
     const pulse = fakeLevel();
     u.onend = u.onerror = () => { clearInterval(pulse); level = 0; resolve(); };
     speechSynthesis.speak(u);
@@ -830,6 +874,7 @@ $("#settings-form").addEventListener("submit", async (e) => {
     discord_bot_token: f.discord_bot_token.value,
     discord_user_id: f.discord_user_id.value.trim(),
     elevenlabs_voice_id: f.elevenlabs_voice_id.value.trim(),
+    voice_engine: f.voice_engine.value,
     listen_mode: f.listen_mode.value,
     wake_word: f.wake_word.value.trim().toLowerCase() || "nova",
     water_interval_min: num("water_interval_min"),
@@ -888,10 +933,25 @@ listen("nova-control", (e) => {
 listen("nova-stopped", () => toast("Gestoppt.", 2500));
 
 // Nova lebt entweder hier am PC oder auf dem Handy
-let novaWhere = "pc";
+let novaWhere = null;
 function setLocation(where) {
+  const was = novaWhere;
   novaWhere = where;
-  app.classList.toggle("away", where === "handy");
+  // Umzug sichtbar machen: zum Handy gleitet Nova nach unten weg, vom Handy kommt er von oben herein
+  if (was && was !== where) {
+    app.classList.remove("arriving", "leaving");
+    void app.offsetWidth;
+    if (where === "handy") {
+      app.classList.add("leaving");
+      setTimeout(() => { app.classList.remove("leaving"); app.classList.toggle("away", novaWhere === "handy"); }, 700);
+    } else {
+      app.classList.remove("away");
+      app.classList.add("arriving");
+      setTimeout(() => app.classList.remove("arriving"), 900);
+    }
+  } else {
+    app.classList.toggle("away", where === "handy");
+  }
   statusEl.textContent = where === "handy" ? "auf deinem Handy · „Nova switch PC“" : STATUS[state]();
 }
 listen("nova-location", (e) => setLocation(e.payload));

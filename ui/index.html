@@ -61,6 +61,12 @@
         <label class="check"><input type="checkbox" name="fallbacks" /> Ersatzmodell, falls eine Anfrage abgelehnt wird</label>
 
         <h3>Stimme &amp; Zuhören</h3>
+        <label>Stimme
+          <select name="voice_engine">
+            <option value="kostenlos">Kostenlos (beste Windows-Stimme, keine Credits)</option>
+            <option value="elevenlabs">ElevenLabs (verbraucht Credits)</option>
+          </select>
+        </label>
         <label>ElevenLabs API-Schlüssel <input name="elevenlabs_api_key" type="password" autocomplete="off" /></label>
         <div class="row">
           <label>Stimmen-ID <input name="elevenlabs_voice_id" /></label>

@@ -240,6 +240,11 @@ impl Brain {
         }
     }
 
+    /// Die Werkzeuge (z. B. für die Handy-App, die Gedächtnis und Kalender mitbenutzt).
+    pub fn registry(&self) -> &Registry {
+        &self.registry
+    }
+
     /// Schaltet Computer Use ein (Bildschirm sehen, Maus und Tastatur).
     pub fn with_computer(mut self, driver: Arc<dyn ComputerDriver>) -> Self {
         self.computer = Some(driver);

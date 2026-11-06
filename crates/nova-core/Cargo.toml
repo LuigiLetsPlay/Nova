@@ -22,6 +22,8 @@ base64 = "0.22"
 unicode-normalization = "0.1"
 getrandom = "0.2"
 netdev = "0.47.0"
+aes-gcm = "0.10"
+sha2 = "0.10"
 
 [dev-dependencies]
 tempfile = "3"

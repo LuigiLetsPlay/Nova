@@ -174,3 +174,16 @@ body.compact .settings { width: 100%; }
 @media (max-width: 860px) {
   .card, .card.wide { width: min(92vw, 360px); }
 }
+
+/* Umzug zwischen Handy und PC */
+@keyframes nova-leave {
+  0%   { transform: translateY(0) scale(1); opacity: 1; filter: blur(0); }
+  100% { transform: translateY(45%) scale(0.85); opacity: 0; filter: blur(6px); }
+}
+@keyframes nova-arrive {
+  0%   { transform: translateY(-60%) scale(0.9); opacity: 0; filter: blur(6px); }
+  70%  { transform: translateY(4%) scale(1.01); opacity: 1; filter: blur(0); }
+  100% { transform: translateY(0) scale(1); opacity: 1; }
+}
+.app.leaving { animation: nova-leave 0.7s cubic-bezier(0.55, 0, 0.8, 0.4) forwards; }
+.app.arriving { animation: nova-arrive 0.85s cubic-bezier(0.2, 0.9, 0.3, 1) both; }

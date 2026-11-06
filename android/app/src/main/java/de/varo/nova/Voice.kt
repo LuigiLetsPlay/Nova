@@ -1,38 +1,73 @@
 package de.varo.nova
 
 import android.content.Context
+import android.content.Intent
 import android.media.AudioAttributes
 import android.media.AudioFocusRequest
+import android.media.AudioFormat
 import android.media.AudioManager
 import android.media.MediaPlayer
+import android.os.Build
+import android.os.Bundle
+import android.os.ParcelFileDescriptor
+import android.speech.RecognitionListener
+import android.speech.RecognizerIntent
+import android.speech.SpeechRecognizer
 import android.speech.tts.TextToSpeech
 import android.speech.tts.UtteranceProgressListener
+import android.speech.tts.Voice as TtsVoice
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import org.json.JSONObject
 import java.io.ByteArrayOutputStream
 import java.io.File
+import java.io.FileOutputStream
 import java.net.URLEncoder
+import java.nio.ByteBuffer
+import java.nio.ByteOrder
 import java.util.Locale
 import java.util.UUID
 
-/** Novas Stimme (ElevenLabs, sonst die Android-Stimme) und Spracherkennung (ElevenLabs). */
+/**
+ * Novas Stimme und Ohren.
+ * Kostenlos (Standard): Sprechen mit der besten deutschen Android-Stimme, Verstehen mit der Spracherkennung des
+ * Handys (Google, wenn möglich direkt auf dem Gerät). ElevenLabs nur, wenn du es einstellst – das kostet Credits.
+ */
 class Voice(private val context: Context, private val prefs: Prefs) {
     private val audio = context.getSystemService(Context.AUDIO_SERVICE) as AudioManager
     private var player: MediaPlayer? = null
     private var playing: CompletableDeferred<Unit>? = null
     private var tts: TextToSpeech? = null
-    private var ttsReady = false
+    @Volatile private var ttsReady = false
 
     init {
         tts = TextToSpeech(context) { status ->
             if (status == TextToSpeech.SUCCESS) {
-                tts?.language = Locale.GERMAN
+                tts?.language = Locale.GERMANY
+                pickVoice()
                 ttsReady = true
             }
         }
+    }
+
+    /** Deutsche Stimmen des Handys, beste zuerst. */
+    fun germanVoices(): List<TtsVoice> {
+        val all = runCatching { tts?.voices?.toList() }.getOrNull() ?: return emptyList()
+        return all.filter { it.locale.language == "de" && !it.features.contains(TextToSpeech.Engine.KEY_FEATURE_NOT_INSTALLED) }
+            .sortedByDescending { v ->
+                v.quality + (if (v.locale.country == "DE") 50 else 0) + (if (!v.isNetworkConnectionRequired) 20 else 0)
+            }
+    }
+
+    fun pickVoice() {
+        val engine = tts ?: return
+        val voices = germanVoices()
+        val chosen = voices.firstOrNull { it.name == prefs.androidVoice } ?: voices.firstOrNull()
+        chosen?.let { engine.voice = it }
+        engine.setSpeechRate(1.05f)
     }
 
     private val focus = AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN_TRANSIENT_MAY_DUCK)
@@ -44,9 +79,8 @@ class Voice(private val context: Context, private val prefs: Prefs) {
     /** Spricht den Text und kehrt zurück, wenn er fertig ist (oder `stop()` gerufen wurde). */
     suspend fun speak(text: String) {
         if (text.isBlank()) return
-        val mp3 = if (prefs.elevenKey.isNotEmpty()) {
-            withContext(Dispatchers.IO) { runCatching { elevenTts(text) }.getOrNull() }
-        } else null
+        val premium = prefs.voiceEngine == "elevenlabs" && prefs.elevenKey.isNotEmpty()
+        val mp3 = if (premium) withContext(Dispatchers.IO) { runCatching { elevenTts(text) }.getOrNull() } else null
         audio.requestAudioFocus(focus)
         try {
             if (mp3 != null) playMp3(mp3) else androidTts(text)
@@ -108,6 +142,7 @@ class Voice(private val context: Context, private val prefs: Prefs) {
 
     private suspend fun androidTts(text: String) {
         val engine = tts ?: return
+        if (!ttsReady) withTimeoutOrNull(3000) { while (!ttsReady) kotlinx.coroutines.delay(100) }
         if (!ttsReady) return
         val done = CompletableDeferred<Unit>()
         playing = done
@@ -116,14 +151,83 @@ class Voice(private val context: Context, private val prefs: Prefs) {
             override fun onStart(utteranceId: String?) {}
             override fun onDone(utteranceId: String?) { done.complete(Unit) }
             @Deprecated("alt") override fun onError(utteranceId: String?) { done.complete(Unit) }
+            override fun onError(utteranceId: String?, errorCode: Int) { done.complete(Unit) }
         })
-        engine.speak(text, TextToSpeech.QUEUE_FLUSH, null, id)
-        done.await()
+        val params = Bundle().apply { putInt(TextToSpeech.Engine.KEY_PARAM_STREAM, AudioManager.STREAM_MUSIC) }
+        engine.speak(text, TextToSpeech.QUEUE_FLUSH, params, id)
+        withTimeoutOrNull(60_000) { done.await() }
     }
 
-    /** WAV (16 kHz, mono) -> Text. */
-    fun transcribe(wav: ByteArray): String {
-        if (prefs.elevenKey.isEmpty()) throw IllegalStateException("Kein ElevenLabs-Schlüssel für die Spracherkennung")
+    // ------------------------------------------------------------------ Verstehen
+
+    /** Satz -> Text. Kostenlos über die Spracherkennung des Handys, sonst (oder als Ersatz) ElevenLabs. */
+    suspend fun transcribe(u: Utterance): String {
+        val premium = prefs.voiceEngine == "elevenlabs" && prefs.elevenKey.isNotEmpty()
+        if (!premium && Build.VERSION.SDK_INT >= 33 && SpeechRecognizer.isRecognitionAvailable(context)) {
+            val onDevice = SpeechRecognizer.isOnDeviceRecognitionAvailable(context)
+            val text = (if (onDevice) runCatching { androidStt(u, true) }.getOrNull() else null)
+                ?: runCatching { androidStt(u, false) }.getOrNull()
+            if (text != null) return text
+        }
+        if (prefs.elevenKey.isEmpty()) {
+            if (Build.VERSION.SDK_INT < 33) throw IllegalStateException("Kostenlose Spracherkennung braucht Android 13 oder neuer")
+            return ""
+        }
+        return withContext(Dispatchers.IO) { elevenStt(u.wav()) }
+    }
+
+    /** Die eigene Aufnahme an die Android-Spracherkennung geben (ab Android 13). null = ging nicht. */
+    private suspend fun androidStt(u: Utterance, onDevice: Boolean): String? {
+        if (Build.VERSION.SDK_INT < 33) return null
+        val pipe = ParcelFileDescriptor.createPipe()
+        // Aufnahme in die Leitung schreiben (+ etwas Stille, damit die Erkennung das Ende sicher merkt)
+        Thread {
+            runCatching {
+                FileOutputStream(pipe[1].fileDescriptor).use { out ->
+                    val bb = ByteBuffer.allocate(u.pcm.size * 2 + Ear.RATE).order(ByteOrder.LITTLE_ENDIAN)
+                    u.pcm.forEach { bb.putShort(it) }
+                    out.write(bb.array())
+                }
+            }
+            runCatching { pipe[1].close() }
+        }.start()
+        val result = CompletableDeferred<String?>()
+        val recognizer = withContext(Dispatchers.Main) {
+            val r = if (onDevice) SpeechRecognizer.createOnDeviceSpeechRecognizer(context)
+            else SpeechRecognizer.createSpeechRecognizer(context)
+            r.setRecognitionListener(object : RecognitionListener {
+                override fun onResults(results: Bundle?) {
+                    result.complete(results?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)?.firstOrNull() ?: "")
+                }
+                override fun onError(error: Int) {
+                    result.complete(if (error == SpeechRecognizer.ERROR_NO_MATCH || error == SpeechRecognizer.ERROR_SPEECH_TIMEOUT) "" else null)
+                }
+                override fun onReadyForSpeech(params: Bundle?) {}
+                override fun onBeginningOfSpeech() {}
+                override fun onRmsChanged(rmsdB: Float) {}
+                override fun onBufferReceived(buffer: ByteArray?) {}
+                override fun onEndOfSpeech() {}
+                override fun onPartialResults(partialResults: Bundle?) {}
+                override fun onEvent(eventType: Int, params: Bundle?) {}
+            })
+            val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH)
+                .putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
+                .putExtra(RecognizerIntent.EXTRA_LANGUAGE, "de-DE")
+                .putExtra(RecognizerIntent.EXTRA_PREFER_OFFLINE, true)
+                .putExtra(RecognizerIntent.EXTRA_AUDIO_SOURCE, pipe[0])
+                .putExtra(RecognizerIntent.EXTRA_AUDIO_SOURCE_CHANNEL_COUNT, 1)
+                .putExtra(RecognizerIntent.EXTRA_AUDIO_SOURCE_ENCODING, AudioFormat.ENCODING_PCM_16BIT)
+                .putExtra(RecognizerIntent.EXTRA_AUDIO_SOURCE_SAMPLING_RATE, Ear.RATE)
+            r.startListening(intent)
+            r
+        }
+        val text = withTimeoutOrNull(15_000) { result.await() }
+        withContext(Dispatchers.Main) { runCatching { recognizer.destroy() } }
+        runCatching { pipe[0].close() }
+        return text?.trim()
+    }
+
+    private fun elevenStt(wav: ByteArray): String {
         val boundary = "nova" + UUID.randomUUID().toString().replace("-", "")
         val out = ByteArrayOutputStream()
         fun field(name: String, value: String) {

@@ -19,8 +19,10 @@ import android.widget.Button
 import android.widget.EditText
 import android.widget.LinearLayout
 import android.widget.ScrollView
+import android.widget.SeekBar
 import android.widget.Switch
 import android.widget.TextView
+import kotlinx.coroutines.runBlocking
 import kotlin.concurrent.thread
 
 /** Einrichtung: Berechtigungen, Koppeln mit dem PC, Schlüssel, Nova starten. */
@@ -30,6 +32,20 @@ class MainActivity : Activity() {
     private lateinit var permInfo: TextView
     private lateinit var pairInfo: TextView
     private lateinit var startBtn: Button
+    private var voice: Voice? = null
+    @Volatile private var enrolling = false
+
+    private fun reloadService() {
+        if (NovaService.running) NovaService.start(this, NovaService.ACTION_RELOAD)
+    }
+
+    @SuppressLint("UseSwitchCompatOrMaterialCode")
+    private fun switch(s: String, on: Boolean, change: (Boolean) -> Unit) = Switch(this).apply {
+        text = s; setTextColor(Color.rgb(230, 237, 243)); textSize = 15f
+        isChecked = on
+        setPadding(0, dp(8f), 0, dp(8f))
+        setOnCheckedChangeListener { _, v -> change(v); reloadService() }
+    }
 
     private fun dp(v: Float) = TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_DIP, v, resources.displayMetrics).toInt()
 
@@ -87,7 +103,7 @@ class MainActivity : Activity() {
         col.addView(button("Berechtigungen erteilen") { askPermissions() })
 
         col.addView(heading("2  MIT DEM PC KOPPELN"))
-        col.addView(text("Am PC zu Nova sagen: „Verbinde mein Handy“ (oder Einstellungen → Handy verbinden). Den Code hier eingeben. Handy und PC müssen im selben WLAN sein.", 14f, Color.rgb(139, 148, 158)))
+        col.addView(text("Am PC zu Nova sagen: „Verbinde mein Handy“ (oder Einstellungen → Handy verbinden). Den Code hier eingeben. Zum Koppeln einmal im selben WLAN sein, danach findet Nova den PC auch unterwegs übers Internet.", 14f, Color.rgb(139, 148, 158)))
         val code = field("Code vom PC (6 Ziffern)", number = true)
         val host = field("IP-Adresse des PCs (leer = automatisch suchen)", prefs.pcHost)
         col.addView(code); col.addView(host)
@@ -101,13 +117,66 @@ class MainActivity : Activity() {
         col.addView(diag)
 
         col.addView(heading("3  ZUHÖREN"))
-        val always = Switch(this).apply {
-            text = "Immer zuhören (auf „Nova“). Aus = nur nach Tippen aufs Symbol."
-            setTextColor(Color.rgb(230, 237, 243)); textSize = 15f
-            isChecked = prefs.listenMode == "immer"
-            setOnCheckedChangeListener { _, on -> prefs.listenMode = if (on) "immer" else "tippen" }
+        col.addView(switch("Immer zuhören (auf „Nova“). Aus = nur nach Tippen aufs Symbol.", prefs.listenMode == "immer") {
+            prefs.listenMode = if (it) "immer" else "tippen"
+        })
+        col.addView(switch("Auch bei ausgeschaltetem Bildschirm zuhören (aus = spart Akku)", prefs.listenScreenOff) {
+            prefs.listenScreenOff = it
+        })
+        val sensLabel = text("", 14f, Color.rgb(139, 148, 158))
+        fun sensText(v: Int) = "Empfindlichkeit: $v von 5 " + when (v) {
+            1 -> "(nur laut und nah)"; 2 -> "(eher unempfindlich)"; 4 -> "(empfindlich)"; 5 -> "(sehr empfindlich, auch leise)"; else -> "(normal)"
         }
-        col.addView(always)
+        sensLabel.text = sensText(prefs.sensitivity)
+        col.addView(sensLabel)
+        col.addView(SeekBar(this).apply {
+            max = 4; progress = prefs.sensitivity - 1
+            setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
+                override fun onProgressChanged(sb: SeekBar?, p: Int, user: Boolean) { sensLabel.text = sensText(p + 1) }
+                override fun onStartTrackingTouch(sb: SeekBar?) {}
+                override fun onStopTrackingTouch(sb: SeekBar?) { prefs.sensitivity = progress + 1; reloadService() }
+            })
+        })
+
+        col.addView(heading("4  NUR MEINE STIMME"))
+        col.addView(text("Nova lernt deine Stimme mit fünf kurzen Sätzen und reagiert danach nur noch auf dich. Das ist ein Komfort-Schutz, kein Passwort: eine sehr ähnliche Stimme kann durchrutschen.", 14f, Color.rgb(139, 148, 158)))
+        val enrollInfo = text(if (prefs.voicePrint.isNotEmpty()) "Deine Stimme ist eingelernt." else "Noch nicht eingelernt.", 14f, Color.rgb(139, 148, 158))
+        lateinit var lockSwitch: Switch
+        col.addView(button("Stimme einlernen") { enroll(enrollInfo) { lockSwitch.isEnabled = true; lockSwitch.isChecked = true } })
+        col.addView(enrollInfo)
+        lockSwitch = switch("Nur auf meine Stimme hören", prefs.voiceLock && prefs.voicePrint.isNotEmpty()) { prefs.voiceLock = it }
+        lockSwitch.isEnabled = prefs.voicePrint.isNotEmpty()
+        col.addView(lockSwitch)
+
+        col.addView(heading("5  NOVAS STIMME"))
+        val voiceInfo = text("", 14f, Color.rgb(139, 148, 158))
+        fun voiceText() = if (prefs.voiceEngine == "elevenlabs") "ElevenLabs (kostet Credits)."
+            else "Kostenlose Handy-Stimme: ${prefs.androidVoice.ifEmpty { "beste deutsche" }}. Bessere Stimmen: Einstellungen → Sprachausgabe → Google → Sprachdaten installieren."
+        voiceInfo.text = voiceText()
+        col.addView(voiceInfo)
+        col.addView(button("Andere Stimme probieren") {
+            val v = voice ?: Voice(this, prefs).also { voice = it }
+            val list = v.germanVoices()
+            if (list.isEmpty()) { voiceInfo.text = "Noch keine deutsche Stimme bereit, gleich nochmal tippen."; return@button }
+            val i = list.indexOfFirst { it.name == prefs.androidVoice }
+            prefs.androidVoice = list[(i + 1) % list.size].name
+            prefs.voiceEngine = "kostenlos"
+            v.pickVoice()
+            voiceInfo.text = voiceText() + " (${(i + 1) % list.size + 1} von ${list.size})"
+            thread { runBlocking { v.speak("Hallo ${prefs.userName}, so klinge ich jetzt.") } }
+            reloadService()
+        })
+        col.addView(switch("ElevenLabs statt kostenloser Stimme (verbraucht Credits)", prefs.voiceEngine == "elevenlabs") {
+            prefs.voiceEngine = if (it) "elevenlabs" else "kostenlos"
+            voiceInfo.text = voiceText()
+        })
+
+        col.addView(heading("6  NACHRICHTEN"))
+        col.addView(text("Damit Nova WhatsApp, Discord, Telegram & Co. vorlesen und darauf antworten kann (wie eine Smartwatch), braucht er Zugriff auf Benachrichtigungen. Für neue WhatsApps an jemanden braucht er deine Kontakte.", 14f, Color.rgb(139, 148, 158)))
+        col.addView(button("Zugriff auf Benachrichtigungen") {
+            startActivity(Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS))
+        })
+        col.addView(button("Kontakte erlauben") { requestPermissions(arrayOf(Manifest.permission.READ_CONTACTS), 2) })
 
         col.addView(heading("SCHLÜSSEL (KOMMEN BEIM KOPPELN VOM PC)"))
         val anth = field(if (prefs.anthropicKey.isNotEmpty()) "Claude-Schlüssel gespeichert" else "Claude API-Schlüssel", secret = true)
@@ -127,6 +196,11 @@ class MainActivity : Activity() {
         setContentView(ScrollView(this).apply { setBackgroundColor(Color.rgb(2, 3, 5)); addView(col) })
     }
 
+    override fun onDestroy() {
+        voice?.release()
+        super.onDestroy()
+    }
+
     override fun onResume() {
         super.onResume()
         refresh()
@@ -142,6 +216,8 @@ class MainActivity : Activity() {
         if (Build.VERSION.SDK_INT >= 33 && checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) missing += "Benachrichtigungen"
         val pm = getSystemService(PowerManager::class.java)
         if (!pm.isIgnoringBatteryOptimizations(packageName)) missing += "Akku nicht einschränken"
+        if (!Messages.isEnabled(this)) missing += "Benachrichtigungen lesen (für Nachrichten)"
+        if (checkSelfPermission(Manifest.permission.READ_CONTACTS) != PackageManager.PERMISSION_GRANTED) missing += "Kontakte (für WhatsApp)"
         permInfo.text = if (missing.isEmpty()) "Alles erteilt." else "Fehlt noch: ${missing.joinToString(", ")}"
         if (pairInfo.text.isNullOrEmpty()) {
             pairInfo.text = if (prefs.paired) "Gekoppelt mit ${prefs.pcName} (${prefs.pcHost})." else "Noch nicht gekoppelt."
@@ -185,19 +261,86 @@ class MainActivity : Activity() {
     @SuppressLint("SetTextI18n")
     private fun testPc(out: TextView) {
         if (!prefs.paired) { out.text = "Erst koppeln."; return }
-        out.text = "Prüfe ${prefs.pcHost} …"
+        out.text = "Prüfe Heimnetz und Internet …"
         thread {
-            val link = PcLink(this, prefs)
-            val st = link.status()
-            val msg = when {
-                st != null -> "Alles gut: Nova am PC antwortet (${prefs.pcHost}). Nova lebt gerade ${if (st.ort == "pc") "am PC" else "auf dem Handy"}.\nMAC fürs Einschalten: ${prefs.pcMac.ifEmpty { "unbekannt" }}"
-                else -> when (link.probe()) {
-                    PcLink.Reach.PC_AN_NOVA_AUS -> "Der PC ist an, aber Nova läuft dort nicht. Nova am PC starten."
-                    PcLink.Reach.NOVA -> "Nova am PC lehnt das Handy ab. Bitte neu koppeln."
-                    PcLink.Reach.NICHT_ERREICHBAR -> "Der PC antwortet nicht (${prefs.pcHost}). Entweder ist er aus, oder die Windows-Firewall blockt: Am PC in Nova unter Einstellungen → Handy „Firewall & Einschalten einrichten“ klicken und mit Ja bestätigen."
+            val lan = PcLink(this, prefs)
+            val own = PcLink.ownIp(this) ?: "kein WLAN"
+            val st = lan.status(viaInternet = false)
+            val sb = StringBuilder("Handy: $own · PC: ${prefs.pcHost.ifEmpty { "?" }}\n")
+            if (st != null) {
+                sb.append("Heimnetz: ✓ Nova am PC antwortet. Nova lebt gerade ${if (st.ort == "pc") "am PC" else "auf dem Handy"}.\n")
+            } else {
+                sb.append("Heimnetz: ✗ ").append(when (lan.probe()) {
+                    PcLink.Reach.PC_AN_NOVA_AUS -> "PC ist an, aber Nova läuft dort nicht."
+                    PcLink.Reach.NOVA -> "Nova am PC lehnt das Handy ab, bitte neu koppeln."
+                    PcLink.Reach.NICHT_ERREICHBAR -> "keine Antwort (PC aus, anderes Netz oder Firewall)."
+                }).append("\n")
+                if (prefs.relayUrl.isEmpty()) {
+                    sb.append("Internet: aus (am PC keine Fernverbindung eingestellt).")
+                } else {
+                    val relay = RelayClient(prefs) {}
+                    relay.start()
+                    var waited = 0
+                    while (!relay.connected && waited < 8000) { Thread.sleep(250); waited += 250 }
+                    val inet = if (relay.connected) PcLink(this, prefs, relay).status(viaInternet = true) else null
+                    relay.stop()
+                    sb.append(when {
+                        inet != null -> "Internet: ✓ Nova am PC antwortet übers Internet. Unterwegs klappt alles außer Einschalten (das geht nur im Heim-WLAN)."
+                        !relay.connected -> "Internet: ✗ Die Fernverbindung ist nicht erreichbar."
+                        else -> "Internet: ✗ Keine Antwort. Ist der PC an und läuft Nova dort (Version 0.8)?"
+                    })
                 }
             }
-            runOnUiThread { out.text = msg }
+            sb.append("\nMAC fürs Einschalten: ${prefs.pcMac.ifEmpty { "unbekannt" }}")
+            runOnUiThread { out.text = sb.toString() }
+        }
+    }
+
+    /** Fünf Sätze aufnehmen und daraus das Stimmprofil bauen. */
+    @SuppressLint("SetTextI18n")
+    private fun enroll(info: TextView, done: () -> Unit) {
+        if (enrolling) return
+        if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
+            askPermissions(); return
+        }
+        enrolling = true
+        val wasRunning = NovaService.running
+        if (wasRunning) NovaService.start(this, NovaService.ACTION_STOP) // Mikrofon freigeben
+        val sentences = listOf(
+            "Nova, wie wird das Wetter morgen?",
+            "Nova, setz Milch auf meine Einkaufsliste.",
+            "Nova, schalte bitte meinen PC ein.",
+            "Nova, was steht heute in meinem Kalender?",
+            "Nova, erinnere mich in zehn Minuten an die Wäsche.",
+        )
+        thread {
+            val samples = ArrayList<DoubleArray>()
+            val ear = Ear({})
+            ear.sensitivity = prefs.sensitivity
+            Thread.sleep(if (wasRunning) 1200 else 200)
+            var tries = 0
+            while (samples.size < sentences.size && tries < 10) {
+                tries++
+                val s = sentences[samples.size]
+                runOnUiThread { info.text = "Satz ${samples.size + 1} von ${sentences.size}, bitte normal sprechen:\n„$s“" }
+                val u = runCatching { runBlocking { ear.record(8000) { isFinishing } } }.getOrNull()
+                val f = u?.let { VoicePrint.features(it.pcm) }
+                if (f == null) {
+                    runOnUiThread { info.text = "Nichts gehört, nochmal:\n„$s“" }
+                    Thread.sleep(1200)
+                } else samples += f
+            }
+            val msg = if (samples.size >= 3) {
+                prefs.voicePrint = VoicePrint.enroll(samples).toJson()
+                prefs.voiceLock = true
+                "Fertig: Nova kennt jetzt deine Stimme und hört nur noch auf dich."
+            } else "Hat nicht geklappt, bitte in ruhiger Umgebung nochmal versuchen."
+            runOnUiThread {
+                info.text = msg
+                enrolling = false
+                if (samples.size >= 3) done()
+                if (wasRunning) NovaService.start(this)
+            }
         }
     }
 

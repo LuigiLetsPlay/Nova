@@ -10,7 +10,6 @@ import android.content.Intent
 import android.content.pm.ServiceInfo
 import android.net.ConnectivityManager
 import android.net.NetworkCapabilities
-import android.net.wifi.WifiManager
 import android.os.Build
 import android.os.IBinder
 import android.os.PowerManager
@@ -25,6 +24,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
+import org.json.JSONArray
 import org.json.JSONObject
 
 /**
@@ -37,6 +37,7 @@ class NovaService : Service() {
         const val ACTION_STOP = "stop"
         const val ACTION_SUMMON = "summon"
         const val ACTION_TO_PC = "to_pc"
+        const val ACTION_RELOAD = "reload"
         private const val CHANNEL = "nova"
         private const val NOTE_ID = 7341
 
@@ -52,11 +53,14 @@ class NovaService : Service() {
     private lateinit var prefs: Prefs
     private lateinit var voice: Voice
     private lateinit var ear: Ear
+    private lateinit var relay: RelayClient
     private lateinit var link: PcLink
+    private lateinit var shared: Shared
     private lateinit var bubble: Bubble
     private lateinit var brain: Brain
+    private lateinit var power: PowerManager
     private var wakeLock: PowerManager.WakeLock? = null
-    private var wifiLock: WifiManager.WifiLock? = null
+    private var profile: VoicePrint.Profile? = null
 
     @Volatile private var living = false
     @Volatile private var mood = Mood.IDLE
@@ -70,13 +74,18 @@ class NovaService : Service() {
     override fun onCreate() {
         super.onCreate()
         prefs = Prefs(this)
+        power = getSystemService(PowerManager::class.java)
         voice = Voice(this, prefs)
-        link = PcLink(this, prefs)
+        relay = RelayClient(prefs) { ev -> scope.launch { onRelayEvent(ev) } }
+        link = PcLink(this, prefs, relay)
+        shared = Shared(prefs, link)
+        shared.migrateOldFacts()
         bubble = Bubble(this, prefs, onTap = ::onTap, onLongPress = {
             startActivity(Intent(this, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
         })
-        ear = Ear { bubble.level(it) }
-        brain = Brain(prefs, tools())
+        ear = Ear(onLevel = { bubble.level(it) }, onSpeech = { bubble.hearing(it) })
+        brain = Brain(prefs, ::tools)
+        reloadSettings()
         getSystemService(NotificationManager::class.java).createNotificationChannel(
             NotificationChannel(CHANNEL, "Nova", NotificationManager.IMPORTANCE_LOW)
         )
@@ -86,15 +95,15 @@ class NovaService : Service() {
         } else {
             startForeground(NOTE_ID, note)
         }
-        wakeLock = (getSystemService(POWER_SERVICE) as PowerManager)
-            .newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "nova:leben").apply { acquire() }
-        val wifi = applicationContext.getSystemService(WIFI_SERVICE) as WifiManager
-        @Suppress("DEPRECATION")
-        wifiLock = wifi.createWifiLock(
-            if (Build.VERSION.SDK_INT >= 29) WifiManager.WIFI_MODE_FULL_LOW_LATENCY else WifiManager.WIFI_MODE_FULL_HIGH_PERF,
-            "nova:pc",
-        ).apply { acquire() }
+        if (prefs.paired) relay.start()
         running = true
+    }
+
+    private fun reloadSettings() {
+        ear.sensitivity = prefs.sensitivity
+        profile = VoicePrint.Profile.fromJson(prefs.voicePrint)
+        voice.pickVoice()
+        updateWakeLock()
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
@@ -105,10 +114,14 @@ class NovaService : Service() {
             }
             ACTION_SUMMON -> scope.launch { summon() }
             ACTION_TO_PC -> scope.launch { turn.withLock { goToPc() } }
+            ACTION_RELOAD -> {
+                reloadSettings()
+                if (prefs.paired) relay.start()
+            }
         }
         if (!loopsStarted) {
             loopsStarted = true
-            if (prefs.living || !prefs.paired) scope.launch { becomeLiving(null) } else goDormant()
+            if (prefs.living || !prefs.paired) scope.launch { becomeLiving(null) } else goDormant(animated = false)
             scope.launch { listenLoop() }
             scope.launch { pollLoop() }
         }
@@ -119,11 +132,24 @@ class NovaService : Service() {
         running = false
         status = "Aus"
         scope.cancel()
-        bubble.hide()
+        relay.stop()
+        bubble.hide(animated = false)
         voice.release()
         runCatching { wakeLock?.release() }
-        runCatching { wifiLock?.release() }
         super.onDestroy()
+    }
+
+    // ---------------------------------------------------------------- Akku
+
+    /** CPU nur wach halten, wenn Nova auch bei ausgeschaltetem Bildschirm zuhören soll. */
+    private fun updateWakeLock() {
+        val need = living && prefs.listenMode == "immer" && prefs.listenScreenOff
+        val held = wakeLock?.isHeld == true
+        if (need && !held) {
+            wakeLock = power.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "nova:zuhoeren").apply { acquire() }
+        } else if (!need && held) {
+            runCatching { wakeLock?.release() }
+        }
     }
 
     // ---------------------------------------------------------------- Anzeige
@@ -134,9 +160,7 @@ class NovaService : Service() {
     }
 
     private fun notification(): Notification {
-        val open = PendingIntent.getActivity(
-            this, 0, Intent(this, MainActivity::class.java), PendingIntent.FLAG_IMMUTABLE,
-        )
+        val open = PendingIntent.getActivity(this, 0, Intent(this, MainActivity::class.java), PendingIntent.FLAG_IMMUTABLE)
         val b = Notification.Builder(this, CHANNEL)
             .setSmallIcon(R.drawable.ic_stat_nova)
             .setOngoing(true)
@@ -167,40 +191,33 @@ class NovaService : Service() {
     // ---------------------------------------------------------------- Wohnort
 
     private suspend fun becomeLiving(greeting: String?) {
+        if (living && greeting != null) return
         living = true
         prefs.living = true
         prefs.since = System.currentTimeMillis()
         bubble.show()
         refreshNotification()
-        if (prefs.paired) withContext(Dispatchers.IO) { runCatching { loadPcKnowledge() } }
+        updateWakeLock()
         brain.reset()
+        if (prefs.paired) withContext(Dispatchers.IO) {
+            shared.flush(viaInternet = false)
+            // Wissen auffrischen; übers Internet nur, wenn die Kopie schon älter ist
+            val old = System.currentTimeMillis() - prefs.snapshotAt > 30 * 60_000
+            shared.refresh(viaInternet = old)
+        }
         if (greeting != null) speak(greeting)
     }
 
-    private fun goDormant() {
+    private fun goDormant(animated: Boolean = true) {
         living = false
         prefs.living = false
         prefs.since = System.currentTimeMillis()
         pttActive = false
         voice.stop()
-        bubble.hide()
+        bubble.hide(animated)
         setMood(Mood.IDLE)
         refreshNotification()
-    }
-
-    private fun loadPcKnowledge() {
-        val k = link.context()
-        val sb = StringBuilder(k.optString("wissen"))
-        k.optString("fokus").takeIf { it.isNotBlank() && it != "null" }?.let { sb.append("\nAktueller Fokus: $it") }
-        val v = k.optJSONArray("verlauf")
-        if (v != null && v.length() > 0) {
-            sb.append("\n\nZuletzt am PC besprochen:")
-            for (i in 0 until v.length()) {
-                val t = v.getJSONObject(i)
-                sb.append("\n${t.optString("rolle")}: ${t.optString("text").take(300)}")
-            }
-        }
-        prefs.pcKnowledge = sb.toString()
+        updateWakeLock()
     }
 
     /** Vom Handy aus herholen (Benachrichtigung / App). */
@@ -210,6 +227,20 @@ class NovaService : Service() {
         becomeLiving("Bin da.")
     }
 
+    private suspend fun onRelayEvent(ev: JSONObject) {
+        when (ev.optString("art")) {
+            "ort" -> {
+                val ort = ev.optString("ort")
+                if (ort == "handy" && !living) {
+                    turn.withLock { becomeLiving("Bin da.") }
+                } else if (ort == "pc" && living && ev.optLong("seit") > prefs.since) {
+                    goDormant()
+                }
+            }
+            "nachricht" -> turn.withLock { if (living) speak(ev.optString("text")) }
+        }
+    }
+
     /** „Nova switch PC“: PC notfalls aufwecken, Gespräch mitnehmen, hier verschwinden. */
     private suspend fun goToPc() {
         if (!prefs.paired) {
@@ -217,17 +248,18 @@ class NovaService : Service() {
             return
         }
         setMood(Mood.THINKING)
-        var st = withContext(Dispatchers.IO) { link.status() }
+        var st = withContext(Dispatchers.IO) { link.status(viaInternet = true) }
         if (st == null) {
-            when (withContext(Dispatchers.IO) { link.probe() }) {
-                PcLink.Reach.PC_AN_NOVA_AUS -> {
-                    speak("Dein PC ist an, aber Nova läuft dort gerade nicht. Starte Nova einmal am PC, danach startet er immer mit Windows.")
-                    return
-                }
-                else -> {}
+            if (withContext(Dispatchers.IO) { link.probe() } == PcLink.Reach.PC_AN_NOVA_AUS) {
+                speak("Dein PC ist an, aber Nova läuft dort gerade nicht. Starte Nova einmal am PC, danach startet er immer mit Windows.")
+                return
             }
             if (prefs.pcMac.isEmpty()) {
                 speak("Der PC antwortet nicht, und ich kenne seine MAC-Adresse nicht, um ihn zu wecken.")
+                return
+            }
+            if (!onWifi()) {
+                speak("Der PC antwortet nicht. Einschalten kann ich ihn nur, wenn du zu Hause im WLAN bist.")
                 return
             }
             speak("Der PC ist aus. Ich weck ihn auf, das dauert etwa eine Minute.")
@@ -235,7 +267,10 @@ class NovaService : Service() {
             st = wakePcAndWait()
             if (st == null) return
         }
-        val ok = withContext(Dispatchers.IO) { runCatching { link.switchTo("pc", brain.recentTranscript()) }.isSuccess }
+        val ok = withContext(Dispatchers.IO) {
+            shared.flush(viaInternet = true) // alles Besprochene zuerst rüber
+            runCatching { link.switchTo("pc") }.isSuccess
+        }
         if (!ok) {
             speak("Ich komme nicht zum PC durch. Ich bleibe hier.")
             return
@@ -244,17 +279,16 @@ class NovaService : Service() {
         goDormant()
     }
 
-    /**
-     * Weckt den PC und wartet bis zu vier Minuten, bis Nova dort antwortet. Sagt selbst, woran es hängt,
-     * und gibt null zurück, wenn es nicht klappt.
-     */
+    /** Weckt den PC und wartet bis zu vier Minuten, bis Nova dort antwortet. Sagt selbst, woran es hängt. */
     private suspend fun wakePcAndWait(): PcLink.Status? {
         var pcOnSince = 0L
         var toldLogin = false
         for (i in 0 until 48) {
             if (i % 3 == 0) withContext(Dispatchers.IO) { runCatching { link.wakePc() } }
             delay(5000)
-            withContext(Dispatchers.IO) { link.status() }?.let { return it }
+            // Übers Internet nur ab und zu nachsehen (ntfy.sh begrenzt die Nachrichten pro Tag)
+            val viaInternet = i == 8 || i == 20 || i == 40
+            withContext(Dispatchers.IO) { link.status(viaInternet) }?.let { return it }
             if (withContext(Dispatchers.IO) { link.probe() } == PcLink.Reach.PC_AN_NOVA_AUS) {
                 if (pcOnSince == 0L) pcOnSince = System.currentTimeMillis()
                 if (!toldLogin && System.currentTimeMillis() - pcOnSince > 45_000) {
@@ -266,7 +300,7 @@ class NovaService : Service() {
         }
         speak(
             if (pcOnSince > 0) "Der PC ist an, aber Nova startet dort nicht. Öffne Nova bitte einmal von Hand."
-            else "Der PC reagiert nicht aufs Einschalten. Wake-on-LAN muss im BIOS an sein, und der PC sollte per Kabel im Netz hängen. In der App unter PC einschalten kannst du es testen."
+            else "Der PC reagiert nicht aufs Einschalten. In der Nova-App unter „Verbindung zum PC testen“ siehst du, woran es liegt."
         )
         return null
     }
@@ -277,22 +311,38 @@ class NovaService : Service() {
         return caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI)
     }
 
-    /** Fragt den PC regelmäßig, wo Nova leben soll, und holt Erinnerungen vom PC ab. */
+    /**
+     * Abgleich mit dem PC – sparsam: im Heimnetz alle 20–30 s, übers Internet nur selten. Wohnort-Wechsel vom PC
+     * kommen sowieso sofort über die Fernverbindung.
+     */
     private suspend fun pollLoop() {
         var unreachableSince = 0L
+        var askedInternet = false
+        var lastInternetFlush = System.currentTimeMillis()
         while (scope.isActive) {
-            delay(if (living) 5000 else 4000)
+            delay(if (living) 30_000 else 20_000)
             if (!prefs.paired) continue
-            val st = withContext(Dispatchers.IO) { link.status() }
+            val st = withContext(Dispatchers.IO) { link.status(viaInternet = false) }
             if (st == null) {
-                if (unreachableSince == 0L) unreachableSince = System.currentTimeMillis()
-                // PC aus, Handy aber zu Hause im WLAN: Nova soll nicht nirgends sein.
-                if (!living && onWifi() && System.currentTimeMillis() - unreachableSince > 120_000) {
-                    turn.withLock { becomeLiving("Dein PC ist aus, ich bin jetzt bei dir auf dem Handy.") }
+                if (unreachableSince == 0L) { unreachableSince = System.currentTimeMillis(); askedInternet = false }
+                // PC aus, Handy aber zu Hause im WLAN: Nova soll nicht nirgends sein. Vorher einmal übers Internet fragen.
+                if (!living && onWifi() && System.currentTimeMillis() - unreachableSince > 120_000 && !askedInternet) {
+                    askedInternet = true
+                    val remote = withContext(Dispatchers.IO) { link.status(viaInternet = true) }
+                    if (remote == null) turn.withLock { becomeLiving("Dein PC ist aus, ich bin jetzt bei dir auf dem Handy.") }
+                }
+                // Ausgang übers Internet nachtragen, höchstens alle 20 Minuten
+                if (shared.pendingCount() > 0 && relay.connected && System.currentTimeMillis() - lastInternetFlush > 20 * 60_000) {
+                    lastInternetFlush = System.currentTimeMillis()
+                    withContext(Dispatchers.IO) { shared.flush(viaInternet = true) }
                 }
                 continue
             }
             unreachableSince = 0L
+            withContext(Dispatchers.IO) {
+                shared.flush(viaInternet = false)
+                if (System.currentTimeMillis() - prefs.snapshotAt > 15 * 60_000) shared.refresh(viaInternet = false)
+            }
             if (living) {
                 if (st.ort == "pc") {
                     // Wer zuletzt benutzt wurde, gewinnt
@@ -319,14 +369,25 @@ class NovaService : Service() {
         }
     }
 
+    /** Ist das deine Stimme? (nur wenn das Stimmschloss an ist) */
+    private suspend fun isOwner(u: Utterance): Boolean {
+        if (!prefs.voiceLock || profile == null) return true
+        val (ok, _) = withContext(Dispatchers.Default) { VoicePrint.matches(profile, u.pcm) }
+        return ok
+    }
+
     /** Einmal zuhören (nach Tippen oder bei einer Rückfrage). */
-    private suspend fun listenOnce(waitMs: Long): String? {
+    private suspend fun listenOnce(waitMs: Long, checkVoice: Boolean = true): String? {
         pttActive = true
         setMood(Mood.LISTENING)
         return try {
-            val wav = ear.record(waitMs) { !pttActive || !living } ?: return null
+            val u = ear.record(waitMs) { !pttActive || !living } ?: return null
             setMood(Mood.THINKING)
-            withContext(Dispatchers.IO) { voice.transcribe(wav) }.takeIf { it.isNotBlank() }
+            if (checkVoice && !isOwner(u)) {
+                bubble.say("Das war nicht deine Stimme.", 2500)
+                return null
+            }
+            voice.transcribe(u).takeIf { it.isNotBlank() }
         } catch (e: Exception) {
             bubble.say("Spracherkennung: ${e.message}")
             null
@@ -347,17 +408,19 @@ class NovaService : Service() {
         }
     }
 
+    private fun mayListen() = living && mood == Mood.IDLE && !pttActive && prefs.listenMode == "immer" && !turn.isLocked &&
+        (prefs.listenScreenOff || power.isInteractive)
+
     private suspend fun listenLoop() {
         while (scope.isActive) {
-            if (!living || mood != Mood.IDLE || pttActive || prefs.listenMode != "immer" || turn.isLocked) {
-                delay(250)
+            if (!mayListen()) {
+                delay(if (living && !power.isInteractive) 2000 else 300)
                 continue
             }
             try {
-                val wav = ear.record(Long.MAX_VALUE) {
-                    !living || mood != Mood.IDLE || pttActive || prefs.listenMode != "immer" || turn.isLocked
-                } ?: continue
-                val heard = withContext(Dispatchers.IO) { voice.transcribe(wav) }
+                val u = ear.record(Long.MAX_VALUE) { !mayListen() } ?: continue
+                if (!isOwner(u)) continue // fremde Stimme: still ignorieren
+                val heard = voice.transcribe(u)
                 var command = Words.splitWake(heard, prefs.wakeWord) ?: continue
                 turn.withLock {
                     if (command.isBlank()) {
@@ -384,7 +447,8 @@ class NovaService : Service() {
         }
         bubble.say("„$text“", 3000)
         setMood(Mood.THINKING)
-        val reply = withContext(Dispatchers.IO) { brain.ask(text) }
+        val reply = withContext(Dispatchers.IO) { brain.ask(text) { rolle, t -> shared.logTurn(rolle, t) } }
+        scope.launch(Dispatchers.IO) { shared.flush(viaInternet = false) }
         speak(reply)
         if (switchAfterReply) {
             switchAfterReply = false
@@ -400,13 +464,35 @@ class NovaService : Service() {
 
     private fun p(type: String, desc: String) = JSONObject().put("type", type).put("description", desc)
 
-    private fun tools(): List<Tool> = listOf(
-        Tool("pc_einschalten", "Schaltet seinen PC per Wake-on-LAN ein.", JSONObject(), emptyList()) {
-            if (withContext(Dispatchers.IO) { link.status() } != null) return@Tool "Der PC ist schon an, Nova läuft dort."
+    /** Falls noch nie mit dem PC abgeglichen: die wichtigsten gemeinsamen Werkzeuge (gehen dann in den Ausgang). */
+    private val fallbackShared: List<JSONObject> by lazy {
+        fun def(name: String, desc: String, props: JSONObject, req: List<String>) = JSONObject().put("name", name).put("description", desc)
+            .put("input_schema", JSONObject().put("type", "object").put("properties", props).put("required", JSONArray(req)))
+        listOf(
+            def("fakt_merken", "Speichert dauerhaft etwas Wichtiges über ihn.", JSONObject().put("inhalt", p("string", "Der Fakt")).put("kategorie", p("string", "z.B. vorlieben")), listOf("inhalt")),
+            def("liste_hinzufuegen", "Fügt einer Liste etwas hinzu (z.B. Wunschliste).", JSONObject().put("liste", p("string", "")).put("eintrag", p("string", "")), listOf("liste", "eintrag")),
+            def("kalender_eintragen", "Trägt einen Termin ein. start im Format JJJJ-MM-TTTHH:MM.", JSONObject().put("titel", p("string", "")).put("start", p("string", "")), listOf("titel", "start")),
+            def("verhalten_anpassen", "Merkt sich eine dauerhafte Regel für dein Verhalten.", JSONObject().put("regel", p("string", "")), listOf("regel")),
+        )
+    }
+
+    private fun tools(): List<Tool> {
+        val defs = shared.definitions().ifEmpty { fallbackShared }
+        val sharedTools = defs.map { d ->
+            val name = d.optString("name")
+            Tool(name, "", JSONObject(), emptyList(), raw = d) { input -> withContext(Dispatchers.IO) { shared.run(name, input) } }
+        }
+        return localTools() + sharedTools
+    }
+
+    private fun localTools(): List<Tool> = listOf(
+        Tool("pc_einschalten", "Schaltet seinen PC per Wake-on-LAN ein (nur im Heim-WLAN).", JSONObject(), emptyList()) {
+            if (withContext(Dispatchers.IO) { link.status(viaInternet = true) } != null) return@Tool "Der PC ist schon an, Nova läuft dort."
             if (withContext(Dispatchers.IO) { link.probe() } == PcLink.Reach.PC_AN_NOVA_AUS) {
                 return@Tool "Der PC ist schon an, nur Nova läuft dort nicht (er muss Nova am PC starten)."
             }
             if (prefs.pcMac.isEmpty()) return@Tool "Ich kenne die MAC-Adresse des PCs nicht (erst koppeln)."
+            if (!onWifi()) return@Tool "Einschalten geht nur, wenn das Handy im Heim-WLAN ist."
             withContext(Dispatchers.IO) { link.wakePc() }
             scope.launch {
                 val st = wakePcAndWait()
@@ -415,12 +501,13 @@ class NovaService : Service() {
             "Aufwach-Signal gesendet. Der PC braucht etwa eine Minute; ob es geklappt hat, sagst du automatisch, du musst nicht nachfragen."
         },
         Tool(
-            "am_pc", "Gibt Nova am PC einen Auftrag (dort mit allen PC-Werkzeugen: Programme, Discord, Bildschirm, Kalender).",
+            "am_pc", "Gibt Nova am PC einen Auftrag (dort mit allen PC-Werkzeugen: Programme, Discord, Bildschirm, Dateien).",
             JSONObject().put("auftrag", p("string", "Was am PC passieren soll, klar formuliert")), listOf("auftrag"),
         ) { args ->
             if (!prefs.paired) return@Tool "Nicht mit dem PC gekoppelt."
             withContext(Dispatchers.IO) {
                 try {
+                    shared.flush(viaInternet = false)
                     link.task(args.optString("auftrag"))
                 } catch (e: HttpException) {
                     "Fehler vom PC: ${e.message}"
@@ -433,6 +520,27 @@ class NovaService : Service() {
             switchAfterReply = true
             "Wechsel passiert direkt nach deiner Antwort. Sag nur kurz Tschüss."
         },
+        Tool("nachrichten_lesen", "Liest die zuletzt eingegangenen Nachrichten (WhatsApp, Discord, Telegram, SMS …).", JSONObject(), emptyList()) {
+            Messages.summary()
+        },
+        Tool(
+            "schnellantwort", "Antwortet sofort auf eine eingegangene Nachricht (wie bei einer Smartwatch). Geht nur an Leute, die kürzlich geschrieben haben.",
+            JSONObject().put("an", p("string", "Name des Absenders oder der Gruppe")).put("text", p("string", "Die Antwort"))
+                .put("app", p("string", "Optional: WhatsApp, Discord, Telegram …")),
+            listOf("an", "text"),
+        ) { a -> Messages.reply(this, a.optString("an"), a.optString("text"), a.optString("app")) },
+        Tool(
+            "whatsapp_schreiben", "Öffnet WhatsApp mit einer fertigen Nachricht an einen Kontakt; er tippt nur noch auf Senden.",
+            JSONObject().put("kontakt", p("string", "Name im Telefonbuch")).put("text", p("string", "Die Nachricht")),
+            listOf("kontakt", "text"),
+        ) { a -> withContext(Dispatchers.Main) { Messages.whatsapp(this@NovaService, a.optString("kontakt"), a.optString("text")) } },
+        Tool(
+            "einstellung_aendern",
+            "Ändert eine deiner Handy-Einstellungen, wenn er es wünscht. name: zuhoeren (immer/tippen), weckwort, stimme (kostenlos/elevenlabs), " +
+                "ecke (oben_links/oben_rechts/unten_links/unten_rechts), empfindlichkeit (1 = nur laut bis 5 = auch leise), stimmschloss (an/aus), " +
+                "bildschirm_aus_zuhoeren (an/aus), name.",
+            JSONObject().put("name", p("string", "")).put("wert", p("string", "")), listOf("name", "wert"),
+        ) { a -> changeSetting(a.optString("name"), a.optString("wert")) },
         Tool(
             "wecker_stellen", "Stellt einen Wecker auf dem Handy.",
             JSONObject().put("stunde", p("integer", "0-23")).put("minute", p("integer", "0-59")).put("text", p("string", "Beschriftung")),
@@ -479,12 +587,36 @@ class NovaService : Service() {
             }
             "Geöffnet: ${hit.loadLabel(pm)}"
         },
-        Tool(
-            "fakt_merken", "Merkt sich dauerhaft etwas über ihn.",
-            JSONObject().put("fakt", p("string", "Der Fakt in einem Satz")), listOf("fakt"),
-        ) { a ->
-            prefs.facts = prefs.facts + a.optString("fakt")
-            "Gemerkt."
-        },
     )
+
+    private fun changeSetting(name: String, value: String): String {
+        val v = value.trim().lowercase()
+        val on = v in setOf("an", "ein", "true", "ja", "1")
+        when (name.trim().lowercase()) {
+            "zuhoeren", "listen_mode" -> prefs.listenMode = if (v.startsWith("imm")) "immer" else "tippen"
+            "weckwort", "wake_word" -> { if (v.isBlank()) return "Kein Weckwort angegeben."; prefs.wakeWord = v }
+            "stimme", "voice_engine" -> {
+                if (v.startsWith("eleven") && prefs.elevenKey.isEmpty()) return "Dafür fehlt der ElevenLabs-Schlüssel."
+                prefs.voiceEngine = if (v.startsWith("eleven")) "elevenlabs" else "kostenlos"
+            }
+            "ecke", "corner" -> prefs.corner = when {
+                v.contains("oben") && v.contains("links") -> 0
+                v.contains("oben") -> 1
+                v.contains("links") -> 2
+                else -> 3
+            }
+            "empfindlichkeit" -> prefs.sensitivity = v.filter { it.isDigit() }.toIntOrNull() ?: return "Bitte eine Zahl von 1 bis 5."
+            "stimmschloss" -> {
+                if (on && profile == null) return "Erst in der Nova-App unter „Stimme einlernen“ ein paar Sätze sprechen."
+                prefs.voiceLock = on
+            }
+            "bildschirm_aus_zuhoeren" -> prefs.listenScreenOff = on
+            "name" -> prefs.userName = value.trim()
+            else -> return "Diese Einstellung kenne ich nicht."
+        }
+        reloadSettings()
+        refreshNotification()
+        if (name.trim().lowercase() in setOf("ecke", "corner")) { bubble.hide(false); bubble.show(false) }
+        return "Geändert."
+    }
 }

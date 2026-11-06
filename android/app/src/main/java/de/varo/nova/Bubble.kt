@@ -1,6 +1,5 @@
 package de.varo.nova
 
-import android.animation.ValueAnimator
 import android.annotation.SuppressLint
 import android.content.Context
 import android.graphics.Canvas
@@ -17,7 +16,8 @@ import android.view.MotionEvent
 import android.view.View
 import android.view.ViewConfiguration
 import android.view.WindowManager
-import android.view.animation.LinearInterpolator
+import android.view.animation.AccelerateInterpolator
+import android.view.animation.DecelerateInterpolator
 import android.widget.LinearLayout
 import android.widget.TextView
 import kotlin.math.abs
@@ -26,56 +26,140 @@ import kotlin.math.sin
 
 enum class Mood { IDLE, LISTENING, THINKING, SPEAKING }
 
-/** Novas Augen als kleiner runder Kreis. */
+/**
+ * Novas Augen (wie am PC) mit einer glatten Schallwelle drumherum. Die Welle ist in Ruhe unsichtbar und leuchtet
+ * erst, wenn wirklich jemand spricht, Nova nachdenkt oder redet. Gezeichnet wird nur, solange sich etwas bewegt
+ * (spart Akku).
+ */
 class EyesView(context: Context) : View(context) {
     var mood = Mood.IDLE
-        set(v) { field = v; invalidate() }
+        set(v) { field = v; kick() }
+    /** Lautstärke 0..1 */
     var level = 0f
-    private var t = 0f
-    private var blinkUntil = 0L
-    private var nextBlink = System.currentTimeMillis() + 3000
+    /** Gerade erkannte Sprache (vom Mikrofon) */
+    var hearing = false
+        set(v) { if (field != v) { field = v; kick() } }
+
+    private var glow = 0f
+    private var lvl = 0f
+    private var blinkStart = 0L
     private var look = 0f
+    private var color = floatArrayOf(127f, 232f, 255f)
+    private val bands = FloatArray(4)
+    private val phase = floatArrayOf(0.3f, 1.9f, 4.1f, 2.7f)
+    private var animating = false
 
     private val bg = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.argb(235, 2, 3, 5) }
-    private val eye = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.rgb(127, 227, 255) }
-    private val ring = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE; color = Color.rgb(127, 227, 255) }
+    private val eye = Paint(Paint.ANTI_ALIAS_FLAG)
+    private val wave = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE; strokeCap = Paint.Cap.ROUND }
     private val rect = RectF()
+    private val path = android.graphics.Path()
 
-    private val anim = ValueAnimator.ofFloat(0f, 1f).apply {
-        duration = 1000; repeatCount = ValueAnimator.INFINITE; interpolator = LinearInterpolator()
-        addUpdateListener { t += 0.016f; invalidate() }
+    private val blinkTimer = object : Runnable {
+        override fun run() {
+            blinkStart = System.currentTimeMillis()
+            kick()
+            postDelayed(this, 2500 + (Math.random() * 4500).toLong())
+        }
     }
 
-    override fun onAttachedToWindow() { super.onAttachedToWindow(); anim.start() }
-    override fun onDetachedFromWindow() { anim.cancel(); super.onDetachedFromWindow() }
+    override fun onAttachedToWindow() {
+        super.onAttachedToWindow()
+        postDelayed(blinkTimer, 2000)
+        kick()
+    }
+
+    override fun onDetachedFromWindow() {
+        removeCallbacks(blinkTimer)
+        animating = false
+        super.onDetachedFromWindow()
+    }
+
+    /** Animation anwerfen; sie hält sich selbst am Laufen, solange etwas passiert. */
+    fun kick() {
+        if (animating || !isAttachedToWindow) return
+        animating = true
+        postOnAnimation(frame)
+    }
+
+    private val frame = object : Runnable {
+        override fun run() {
+            invalidate()
+            val busy = mood != Mood.IDLE || hearing || glow > 0.01f || lvl > 0.01f ||
+                System.currentTimeMillis() - blinkStart < 220 || kotlin.math.abs(look) > 0.01f
+            if (busy && isAttachedToWindow) postOnAnimation(this) else animating = false
+        }
+    }
 
     override fun onDraw(c: Canvas) {
+        val t = System.currentTimeMillis() / 1000f
         val w = width.toFloat(); val h = height.toFloat()
         val cx = w / 2; val cy = h / 2; val r = minOf(w, h) / 2
-        c.drawCircle(cx, cy, r * 0.86f, bg)
+        c.drawCircle(cx, cy, r * 0.8f, bg)
 
-        // Ring: atmet im Ruhezustand leicht, reagiert beim Zuhören/Sprechen auf die Lautstärke
-        val pulse = when (mood) {
-            Mood.IDLE -> 0.15f + 0.08f * sin(t * 1.5f)
-            Mood.LISTENING -> 0.45f + level * 0.55f
-            Mood.THINKING -> 0.3f + 0.25f * sin(t * 6f)
-            Mood.SPEAKING -> 0.4f + 0.4f * abs(sin(t * 9f))
+        val active = mood == Mood.LISTENING || mood == Mood.SPEAKING || hearing
+        val target = when (mood) {
+            Mood.LISTENING -> floatArrayOf(120f, 255f, 205f)
+            Mood.THINKING -> floatArrayOf(170f, 160f, 255f)
+            else -> if (hearing) floatArrayOf(120f, 255f, 205f) else floatArrayOf(127f, 232f, 255f)
         }
-        ring.strokeWidth = r * 0.07f
-        ring.alpha = (pulse.coerceIn(0f, 1f) * 255).toInt()
-        c.drawCircle(cx, cy, r * (0.86f + 0.06f * pulse), ring)
+        for (i in 0..2) color[i] += (target[i] - color[i]) * 0.12f
+        val rgb = Color.rgb(color[0].toInt(), color[1].toInt(), color[2].toInt())
+        val want = if (mood == Mood.SPEAKING) 0.35f + 0.35f * kotlin.math.abs(sin(t * 8.5f)) else if (active) level else 0f
+        lvl += (want - lvl) * (if (want > lvl) 0.4f else 0.15f)
+        for (j in bands.indices) bands[j] += ((lvl * (1f - j * 0.15f) * (0.6f + 0.4f * sin(t * (3f + j)))) - bands[j]) * 0.25f
+        val wantGlow = when {
+            mood == Mood.THINKING -> 0.5f
+            mood == Mood.SPEAKING -> 0.5f + lvl * 0.5f
+            hearing -> 0.35f + lvl * 0.65f
+            else -> 0f
+        }
+        glow += (wantGlow - glow) * 0.12f
 
-        // Augen: zwei abgerundete Rechtecke, blinzeln ab und zu, schauen beim Nachdenken umher
-        val now = System.currentTimeMillis()
-        if (now > nextBlink) { blinkUntil = now + 140; nextBlink = now + 2500 + (Math.random() * 4000).toLong() }
-        val blink = now < blinkUntil
-        look = if (mood == Mood.THINKING) sin(t * 2f) * r * 0.12f else look * 0.9f
+        // Schallwelle: glatter Ring, verformt sich mit der Stimme
+        if (glow > 0.01f) {
+            val base = r * 0.86f
+            for (layer in 1 downTo 0) {
+                path.reset()
+                val n = 96
+                for (k in 0..n) {
+                    val a = (k.toFloat() / n) * 2 * Math.PI.toFloat()
+                    var d = 0f
+                    for (j in bands.indices) d += bands[j] * sin(a * (j + 2) + (if (layer == 0) 1 else -1) * t * (1.6f - j * 0.2f) + phase[j] + layer)
+                    val rr = base + layer * r * 0.05f + d * r * (0.07f - layer * 0.02f)
+                    val x = cx + kotlin.math.cos(a) * rr; val y = cy + sin(a) * rr
+                    if (k == 0) path.moveTo(x, y) else path.lineTo(x, y)
+                }
+                path.close()
+                wave.color = rgb
+                wave.alpha = (glow * (if (layer == 0) 235 else 90)).toInt().coerceIn(0, 255)
+                wave.strokeWidth = r * (if (layer == 0) 0.045f else 0.03f)
+                c.drawPath(path, wave)
+            }
+            if (mood == Mood.THINKING) {
+                val a0 = (t * 2.2f) % (2 * Math.PI.toFloat())
+                rect.set(cx - r * 0.86f, cy - r * 0.86f, cx + r * 0.86f, cy + r * 0.86f)
+                for (i in 0 until 10) {
+                    wave.alpha = (220 * (1 - i / 10f)).toInt()
+                    wave.strokeWidth = r * 0.07f
+                    c.drawArc(rect, Math.toDegrees((a0 - i * 0.06f).toDouble()).toFloat(), 4f, false, wave)
+                }
+            }
+        }
+
+        // Augen (unverändert: zwei abgerundete Rechtecke), blinzeln, schauen beim Nachdenken umher
+        val sinceBlink = System.currentTimeMillis() - blinkStart
+        val blink = if (sinceBlink < 200) kotlin.math.abs(kotlin.math.cos(sinceBlink / 200f * Math.PI.toFloat())) else 1f
+        look = if (mood == Mood.THINKING) sin(t * 2f) * r * 0.12f else look * 0.85f
+        eye.color = rgb
         val ew = r * 0.24f
-        val eh = if (blink) r * 0.06f else when (mood) {
-            Mood.LISTENING -> r * 0.5f
-            Mood.SPEAKING -> r * (0.38f + 0.06f * sin(t * 9f))
-            else -> r * 0.42f
+        val open = when (mood) {
+            Mood.LISTENING -> 0.5f
+            Mood.THINKING -> 0.3f
+            Mood.SPEAKING -> 0.4f - lvl * 0.06f
+            else -> if (hearing) 0.47f else 0.42f
         }
+        val eh = max(r * 0.05f, r * open * blink)
         val gap = r * 0.18f
         for (side in listOf(-1, 1)) {
             val ex = cx + side * (gap + ew / 2) + look
@@ -160,16 +244,28 @@ class Bubble(private val context: Context, private val prefs: Prefs, private val
         (eyes.layoutParams as? LinearLayout.LayoutParams)?.gravity = h
     }
 
-    fun show() = main.post {
-        if (!shown) { runCatching { wm.addView(root, lp); shown = true } }
+    /** Erscheinen: gleitet von oben herein (kommt vom PC). */
+    fun show(animated: Boolean = true) = main.post {
+        if (shown) return@post
+        runCatching { wm.addView(root, lp); shown = true }
+        if (animated) {
+            root.alpha = 0f
+            root.translationY = -dp(120f).toFloat()
+            root.animate().alpha(1f).translationY(0f).setDuration(650).setInterpolator(DecelerateInterpolator(2f)).start()
+        }
     }
 
-    fun hide() = main.post {
-        if (shown) { runCatching { wm.removeView(root) }; shown = false }
+    /** Verschwinden: wischt nach oben weg (geht zum PC). */
+    fun hide(animated: Boolean = true) = main.post {
+        if (!shown) return@post
+        if (!animated) { runCatching { wm.removeView(root) }; shown = false; return@post }
+        root.animate().alpha(0f).translationY(-dp(140f).toFloat()).setDuration(550).setInterpolator(AccelerateInterpolator(1.6f))
+            .withEndAction { runCatching { wm.removeView(root) }; shown = false; root.translationY = 0f; root.alpha = 1f }.start()
     }
 
     fun mood(m: Mood) = main.post { eyes.mood = m }
-    fun level(l: Float) { eyes.level = max(l, eyes.level * 0.7f) }
+    fun level(l: Float) { eyes.level = max(l, eyes.level * 0.7f); if (l > 0.05f) main.post { eyes.kick() } }
+    fun hearing(on: Boolean) = main.post { eyes.hearing = on }
 
     /** Zeigt kurz, was Nova sagt oder gehört hat. */
     fun say(text: String, ms: Long = 7000) = main.post {

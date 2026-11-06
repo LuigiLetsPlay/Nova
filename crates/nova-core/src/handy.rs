@@ -88,7 +88,11 @@ impl Handy {
     pub fn set_location(&self, device: Device) {
         self.active.store(device == Device::Handy, Ordering::SeqCst);
         let _ = self.memory.set_profile(LOCATION_KEY, if device == Device::Handy { "handy" } else { "pc" });
-        let _ = self.memory.set_profile(SINCE_KEY, &now_ms().to_string());
+        let since = now_ms();
+        let _ = self.memory.set_profile(SINCE_KEY, &since.to_string());
+        if let Some(link) = &self.link {
+            link.location_changed(device, since);
+        }
     }
 
     /// Seit wann Nova am jetzigen Ort lebt (Unix-Millisekunden, 0 = unbekannt).
@@ -181,7 +185,7 @@ impl Handy {
     /// Zieht aufs Handy um. Gibt den Satz zurück, den Nova am PC noch sagt.
     pub async fn go_handy(&self) -> Result<String, ToolError> {
         if let (true, Some(link)) = (self.app_mode(), &self.link) {
-            if !link.phone_alive() {
+            if !link.phone_alive() && !link.relay_connected() {
                 return Err(ToolError::new(
                     "Die Nova-App auf deinem Handy meldet sich gerade nicht. Ist sie an und im selben WLAN?",
                 ));

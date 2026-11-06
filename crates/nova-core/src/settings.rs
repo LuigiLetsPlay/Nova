@@ -15,6 +15,8 @@ pub struct Settings {
     /// Lehnt ein Modell ab, springt serverseitig ein anderes ein
     pub fallbacks: bool,
 
+    /// "kostenlos" = beste freie Stimme des Geräts, "elevenlabs" = ElevenLabs (kostet Credits)
+    pub voice_engine: String,
     pub elevenlabs_api_key: String,
     pub elevenlabs_voice_id: String,
     pub elevenlabs_model: String,
@@ -35,6 +37,8 @@ pub struct Settings {
     pub discord_user_id: String,
     /// Schlüssel der gekoppelten Nova-App auf dem Handy (leer = keine App gekoppelt)
     pub handy_token: String,
+    /// Briefkasten-Server für die Fernverbindung Handy <-> PC (leer = nur Heimnetz)
+    pub relay_url: String,
 
     /// Nova wohnt klein in der linken oberen Ecke eines Bildschirms (sonst normales Fenster)
     pub corner: bool,
@@ -60,6 +64,7 @@ impl Default for Settings {
             model: "claude-opus-5-5".into(),
             effort: "low".into(),
             fallbacks: true,
+            voice_engine: "kostenlos".into(),
             elevenlabs_api_key: String::new(),
             // "Adam" – eine Standardstimme, die auch im Gratis-Tarif über die API geht
             elevenlabs_voice_id: "pNInz6obpgDQGcFmaJgB".into(),
@@ -71,6 +76,7 @@ impl Default for Settings {
             discord_bot_token: String::new(),
             discord_user_id: String::new(),
             handy_token: String::new(),
+            relay_url: crate::relay::DEFAULT_URL.into(),
             corner: true,
             corner_monitor: 2,
             computer_use: true,

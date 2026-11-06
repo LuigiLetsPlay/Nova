@@ -9,10 +9,11 @@
 2. **Server (24/7):** Der Rust-Kern (`nova-core`) läuft zusätzlich auf einem kleinen Server oder neben
    einem Agent-System wie Hermes, damit Erinnerungen und Aufgaben weiterlaufen, wenn der PC aus ist.
    Der PC wird dann per Wake-on-LAN geweckt.
-3. **Handy (v0.7, Android):** Eigene Kotlin-App in `android/`. Nova lebt dort als schwebendes Symbol, hört
-   zu, spricht (Claude + ElevenLabs direkt vom Handy) und zieht per „Nova switch PC/Handy“ zwischen den
-   Geräten um. Verbindung nur im Heimnetz (PC-Port 7341). Unterwegs: noch keine Verbindung zum PC
-   (dafür bräuchte es Stufe 2 oder einen Tunnel wie Tailscale).
+3. **Handy (v0.8, Android):** Eigene Kotlin-App in `android/`. Nova lebt dort als schwebendes Symbol, hört
+   zu, spricht (Claude direkt vom Handy, kostenlose Geräte-Stimme) und zieht per „Nova switch PC/Handy“
+   zwischen den Geräten um. Verbindung im Heimnetz (Port 7341) und unterwegs über eine verschlüsselte
+   ntfy-Fernverbindung. Gedächtnis, Listen und Kalender sind die des PCs (offline gepuffert).
+   Schnellantworten auf Nachrichten über Benachrichtigungen, Stimmschloss per Stimmprofil.
 4. **Ray-Ban Meta Display:** Das Handy wird zur Brücke zur Brille. Was Meta fremden Apps erlaubt
    (Display, Dauer-Kamera), muss beim Bau geprüft werden.
 

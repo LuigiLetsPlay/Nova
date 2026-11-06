@@ -23,8 +23,10 @@ const CODE_TTL: Duration = Duration::from_secs(600);
 const MAX_TRIES: u32 = 5;
 const MAX_BODY: usize = 256 * 1024;
 /// So lange gilt die App als erreichbar, nachdem sie sich zuletzt gemeldet hat.
-const ALIVE: Duration = Duration::from_secs(30);
+const ALIVE: Duration = Duration::from_secs(75); // Handy fragt alle 20–30 s nach
 const PHONE_LOG_KEY: &str = "_handy_verlauf";
+/// So lange zeigt Nova am PC, was gerade auf dem Handy besprochen wurde.
+const PHONE_CONTEXT_SECS: i64 = 3 * 60 * 60;
 
 /// Was der PC für die Verbindung tun muss (implementiert die Tauri-App).
 #[async_trait]
@@ -36,7 +38,31 @@ pub trait LinkHost: Send + Sync {
     async fn switch(&self, to: Device) -> String;
     /// Ein Auftrag vom Handy (z. B. „mach Spotify an“). Gibt Novas Antwort zurück.
     async fn ask(&self, text: &str) -> String;
+    /// Alle Werkzeug-Definitionen am PC (die Verbindung gibt nur die für das Handy freigegebenen weiter).
+    fn tool_definitions(&self) -> Vec<Value>;
+    /// Führt ein Werkzeug am PC aus: (Ergebnis, ist_fehler).
+    async fn tool(&self, name: &str, args: &Value) -> (String, bool);
+    /// Termine der nächsten Tage (für die Handy-Kopie des Kalenders).
+    fn calendar(&self, days: i64) -> Value;
 }
+
+/// Werkzeuge, die Nova auf dem Handy genauso benutzt wie am PC. Sie arbeiten auf demselben Gedächtnis,
+/// denselben Listen und demselben Kalender. Ist der PC aus, merkt sich das Handy die Änderungen und reicht sie nach.
+pub const PHONE_TOOLS: [&str; 13] = [
+    "fakt_merken",
+    "fakt_vergessen",
+    "gedaechtnis_suchen",
+    "fokus_setzen",
+    "getrunken",
+    "kalender_eintragen",
+    "kalender_anzeigen",
+    "kalender_suchen",
+    "kalender_loeschen",
+    "verhalten_anpassen",
+    "liste_hinzufuegen",
+    "liste_entfernen",
+    "liste_anzeigen",
+];
 
 struct Pairing {
     code: String,
@@ -54,6 +80,8 @@ pub struct Link {
     notices: Mutex<Vec<String>>,
     /// Eigene IP-Adresse der letzten Verbindung vom Handy (zeigt, welche Netzwerkkarte zählt)
     local_ip: Mutex<Option<std::net::IpAddr>>,
+    /// Fernverbindung übers Internet (falls eingerichtet)
+    pub relay: std::sync::OnceLock<Arc<crate::relay::Relay>>,
 }
 
 pub struct Response {
@@ -119,7 +147,7 @@ fn pc_name() -> String {
 
 impl Link {
     pub fn new(settings: Arc<RwLock<Settings>>, settings_path: std::path::PathBuf, memory: Memory) -> Self {
-        Self { settings, settings_path, memory, pairing: Mutex::new(None), last_seen: Mutex::new(None), notices: Mutex::new(vec![]), local_ip: Mutex::new(None) }
+        Self { settings, settings_path, memory, pairing: Mutex::new(None), last_seen: Mutex::new(None), notices: Mutex::new(vec![]), local_ip: Mutex::new(None), relay: std::sync::OnceLock::new() }
     }
 
     fn settings(&self) -> Settings {
@@ -135,7 +163,26 @@ impl Link {
         self.last_seen.lock().unwrap_or_else(|e| e.into_inner()).is_some_and(|t| t.elapsed() < ALIVE)
     }
 
+    /// Novas Wohnort hat sich geändert: Handy sofort benachrichtigen (übers Internet, falls nicht im WLAN).
+    pub fn location_changed(&self, device: Device, since: i64) {
+        if let Some(r) = self.relay.get() {
+            let ort = if device == Device::Handy { "handy" } else { "pc" };
+            r.push_event(json!({"art": "ort", "ort": ort, "seit": since}));
+        }
+    }
+
+    /// Ist die Fernverbindung übers Internet aktiv?
+    pub fn relay_connected(&self) -> bool {
+        self.relay.get().is_some_and(|r| r.connected.load(std::sync::atomic::Ordering::SeqCst))
+    }
+
     pub fn push_notice(&self, text: &str) {
+        if !self.phone_alive() {
+            if let Some(r) = self.relay.get() {
+                r.push_event(json!({"art": "nachricht", "text": text}));
+                return;
+            }
+        }
         let mut n = self.notices.lock().unwrap_or_else(|e| e.into_inner());
         n.push(text.to_string());
         let len = n.len();
@@ -157,7 +204,7 @@ impl Link {
         let raw = self.memory.get_profile(PHONE_LOG_KEY)?;
         let v: Value = serde_json::from_str(&raw).ok()?;
         let at = v["zeit"].as_i64()?;
-        if chrono::Utc::now().timestamp() - at > 30 * 60 {
+        if chrono::Utc::now().timestamp() - at > PHONE_CONTEXT_SECS {
             return None;
         }
         let text = v["text"].as_str()?.to_string();
@@ -213,10 +260,11 @@ impl Link {
             "wake_word": s.wake_word,
             "mac": mac,
             "broadcast": broadcast,
+            "relay_url": s.relay_url,
         }))
     }
 
-    fn context(&self) -> Response {
+    fn context(&self, host: &dyn LinkHost) -> Response {
         let recent: Vec<Value> = self
             .memory
             .recent_log(20)
@@ -225,30 +273,59 @@ impl Link {
             .rev()
             .map(|l| json!({"rolle": l.role, "text": l.text.chars().take(400).collect::<String>(), "zeit": l.ts}))
             .collect();
+        let tools: Vec<Value> = host
+            .tool_definitions()
+            .into_iter()
+            .filter(|t| PHONE_TOOLS.contains(&t["name"].as_str().unwrap_or("")))
+            .collect();
         ok(json!({
             "wissen": self.memory.summary_for_prompt(),
             "fokus": self.memory.get_profile("aktueller_fokus"),
+            "regeln": crate::tools::selfedit::rules(&self.memory),
+            "kalender": host.calendar(30),
             "verlauf": recent,
+            "werkzeuge": tools,
         }))
     }
 
-    /// Das Handy-Gespräch kommt mit an den PC: ins Gesprächsprotokoll und als frischer Kontext.
-    fn store_phone_log(&self, verlauf: &Value) {
-        let name = self.settings().user_name;
-        let mut lines = vec![];
-        for turn in verlauf.as_array().cloned().unwrap_or_default().iter().take(40) {
-            let rolle = turn["rolle"].as_str().unwrap_or("");
-            let text: String = turn["text"].as_str().unwrap_or("").chars().take(600).collect();
-            if text.trim().is_empty() {
-                continue;
-            }
-            let role = if rolle == "nova" { "Nova (Handy)".to_string() } else { format!("{name} (Handy)") };
-            let _ = self.memory.log(&role, &text);
-            lines.push(format!("{role}: {text}"));
+    /// Ein Satz aus dem Handy-Gespräch: ins Protokoll und in den frischen Handy-Kontext für Nova am PC.
+    fn append_phone_log(&self, rolle: &str, text: &str) {
+        let text: String = text.chars().take(600).collect();
+        if text.trim().is_empty() {
+            return;
         }
-        if !lines.is_empty() {
-            let v = json!({"zeit": chrono::Utc::now().timestamp(), "text": lines.join("\n")});
-            let _ = self.memory.set_profile(PHONE_LOG_KEY, &v.to_string());
+        let name = self.settings().user_name;
+        let role = if rolle == "nova" { "Nova (Handy)".to_string() } else { format!("{name} (Handy)") };
+        let _ = self.memory.log(&role, &text);
+        let now = chrono::Utc::now().timestamp();
+        let mut lines: Vec<String> = self
+            .memory
+            .get_profile(PHONE_LOG_KEY)
+            .and_then(|raw| serde_json::from_str::<Value>(&raw).ok())
+            .filter(|v| now - v["zeit"].as_i64().unwrap_or(0) < PHONE_CONTEXT_SECS)
+            .and_then(|v| v["text"].as_str().map(|t| t.lines().map(String::from).collect()))
+            .unwrap_or_default();
+        lines.push(format!("{role}: {}", text.replace('\n', " ")));
+        let len = lines.len();
+        if len > 30 {
+            lines.drain(..len - 30);
+        }
+        let v = json!({"zeit": now, "text": lines.join("\n")});
+        let _ = self.memory.set_profile(PHONE_LOG_KEY, &v.to_string());
+    }
+
+    async fn run_tool(&self, host: &dyn LinkHost, name: &str, input: &Value) -> Value {
+        if !PHONE_TOOLS.contains(&name) {
+            return json!({"ergebnis": format!("{name} gibt es auf dem Handy nicht."), "fehler": true});
+        }
+        let (out, err) = host.tool(name, input).await;
+        json!({"ergebnis": out, "fehler": err})
+    }
+
+    /// Das Handy-Gespräch kommt mit an den PC (ältere App-Versionen schicken es beim Wechsel mit).
+    fn store_phone_log(&self, verlauf: &Value) {
+        for turn in verlauf.as_array().cloned().unwrap_or_default().iter().take(40) {
+            self.append_phone_log(turn["rolle"].as_str().unwrap_or(""), turn["text"].as_str().unwrap_or(""));
         }
     }
 
@@ -275,10 +352,31 @@ impl Link {
                 let (mac, broadcast) = wake_info(*self.local_ip.lock().unwrap_or_else(|e| e.into_inner()));
                 ok(json!({
                     "ort": ort(host.location()), "seit": host.since(), "pc": pc_name(), "nachrichten": notices,
-                    "mac": mac, "broadcast": broadcast,
+                    "mac": mac, "broadcast": broadcast, "relay_url": self.settings().relay_url,
                 }))
             }
-            ("GET", "/kontext") => self.context(),
+            ("GET", "/kontext") => self.context(host),
+            ("POST", "/werkzeug") => {
+                let name = body["name"].as_str().unwrap_or("");
+                ok(self.run_tool(host, name, &body["input"]).await)
+            }
+            // Nachholen, was auf dem Handy passiert ist (Werkzeuge, Gesprächszeilen), in der richtigen Reihenfolge
+            ("POST", "/sync") => {
+                let mut results = vec![];
+                for op in body["ops"].as_array().cloned().unwrap_or_default().iter().take(200) {
+                    match op["typ"].as_str() {
+                        Some("werkzeug") => {
+                            results.push(self.run_tool(host, op["name"].as_str().unwrap_or(""), &op["input"]).await)
+                        }
+                        Some("protokoll") => {
+                            self.append_phone_log(op["rolle"].as_str().unwrap_or(""), op["text"].as_str().unwrap_or(""));
+                            results.push(json!({"ergebnis": "ok", "fehler": false}));
+                        }
+                        _ => results.push(json!({"ergebnis": "unbekannt", "fehler": true})),
+                    }
+                }
+                ok(json!({"ergebnisse": results}))
+            }
             ("POST", "/wechsel") => {
                 let to = match body["ort"].as_str() {
                     Some("pc") => Device::Pc,
@@ -423,6 +521,16 @@ mod tests {
             self.asked.lock().unwrap().push(text.into());
             "Erledigt.".into()
         }
+        fn tool_definitions(&self) -> Vec<Value> {
+            vec![json!({"name": "fakt_merken"}), json!({"name": "computer"})]
+        }
+        async fn tool(&self, name: &str, args: &Value) -> (String, bool) {
+            self.asked.lock().unwrap().push(format!("{name}:{args}"));
+            ("Gemerkt.".into(), false)
+        }
+        fn calendar(&self, _days: i64) -> Value {
+            json!([])
+        }
     }
 
     fn setup() -> (Link, tempfile::TempDir) {
@@ -473,10 +581,28 @@ mod tests {
         assert!(link.phone_context().unwrap().contains("Sonnig."));
         let r = link.handle(&host, "GET", "/kontext", Some(&auth), &Value::Null).await;
         assert_eq!(r.body["verlauf"].as_array().unwrap().len(), 2);
+        // nur freigegebene Werkzeuge gehen ans Handy
+        assert_eq!(r.body["werkzeuge"].as_array().unwrap().len(), 1);
+        let r = link.handle(&host, "POST", "/werkzeug", Some(&auth), &json!({"name": "computer", "input": {}})).await;
+        assert_eq!(r.body["fehler"], true);
+        let r = link
+            .handle(
+                &host,
+                "POST",
+                "/sync",
+                Some(&auth),
+                &json!({"ops": [
+                    {"typ": "protokoll", "rolle": "varo", "text": "Setz die Maus auf die Wunschliste"},
+                    {"typ": "werkzeug", "name": "fakt_merken", "input": {"inhalt": "x"}}
+                ]}),
+            )
+            .await;
+        assert_eq!(r.body["ergebnisse"][1]["ergebnis"], "Gemerkt.");
+        assert!(link.phone_context().unwrap().contains("Wunschliste"));
 
         let r = link.handle(&host, "POST", "/auftrag", Some(&auth), &json!({"text": "mach Spotify an"})).await;
         assert_eq!(r.body["antwort"], "Erledigt.");
-        assert!(host.asked.lock().unwrap()[0].contains("mach Spotify an"));
+        assert!(host.asked.lock().unwrap().iter().any(|a| a.contains("mach Spotify an")));
 
         let r = link.handle(&host, "GET", "/status", Some("Bearer falsch"), &Value::Null).await;
         assert_eq!(r.status, 401);

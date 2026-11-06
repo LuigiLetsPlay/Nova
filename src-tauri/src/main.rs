@@ -16,7 +16,7 @@ use nova_core::scheduler::{Notice, Scheduler};
 use nova_core::settings::{PublicSettings, Settings};
 use nova_core::tools::display::{BoardEvent, Emit};
 use nova_core::tools::{
-    calendar::CalendarPlugin, discord::DiscordPlugin, discord::HttpDiscord, display::DisplayPlugin, memory::MemoryPlugin,
+    calendar::CalendarPlugin, discord::DiscordPlugin, lists::ListsPlugin, discord::HttpDiscord, display::DisplayPlugin, memory::MemoryPlugin,
     pc::PcPlugin, pc::RealSystem, selfedit, selfedit::SelfEditPlugin, skills, skills::SkillsPlugin, Registry,
 };
 use nova_core::handy::{self, Device, Handy, HandyPlugin};
@@ -89,6 +89,21 @@ impl LinkHost for PhoneHost {
     async fn ask(&self, text: &str) -> String {
         self.app.state::<AppState>().brain.ask(text, true).await
     }
+
+    fn tool_definitions(&self) -> Vec<serde_json::Value> {
+        self.app.state::<AppState>().brain.registry().definitions()
+    }
+
+    async fn tool(&self, name: &str, args: &serde_json::Value) -> (String, bool) {
+        let brain = self.app.state::<AppState>().brain.clone();
+        brain.registry().call(name, args).await
+    }
+
+    fn calendar(&self, days: i64) -> serde_json::Value {
+        let state = self.app.state::<AppState>();
+        let list = state.calendar.upcoming(Local::now().naive_local(), days).unwrap_or_default();
+        serde_json::to_value(list).unwrap_or_default()
+    }
 }
 
 /// Tray-Symbol: Nova zeigen (holt ihn auch vom Handy zurück) oder ganz beenden.
@@ -156,7 +171,12 @@ fn place_home(app: &tauri::AppHandle) {
     let Some(main) = app.get_webview_window("main") else { return };
     let state = app.state::<AppState>();
     if state.handy.device() == Device::Handy {
-        let _ = main.hide();
+        // erst die Abschieds-Animation in der Oberfläche, dann weg
+        let main = main.clone();
+        std::thread::spawn(move || {
+            std::thread::sleep(std::time::Duration::from_millis(750));
+            let _ = main.hide();
+        });
         return;
     }
     let s = state.settings();
@@ -258,6 +278,7 @@ fn start_handy_loop(app: tauri::AppHandle) {
     tauri::async_runtime::spawn(async move {
         // Wie lange die Nova-App schon schweigt, während Nova angeblich auf dem Handy lebt
         let mut silent_since: Option<std::time::Instant> = None;
+        let started = std::time::Instant::now();
         loop {
             tokio::time::sleep(std::time::Duration::from_secs(3)).await;
             let state = app.state::<AppState>();
@@ -266,8 +287,10 @@ fn start_handy_loop(app: tauri::AppHandle) {
                 continue;
             }
             if state.handy.app_mode() {
-                // Handy aus oder weg? Nach zwei Minuten kommt Nova zurück an den PC, statt nirgends zu sein.
-                if state.link.phone_alive() {
+                // Nur direkt nach dem PC-Start: Meldet sich das Handy gar nicht (Akku leer?), kommt Nova an den PC
+                // zurück, statt nirgends zu sein. Später darf das Handy unterwegs sein (Fernverbindung); zurückholen
+                // geht dann übers Tray-Symbol.
+                if state.link.phone_alive() || started.elapsed() > std::time::Duration::from_secs(300) {
                     silent_since = None;
                 } else if silent_since.get_or_insert_with(std::time::Instant::now).elapsed()
                     > std::time::Duration::from_secs(120)
@@ -581,6 +604,7 @@ fn main() {
             let mut registry = Registry::new();
             registry.register(Arc::new(MemoryPlugin { memory: memory.clone() }))?;
             registry.register(Arc::new(CalendarPlugin { calendar: calendar.clone() }))?;
+            registry.register(Arc::new(ListsPlugin { memory: memory.clone() }))?;
             registry.register(Arc::new(PcPlugin { settings: settings.clone(), system: Arc::new(RealSystem) }))?;
             let handle = app.handle().clone();
             let emit: Emit = Arc::new(move |event: BoardEvent| {
@@ -678,8 +702,15 @@ fn main() {
                 handy,
                 link: link.clone(),
             });
-            // Kleiner Server im Heimnetz für die Nova-App (Port 7341)
+            // Kleiner Server im Heimnetz für die Nova-App (Port 7341) und Fernverbindung übers Internet
             let phone_host: Arc<dyn LinkHost> = Arc::new(PhoneHost { app: app.handle().clone() });
+            let relay_url = link.settings.read().map(|s| s.relay_url.clone()).unwrap_or_default();
+            if !relay_url.trim().is_empty() {
+                let relay = nova_core::relay::Relay::new(&relay_url, link.clone());
+                let _ = link.relay.set(relay.clone());
+                let host = phone_host.clone();
+                tauri::async_runtime::spawn(async move { relay.run(host).await });
+            }
             tauri::async_runtime::spawn(async move {
                 if let Err(e) = link::serve(link, phone_host).await {
                     log::warn!("Handy-Verbindung nicht gestartet: {e}");
