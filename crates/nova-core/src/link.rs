@@ -85,6 +85,8 @@ pub struct Link {
     pub memory: Memory,
     pairing: Mutex<Option<Pairing>>,
     last_seen: Mutex<Option<Instant>>,
+    /// Wann die App zuletzt gemeldet hat „Nova ist jetzt hier auf dem Handy“
+    arrived: Mutex<Option<Instant>>,
     /// Erinnerungen und Gedanken vom PC, die die App beim nächsten Melden abholt und vorliest
     notices: Mutex<Vec<String>>,
     /// Eigene IP-Adresse der letzten Verbindung vom Handy (zeigt, welche Netzwerkkarte zählt)
@@ -171,7 +173,7 @@ fn pc_name() -> String {
 
 impl Link {
     pub fn new(settings: Arc<RwLock<Settings>>, settings_path: std::path::PathBuf, memory: Memory) -> Self {
-        Self { settings, settings_path, memory, pairing: Mutex::new(None), last_seen: Mutex::new(None), notices: Mutex::new(vec![]), local_ip: Mutex::new(None), relay: std::sync::OnceLock::new(), seen: Mutex::new(Default::default()) }
+        Self { settings, settings_path, memory, pairing: Mutex::new(None), last_seen: Mutex::new(None), arrived: Mutex::new(None), notices: Mutex::new(vec![]), local_ip: Mutex::new(None), relay: std::sync::OnceLock::new(), seen: Mutex::new(Default::default()) }
     }
 
     fn settings(&self) -> Settings {
@@ -185,6 +187,11 @@ impl Link {
     /// Hat sich die App in den letzten Sekunden gemeldet?
     pub fn phone_alive(&self) -> bool {
         self.last_seen.lock().unwrap_or_else(|e| e.into_inner()).is_some_and(|t| t.elapsed() < ALIVE)
+    }
+
+    /// Hat die App seit `t` bestätigt, dass Nova dort angekommen ist (Symbol sichtbar, Mikrofon an)?
+    pub fn arrived_since(&self, t: Instant) -> bool {
+        self.arrived.lock().unwrap_or_else(|e| e.into_inner()).is_some_and(|a| a >= t)
     }
 
     /// Novas Wohnort hat sich geändert: Handy sofort benachrichtigen (übers Internet, falls nicht im WLAN).
@@ -439,6 +446,13 @@ impl Link {
                 }))
             }
             ("GET", "/kontext") => self.context(host),
+            // Die App meldet: Nova ist jetzt wirklich auf dem Handy (oder nicht, z. B. weil Android es verhindert hat)
+            ("POST", "/angekommen") => {
+                if body["lebt"] != false {
+                    *self.arrived.lock().unwrap_or_else(|e| e.into_inner()) = Some(Instant::now());
+                }
+                ok(json!({"ort": ort(host.location())}))
+            }
             ("POST", "/werkzeug") => {
                 let name = body["name"].as_str().unwrap_or("");
                 ok(self.run_tool(host, name, &body["input"]).await)
@@ -682,8 +696,15 @@ mod tests {
         assert_eq!(r.status, 403);
 
         let auth = format!("Bearer {token}");
+        let t0 = Instant::now();
         let r = link.handle(&host, "POST", "/wechsel", Some(&auth), &json!({"ort": "handy"})).await;
         assert_eq!(r.body["ort"], "handy");
+        assert!(!link.arrived_since(t0), "noch nicht bestätigt");
+        link.handle(&host, "POST", "/angekommen", Some(&auth), &json!({"lebt": false})).await;
+        assert!(!link.arrived_since(t0));
+        let r = link.handle(&host, "POST", "/angekommen", Some(&auth), &json!({"lebt": true})).await;
+        assert_eq!(r.body["ort"], "handy");
+        assert!(link.arrived_since(t0));
         link.push_notice("Trink was.");
         let r = link.handle(&host, "GET", "/status", Some(&auth), &Value::Null).await;
         assert_eq!(r.body["nachrichten"][0], "Trink was.");

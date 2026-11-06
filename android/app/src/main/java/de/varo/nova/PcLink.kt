@@ -196,6 +196,11 @@ class PcLink(private val context: Context, private val prefs: Prefs, private val
     fun switchTo(ort: String): String =
         call("POST", "/wechsel", JSONObject().put("ort", ort)).optString("antwort")
 
+    /** Dem PC melden: Nova ist jetzt wirklich hier (Symbol sichtbar). Sonst holt der PC ihn nach einer Minute zurück. */
+    fun arrived() {
+        runCatching { call("POST", "/angekommen", JSONObject().put("lebt", true), timeoutMs = 4000) }
+    }
+
     fun context(viaInternet: Boolean = true): JSONObject = call("GET", "/kontext", timeoutMs = 8000, viaInternet = viaInternet)
 
     /** Auftrag an Nova am PC (dort mit allen PC-Werkzeugen). */

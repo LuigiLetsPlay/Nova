@@ -21,7 +21,7 @@ use nova_core::tools::{
 };
 use nova_core::handy::{self, Device, Handy, HandyPlugin};
 use nova_core::link::{self, Link, LinkHost};
-use nova_core::{voice, wakeword, Brain};
+use nova_core::{voice, voiceprint, wakeword, Brain};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, RwLock};
@@ -221,6 +221,9 @@ async fn switch_to(app: &tauri::AppHandle, device: Device) -> String {
             Ok(r) => {
                 let _ = app.emit("nova-location", "handy");
                 place_home(app);
+                if state.handy.app_mode() {
+                    watch_arrival(app.clone());
+                }
                 r
             }
             Err(e) => e.0,
@@ -232,6 +235,36 @@ async fn switch_to(app: &tauri::AppHandle, device: Device) -> String {
             "Bin wieder da.".into()
         }
     }
+}
+
+/// Nach „switch Handy“: Meldet die App nicht innerhalb einer Minute, dass Nova dort angekommen ist, kommt er an
+/// den PC zurück und sagt, woran es liegen kann. So ist Nova nie „nirgends“.
+fn watch_arrival(app: tauri::AppHandle) {
+    let started = std::time::Instant::now();
+    tauri::async_runtime::spawn(async move {
+        for _ in 0..60 {
+            tokio::time::sleep(std::time::Duration::from_secs(1)).await;
+            let state = app.state::<AppState>();
+            if state.handy.device() != Device::Handy || state.link.arrived_since(started) {
+                return;
+            }
+        }
+        // wie switch_to(Pc), nur ohne Rückruf hierher
+        app.state::<AppState>().handy.go_pc().await;
+        let _ = app.emit("nova-location", "pc");
+        place_home(&app);
+        let hello = "Ich bin wieder am PC.";
+        let _ = app.emit(
+            "nova-notice",
+            Notice {
+                kind: "gedanke".into(),
+                text: format!(
+                    "Auf dem Handy ist Nova nicht aufgetaucht. Öffne die Nova-App einmal und schau oben, was dort fehlt \
+                     (meist „Akku nicht einschränken“). {hello}"
+                ),
+            },
+        );
+    });
 }
 
 impl AppState {
@@ -365,6 +398,53 @@ async fn transcribe(state: State<'_, AppState>, audio_b64: String, mime: String)
 #[tauri::command]
 fn check_wake(state: State<'_, AppState>, text: String) -> Option<String> {
     wakeword::split_wake_word(&text, &state.settings().wake_word)
+}
+
+/// Gehörten Satz prüfen: Weckwort, und redet er wirklich mit Nova? None = nicht reagieren.
+#[tauri::command]
+async fn hear(state: State<'_, AppState>, text: String, followup: bool, last_reply: String) -> CmdResult<Option<String>> {
+    Ok(nova_core::angesprochen::hear(&state.settings(), &text, followup, &last_reply).await)
+}
+
+fn pcm_from_b64(b64: &str) -> CmdResult<Vec<i16>> {
+    let bytes = base64::engine::general_purpose::STANDARD.decode(b64).map_err(err)?;
+    Ok(bytes.chunks_exact(2).map(|c| i16::from_le_bytes([c[0], c[1]])).collect())
+}
+
+fn voice_profile(state: &AppState) -> Option<voiceprint::Profile> {
+    state.memory.get_profile(voiceprint::PROFILE_KEY).and_then(|s| serde_json::from_str(&s).ok())
+}
+
+/// Ist das seine Stimme? (ohne eingelernten Abdruck immer ja)
+#[tauri::command]
+fn voice_check(state: State<'_, AppState>, pcm_b64: String) -> CmdResult<bool> {
+    let pcm = pcm_from_b64(&pcm_b64)?;
+    let (ok, d) = voiceprint::matches(voice_profile(&state).as_ref(), &pcm);
+    log::info!("Stimme: Abstand {d:.2} -> {}", if ok { "er" } else { "fremd" });
+    Ok(ok)
+}
+
+/// Merkmale eines Einlern-Satzes (None = zu kurz, nochmal sprechen)
+#[tauri::command]
+fn voice_features(pcm_b64: String) -> CmdResult<Option<Vec<f64>>> {
+    Ok(voiceprint::features(&pcm_from_b64(&pcm_b64)?))
+}
+
+/// Aus den Einlern-Sätzen den Abdruck bauen und das Stimmschloss einschalten.
+#[tauri::command]
+fn voice_enroll(state: State<'_, AppState>, samples: Vec<Vec<f64>>) -> CmdResult<PublicSettings> {
+    let p = voiceprint::enroll(&samples).ok_or("Mindestens drei Sätze nötig.")?;
+    state.memory.set_profile(voiceprint::PROFILE_KEY, &serde_json::to_string(&p).map_err(err)?).map_err(err)?;
+    let mut s = state.settings();
+    s.voice_lock = true;
+    s.save(&state.settings_path).map_err(err)?;
+    *state.settings.write().unwrap_or_else(|e| e.into_inner()) = s.clone();
+    Ok(s.public())
+}
+
+#[tauri::command]
+fn voice_enrolled(state: State<'_, AppState>) -> bool {
+    voice_profile(&state).is_some()
 }
 
 #[tauri::command]
@@ -806,6 +886,11 @@ fn main() {
             reload_ui,
             ui_ready,
             get_location,
+            hear,
+            voice_check,
+            voice_features,
+            voice_enroll,
+            voice_enrolled,
             toggle_corner,
             pair_phone,
             pc_setup,

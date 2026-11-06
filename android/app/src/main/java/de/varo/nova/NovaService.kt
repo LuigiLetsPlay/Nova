@@ -100,6 +100,13 @@ class NovaService : Service() {
         startForegroundSafe(mic = false)
         if (prefs.paired) relay.start()
         running = true
+        Autostart.schedule(this)
+    }
+
+    /** App aus der Übersicht weggewischt: manche Handys beenden dann auch den Dienst. Kurz danach neu starten. */
+    override fun onTaskRemoved(rootIntent: Intent?) {
+        super.onTaskRemoved(rootIntent)
+        if (prefs.autostart) Autostart.soon(this)
     }
 
     @Volatile private var micOn = false
@@ -238,6 +245,8 @@ class NovaService : Service() {
         delay(400) // Symbol ist sichtbar -> Android erlaubt das Mikrofon
         enableMic()
         updateWakeLock()
+        // Dem PC sofort sagen, dass Nova hier angekommen ist (sonst holt er ihn zurück)
+        if (prefs.paired) scope.launch(Dispatchers.IO) { link.arrived() }
         brain.reset()
         if (prefs.paired) withContext(Dispatchers.IO) {
             shared.flush(viaInternet = false)
@@ -362,7 +371,8 @@ class NovaService : Service() {
         var askedInternet = false
         var lastInternetFlush = System.currentTimeMillis()
         while (scope.isActive) {
-            delay(if (living) 30_000 else 20_000)
+            // Wartet Nova am PC, schaut das Handy im WLAN alle 5 s nach, ob es ihn holen soll (die Anfrage ist winzig)
+            delay(if (living) 30_000 else if (onWifi()) 5_000 else 20_000)
             if (!prefs.paired) continue
             val st = withContext(Dispatchers.IO) { link.status(viaInternet = false) }
             if (st == null) {

@@ -255,8 +255,10 @@ async function send(text) {
       caption("nova", reply);
       await say(reply);
     }
+    return reply || "";
   } catch (e) {
     caption("nova", `Fehler: ${e}`);
+    return "";
   } finally {
     setState("idle");
     refreshLiveCards();
@@ -573,6 +575,7 @@ let elevenPauseUntil = 0;
 try { elevenPauseUntil = Number(localStorage.getItem("nova-eleven-pause")) || 0; } catch {}
 
 async function say(text) {
+  if (novaWhere === "handy") return; // auf dem Handy: der PC schweigt ganz
   setState("speaking");
   const useEleven = settings && settings.voice_engine !== "kostenlos" && settings.has_elevenlabs_key && Date.now() > elevenPauseUntil;
   if (!useEleven) {
@@ -689,6 +692,46 @@ async function initMic() {
   return true;
 }
 
+/** Mikrofon ganz freigeben (Windows zeigt es dann auch nicht mehr als benutzt an). */
+function releaseMic() {
+  if (!micStream) return;
+  for (const t of micStream.getTracks()) t.stop();
+  micStream = null;
+  micAnalyser = null;
+}
+
+// ---------------------------------------------------------------------------
+// Stimmabdruck: Aufnahme -> 16 kHz Mono-PCM (für die Stimm-Erkennung im Kern)
+// ---------------------------------------------------------------------------
+async function blobToPcm16(blob) {
+  const ac = ensureAudioCtx();
+  const decoded = await ac.decodeAudioData(await blob.arrayBuffer());
+  const len = Math.ceil(decoded.duration * 16000);
+  if (!len) return "";
+  const off = new OfflineAudioContext(1, len, 16000);
+  const src = off.createBufferSource();
+  src.buffer = decoded;
+  src.connect(off.destination);
+  src.start();
+  const data = (await off.startRendering()).getChannelData(0);
+  const bytes = new Uint8Array(data.length * 2);
+  const view = new DataView(bytes.buffer);
+  for (let i = 0; i < data.length; i++) view.setInt16(i * 2, Math.max(-1, Math.min(1, data[i])) * 32767, true);
+  let bin = "";
+  for (let i = 0; i < bytes.length; i += 0x8000) bin += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
+  return btoa(bin);
+}
+
+/** Ist das seine Stimme? (true, wenn das Stimmschloss aus ist oder die Prüfung nicht klappt) */
+async function ownerVoice(blob) {
+  if (!settings || !settings.voice_lock) return true;
+  try {
+    return await invoke("voice_check", { pcmB64: await blobToPcm16(blob) });
+  } catch {
+    return true;
+  }
+}
+
 let micFreq = null;
 function micLevel() {
   if (!micFreq) micFreq = new Uint8Array(micAnalyser.frequencyBinCount);
@@ -744,6 +787,7 @@ async function blobToText(blob) {
 let pttActive = false;
 async function pushToTalk() {
   if (state !== "idle" || pttActive) { pttActive = false; return; }
+  if (novaWhere === "handy") { toast("Nova ist gerade auf deinem Handy. Klick aufs Tray-Symbol oder sag am Handy „Nova switch PC“.", 6000); return; }
   if (!(await initMic())) return;
   pttActive = true;
   setState("listening");
@@ -763,19 +807,42 @@ async function pushToTalk() {
 }
 
 let alwaysLoop = false;
+const notMe = () => { statusEl.textContent = "das war nicht deine Stimme"; setTimeout(() => setState(state), 2500); };
+
+/** Nach einer Antwort kurz weiter zuhören: Redet er weiter mit Nova (ohne Weckwort), geht das Gespräch weiter. */
+async function followUp(lastReply) {
+  while (lastReply && settings && settings.listen_mode === "immer" && settings.follow_up !== false && novaWhere !== "handy") {
+    const blob = await recordUtterance({
+      waitForSpeech: 6000,
+      cancel: () => state !== "idle" || novaWhere === "handy",
+    });
+    if (!blob) return;
+    if (!(await ownerVoice(blob))) { notMe(); return; }
+    const heard = await blobToText(blob);
+    const command = await invoke("hear", { text: heard || "", followup: true, lastReply });
+    if (!command) return; // er redet mit jemand anderem
+    lastReply = await send(command);
+  }
+}
+
 async function runAlwaysListening() {
-  if (alwaysLoop || !(await initMic())) return;
+  if (alwaysLoop) return;
   alwaysLoop = true;
   while (settings && settings.listen_mode === "immer") {
+    if (novaWhere === "handy") { releaseMic(); await sleep(1000); continue; }
     if (state !== "idle") { await sleep(200); continue; }
+    if (!(await initMic())) { await sleep(5000); continue; }
     try {
       const blob = await recordUtterance({
         waitForSpeech: Infinity,
-        cancel: () => state !== "idle" || settings.listen_mode !== "immer",
+        cancel: () => state !== "idle" || settings.listen_mode !== "immer" || novaWhere === "handy",
       });
       if (!blob) continue;
       const heard = await blobToText(blob);
-      let command = await invoke("check_wake", { text: heard || "" });
+      if ((await invoke("check_wake", { text: heard || "" })) == null) continue;
+      if (!(await ownerVoice(blob))) { notMe(); continue; }
+      // Redet er mit Nova oder nur über ihn / mit jemand anderem?
+      let command = await invoke("hear", { text: heard || "", followup: false, lastReply: "" });
       if (command === null || command === undefined) continue;
       if (!command) {
         await say("Ja, Sir?");
@@ -783,15 +850,17 @@ async function runAlwaysListening() {
         const b2 = await recordUtterance({ waitForSpeech: 6000 });
         setState("idle");
         if (!b2) continue;
+        if (!(await ownerVoice(b2))) { notMe(); continue; }
         command = await blobToText(b2);
       }
-      if (command) await send(command);
+      if (command) await followUp(await send(command));
     } catch (e) {
       toast(`Spracherkennung: ${e}`, 8000);
       await sleep(3000);
     }
   }
   alwaysLoop = false;
+  releaseMic();
 }
 
 micBtn.addEventListener("click", () => { ensureAudioCtx(); pushToTalk(); });
@@ -893,6 +962,8 @@ $("#settings-form").addEventListener("submit", async (e) => {
     freellm_key: f.freellm_key.value,
     video_ordner: f.video_ordner.value.trim(),
     listen_mode: f.listen_mode.value,
+    follow_up: f.follow_up.checked,
+    voice_lock: f.voice_lock.checked,
     wake_word: f.wake_word.value.trim().toLowerCase() || "nova",
     water_interval_min: num("water_interval_min"),
     proactive_interval_min: num("proactive_interval_min"),
@@ -1003,6 +1074,46 @@ listen("nova-reload", async () => {
   await sleep(600);
   try { sessionStorage.setItem("nova-reloaded", "1"); } catch {}
   invoke("reload_ui");
+});
+
+// Stimme einlernen: fünf Sätze sprechen, daraus baut Nova deinen Stimmabdruck (bleibt auf dem PC)
+const ENROLL = [
+  "Nova, wie wird das Wetter morgen?",
+  "Nova, setz Milch auf meine Einkaufsliste.",
+  "Nova, öffne bitte Spotify.",
+  "Nova, was steht heute in meinem Kalender?",
+  "Nova, erinnere mich in zehn Minuten an die Wäsche.",
+];
+let enrolling = false;
+$("#btn-enroll").addEventListener("click", async () => {
+  if (enrolling || state !== "idle") return;
+  const hint = $("#enroll-hint");
+  if (!(await initMic())) return;
+  enrolling = true;
+  ensureAudioCtx();
+  const samples = [];
+  let tries = 0;
+  setState("listening");
+  try {
+    while (samples.length < ENROLL.length && tries < 10) {
+      tries++;
+      hint.textContent = `Satz ${samples.length + 1} von ${ENROLL.length}, bitte normal sprechen: „${ENROLL[samples.length]}“`;
+      const blob = await recordUtterance({ waitForSpeech: 8000 });
+      const f = blob ? await invoke("voice_features", { pcmB64: await blobToPcm16(blob) }) : null;
+      if (f) samples.push(f);
+      else { hint.textContent = "Nichts gehört, nochmal."; await sleep(1200); }
+    }
+    if (samples.length >= 3) {
+      settings = await invoke("voice_enroll", { samples });
+      fillSettings(settings);
+      hint.textContent = "Fertig: Nova kennt jetzt deine Stimme und hört am PC nur noch auf dich.";
+    } else hint.textContent = "Hat nicht geklappt, bitte in ruhiger Umgebung nochmal versuchen.";
+  } catch (e) {
+    hint.textContent = `Einlernen: ${e}`;
+  } finally {
+    enrolling = false;
+    setState("idle");
+  }
 });
 
 $("#btn-size").addEventListener("click", () => invoke("toggle_corner").catch((e) => toast(String(e))));

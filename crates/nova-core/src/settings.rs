@@ -35,6 +35,10 @@ pub struct Settings {
     pub wake_word: String,
     /// "taste" = Leertaste/Klick zum Sprechen, "immer" = hört dauerhaft auf das Weckwort
     pub listen_mode: String,
+    /// Nur auf seine eingelernte Stimme hören (Stimmabdruck am PC)
+    pub voice_lock: bool,
+    /// Nach einer Antwort kurz ohne Weckwort weiter zuhören (Nova prüft, ob er noch mit ihm redet)
+    pub follow_up: bool,
 
     pub water_interval_min: i64,
     pub proactive_interval_min: i64,
@@ -95,6 +99,8 @@ impl Default for Settings {
             language: "de".into(),
             wake_word: "nova".into(),
             listen_mode: "taste".into(),
+            voice_lock: false,
+            follow_up: true,
             discord_bot_token: String::new(),
             discord_user_id: String::new(),
             handy_token: String::new(),
