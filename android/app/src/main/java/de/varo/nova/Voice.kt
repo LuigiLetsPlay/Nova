@@ -176,7 +176,11 @@ class Voice(private val context: Context, private val prefs: Prefs) {
 
     /** Satz -> Text. Kostenlos über die Spracherkennung des Handys, sonst (oder als Ersatz) ElevenLabs. */
     /** Den PC verstehen lassen (setzt der Dienst, wenn gekoppelt). null = PC nicht erreichbar. */
-    var viaPc: (suspend (ByteArray) -> Pair<String, String>?)? = null
+    var viaPc: (suspend (ByteArray) -> Pair<String, String>)? = null
+
+    /** Fehlt das deutsche Offline-Paket (Fehler 13), die Handy-Erkennung eine Weile überspringen */
+    @Volatile private var offlineMissingUntil = 0L
+    @Volatile private var downloadAsked = false
 
     /** Warum zuletzt nichts verstanden wurde (für die Anzeige) */
     @Volatile var lastProblem = ""
@@ -188,24 +192,36 @@ class Voice(private val context: Context, private val prefs: Prefs) {
      */
     suspend fun transcribe(u: Utterance): String {
         val why = ArrayList<String>()
-        if (Build.VERSION.SDK_INT >= 33 && SpeechRecognizer.isRecognitionAvailable(context)) {
-            val onDevice = SpeechRecognizer.isOnDeviceRecognitionAvailable(context)
-            if (onDevice) androidStt(u, true, why)?.takeIf { it.isNotBlank() }?.let { lastProblem = ""; return it }
-            androidStt(u, false, why)?.takeIf { it.isNotBlank() }?.let { lastProblem = ""; return it }
-        } else why += "Handy-Erkennung braucht Android 13"
-        if (prefs.elevenKey.isNotEmpty() && prefs.voiceEngine != "kostenlos") {
+        val sdk33 = Build.VERSION.SDK_INT >= 33 && SpeechRecognizer.isRecognitionAvailable(context)
+        // 1. Auf dem Handy, offline (schnell, kostenlos) – sofern das deutsche Paket da ist
+        if (sdk33 && SpeechRecognizer.isOnDeviceRecognitionAvailable(context) && System.currentTimeMillis() > offlineMissingUntil) {
+            androidStt(u, true, why)?.takeIf { it.isNotBlank() }?.let { lastProblem = ""; return it }
+            if (lastSttError == 13 || lastSttError == 12) { // Sprache nicht verfügbar: Paket fehlt
+                offlineMissingUntil = System.currentTimeMillis() + 10 * 60_000
+                askOfflineDownload()
+            }
+        }
+        // 2. Azure (5 Stunden im Monat kostenlos), Schlüssel kommt vom PC
+        if (prefs.azureKey.isNotEmpty()) {
+            runCatching { withContext(Dispatchers.IO) { azureStt(u.wav()) } }
+                .onSuccess { if (it.isNotBlank()) { lastProblem = ""; return it } else why += "Azure: nichts erkannt" }
+                .onFailure { why += "Azure: ${it.message}" }
+        }
+        // 3. ElevenLabs (auch wenn Nova mit der kostenlosen Stimme spricht)
+        if (prefs.elevenKey.isNotEmpty()) {
             runCatching { withContext(Dispatchers.IO) { elevenStt(u.wav()) } }
                 .onSuccess { if (it.isNotBlank()) { lastProblem = ""; return it } else why += "ElevenLabs: nichts erkannt" }
                 .onFailure { why += "ElevenLabs: ${it.message}" }
         }
+        // 4. Der PC (hat noch freie KI und Whisper)
         viaPc?.let { pc ->
             val r = withContext(Dispatchers.IO) { pc(u.wav()) }
-            when {
-                r == null -> why += "PC nicht erreichbar"
-                r.first.isNotBlank() -> { lastProblem = ""; return r.first }
-                else -> why += "PC: ${r.second.ifBlank { "nichts erkannt" }}"
-            }
+            if (r.first.isNotBlank()) { lastProblem = ""; return r.first }
+            why += "PC: ${r.second.ifBlank { "nichts erkannt" }}"
         }
+        // 5. Google online (klappt nicht auf jedem Handy mit eigener Aufnahme)
+        if (sdk33) androidStt(u, false, why)?.takeIf { it.isNotBlank() }?.let { lastProblem = ""; return it }
+        if (!sdk33) why += "Handy-Erkennung braucht Android 13"
         lastProblem = why.joinToString("; ")
         return ""
     }
@@ -268,6 +284,34 @@ class Voice(private val context: Context, private val prefs: Prefs) {
         withContext(Dispatchers.Main) { runCatching { recognizer.destroy() } }
         runCatching { pipe[0].close() }
         return text?.trim()
+    }
+
+    /** Das deutsche Offline-Sprachpaket herunterladen lassen (Android fragt bzw. lädt im Hintergrund). */
+    private fun askOfflineDownload() {
+        if (downloadAsked || Build.VERSION.SDK_INT < 33) return
+        downloadAsked = true
+        android.os.Handler(android.os.Looper.getMainLooper()).post {
+            runCatching {
+                val r = SpeechRecognizer.createOnDeviceSpeechRecognizer(context)
+                r.triggerModelDownload(Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).putExtra(RecognizerIntent.EXTRA_LANGUAGE, "de-DE"))
+                android.os.Handler(android.os.Looper.getMainLooper()).postDelayed({ runCatching { r.destroy() } }, 5000)
+            }
+        }
+    }
+
+    private fun azureStt(wav: ByteArray): String {
+        val region = prefs.azureRegion.ifBlank { "westeurope" }
+        val (status, bytes) = Http.request(
+            "https://$region.stt.speech.microsoft.com/speech/recognition/conversation/cognitiveservices/v1?language=de-DE",
+            "POST",
+            mapOf("Ocp-Apim-Subscription-Key" to prefs.azureKey),
+            wav,
+            contentType = "audio/wav; codecs=audio/pcm; samplerate=16000",
+            timeoutMs = 15_000,
+        )
+        val text = String(bytes)
+        if (status != 200) throw HttpException(status, if (status == 401) "Schlüssel ungültig" else "Fehler $status")
+        return JSONObject(text).optString("DisplayText").trim()
     }
 
     private fun elevenStt(wav: ByteArray): String {

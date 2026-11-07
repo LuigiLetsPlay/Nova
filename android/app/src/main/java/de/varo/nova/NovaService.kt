@@ -100,7 +100,7 @@ class NovaService : Service() {
         })
         ear = Ear(onLevel = { bubble.level(it) }, onSpeech = { bubble.hearing(it) })
         brain = Brain(prefs, ::tools)
-        voice.viaPc = { wav -> if (prefs.paired) link.transcribe(wav) else null }
+        voice.viaPc = { wav -> if (prefs.paired) link.transcribe(wav) else "" to "nicht gekoppelt" }
         reloadSettings()
         getSystemService(NotificationManager::class.java).apply {
             createNotificationChannel(NotificationChannel(CHANNEL, "Nova ist hier", NotificationManager.IMPORTANCE_LOW))

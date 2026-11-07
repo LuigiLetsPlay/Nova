@@ -115,6 +115,13 @@ class Prefs(context: Context) {
     /** Deine Stimme und die Stimmen anderer Leute (Abdruck, Proben, Personen) */
     fun voices() = Voices({ str(it) }, { k, v -> put(k, v) })
 
+    var azureKey: String
+        get() = str("azure_speech_key")
+        set(v) = put("azure_speech_key", v)
+    var azureRegion: String
+        get() = str("azure_speech_region", "westeurope")
+        set(v) = put("azure_speech_region", v)
+
     /** Stimmprofil (Merkmale, JSON) */
     var voicePrint: String
         get() = str("voice_print")

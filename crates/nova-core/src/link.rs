@@ -365,6 +365,7 @@ impl Link {
             .into_iter()
             .filter(|t| PHONE_TOOLS.contains(&t["name"].as_str().unwrap_or("")))
             .collect();
+        let s = self.settings();
         ok(json!({
             "wissen": self.memory.summary_for_prompt(),
             "fokus": self.memory.get_profile("aktueller_fokus"),
@@ -372,6 +373,12 @@ impl Link {
             "kalender": host.calendar(30),
             "verlauf": recent,
             "werkzeuge": tools,
+            // Damit das Handy selbst verstehen kann, auch wenn der PC aus ist (gleiche Schlüssel wie beim Koppeln)
+            "schluessel": {
+                "elevenlabs_api_key": s.elevenlabs_api_key,
+                "azure_speech_key": s.azure_speech_key,
+                "azure_speech_region": s.azure_speech_region,
+            },
         }))
     }
 

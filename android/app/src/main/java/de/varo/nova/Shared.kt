@@ -98,6 +98,11 @@ class Shared(private val prefs: Prefs, private val link: PcLink) {
                 o.optString("notes").takeIf { n -> n.isNotBlank() }?.let { n -> " – $n" }.orEmpty()
         }
         k.optJSONArray("werkzeuge")?.let { prefs.sharedTools = it.toString() }
+        k.optJSONObject("schluessel")?.let { sk ->
+            sk.optString("elevenlabs_api_key").takeIf { it.isNotBlank() }?.let { prefs.elevenKey = it }
+            sk.optString("azure_speech_key").takeIf { it.isNotBlank() }?.let { prefs.azureKey = it }
+            sk.optString("azure_speech_region").takeIf { it.isNotBlank() }?.let { prefs.azureRegion = it }
+        }
         prefs.snapshotAt = System.currentTimeMillis()
         true
     }.getOrDefault(false)
