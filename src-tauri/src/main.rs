@@ -106,6 +106,11 @@ impl LinkHost for PhoneHost {
         let list = state.calendar.upcoming(Local::now().naive_local(), days).unwrap_or_default();
         serde_json::to_value(list).unwrap_or_default()
     }
+
+    /// Handy-Steuerung: Ansage vom Handy (neue Nachricht, Ergebnis eines Handy-Auftrags) als Hinweis-Karte + Stimme
+    fn phone_notice(&self, text: &str) {
+        let _ = self.app.emit("nova-notice", Notice { kind: "handy".into(), text: text.to_string() });
+    }
 }
 
 /// Tray-Symbol: Nova zeigen (holt ihn auch vom Handy zurück) oder ganz beenden.
@@ -826,6 +831,9 @@ fn main() {
                     let _ = switch_handle.run_on_main_thread(move || place_home(&app));
                 }),
             }))?;
+
+            // Handy-Steuerung: Handy-Nachrichten ansagen, Aufträge ans Handy geben
+            registry.register(Arc::new(nova_core::handyfern::HandyfernPlugin { link: link.clone() }))?;
 
             // Bildschirme und offene Fenster; der gewählte Bildschirm gilt auch für die Bildschirmsteuerung
             let monitor = Arc::new(std::sync::atomic::AtomicUsize::new(0));

@@ -49,6 +49,8 @@ pub trait LinkHost: Send + Sync {
     async fn tool(&self, name: &str, args: &Value) -> (String, bool);
     /// Termine der nächsten Tage (für die Handy-Kopie des Kalenders).
     fn calendar(&self, days: i64) -> Value;
+    /// Handy-Steuerung: Etwas vom Handy ansagen (neue Nachricht, Ergebnis eines Handy-Auftrags).
+    fn phone_notice(&self, _text: &str) {}
 }
 
 /// Werkzeuge, die Nova auf dem Handy genauso benutzt wie am PC. Sie arbeiten auf demselben Gedächtnis,
@@ -450,6 +452,7 @@ impl Link {
                 ok(json!({
                     "ort": ort(host.location()), "seit": host.since(), "pc": pc_name(), "nachrichten": notices,
                     "mac": mac, "broadcast": broadcast, "relay_url": self.settings().relay_url,
+                    "handy_auftraege": crate::handyfern::remote().pending_jobs(),
                 }))
             }
             ("GET", "/kontext") => self.context(host),
@@ -520,6 +523,24 @@ impl Link {
                 }
                 let said = host.switch(to).await;
                 ok(json!({"ort": ort(host.location()), "antwort": said}))
+            }
+            // Handy-Steuerung: neue Nachrichten am Handy, während Nova am PC lebt
+            ("POST", "/meldung") => {
+                let items = body["nachrichten"].as_array().cloned().unwrap_or_default();
+                if let Some(say) = crate::handyfern::remote().add_messages(&items) {
+                    if host.location() == Device::Pc {
+                        host.phone_notice(&say);
+                    }
+                }
+                ok(json!({"ok": true}))
+            }
+            ("POST", "/handy-ergebnis") => {
+                crate::handyfern::remote().job_done(body["id"].as_str().unwrap_or(""));
+                let answer = body["antwort"].as_str().unwrap_or("").trim();
+                if !answer.is_empty() && host.location() == Device::Pc {
+                    host.phone_notice(answer);
+                }
+                ok(json!({"ok": true}))
             }
             ("POST", "/auftrag") => {
                 let text = body["text"].as_str().unwrap_or("").trim();

@@ -588,6 +588,10 @@ impl Brain {
 
     /// Der Nutzer sagt etwas -> Nova antwortet (führt dabei Werkzeuge aus).
     pub async fn ask(&self, text: &str, log_user: bool) -> String {
+        // Handy-Steuerung: Das Handy darf nur abschicken, wenn er es selbst gerade gesagt hat
+        if !self.guest.load(Ordering::SeqCst) {
+            crate::handyfern::remote().user_said(text);
+        }
         let s = self.settings();
         let mut session = self.session.lock().await;
         self.stop.store(false, Ordering::SeqCst);

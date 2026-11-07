@@ -988,7 +988,7 @@ $("#composer").addEventListener("submit", (e) => {
 // Erinnerungen & eigene Gedanken -> Hinweis-Karte + Stimme
 // ---------------------------------------------------------------------------
 const noticeQueue = [];
-const NOTICE_TITLE = { termin: "Erinnerung", geburtstag: "Geburtstag", trinken: "Trinken", gedanke: "Idee" };
+const NOTICE_TITLE = { termin: "Erinnerung", geburtstag: "Geburtstag", trinken: "Trinken", gedanke: "Idee", handy: "Handy" };
 listen("nova-notice", (e) => { noticeQueue.push(e.payload); drainNotices(); });
 async function drainNotices() {
   if (drainNotices.running) return;

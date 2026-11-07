@@ -114,6 +114,8 @@ class NovaService : Service() {
         if (prefs.paired) relay.start()
         running = true
         Autostart.schedule(this)
+        // Handy-Steuerung: neue Nachrichten ansagen (oder Nova am PC melden)
+        Messages.onNew = { onMessage() }
     }
 
     /** App aus der Übersicht weggewischt: manche Handys beenden dann auch den Dienst. Kurz danach neu starten. */
@@ -307,6 +309,7 @@ class NovaService : Service() {
                 }
             }
             "nachricht" -> inTurn(60_000) { if (living) speak(ev.optString("text")) }
+            "auftrag" -> runPcJob(ev) // Handy-Steuerung: Auftrag von Nova am PC
         }
     }
 
@@ -413,6 +416,7 @@ class NovaService : Service() {
                 shared.flush(viaInternet = false)
                 if (System.currentTimeMillis() - prefs.snapshotAt > 15 * 60_000) shared.refresh(viaInternet = false)
             }
+            for (job in st.jobs) runPcJob(job) // Handy-Steuerung
             if (living) {
                 if (st.ort == "pc") {
                     // Wer zuletzt benutzt wurde, gewinnt
@@ -422,6 +426,73 @@ class NovaService : Service() {
                 for (n in st.notices) scope.launch { inTurn(60_000) { if (living) speak(n) } }
             } else if (st.ort == "handy") {
                 inTurn(60_000) { becomeLiving("Bin da.") }
+            }
+        }
+    }
+
+    // ---------------------------------------------------------------- Handy-Steuerung: Nachrichten und PC-Aufträge
+
+    @Volatile private var messageBatch = false
+    private val doneJobs = LinkedHashSet<String>()
+    private var lastInternetReport = 0L
+
+    /** Neue Nachricht: kurz sammeln, dann hier ansagen (lebt Nova hier) oder Nova am PC melden. */
+    private fun onMessage() {
+        if (messageBatch) return
+        messageBatch = true
+        scope.launch {
+            delay(4000) // mehrere Nachrichten auf einmal zusammenfassen
+            messageBatch = false
+            val items = Messages.unannounced()
+            if (items.isEmpty()) return@launch
+            if (!living) {
+                if (!prefs.paired) return@launch
+                // Übers Internet nur sparsam (ntfy hat ein Tageslimit)
+                val internet = System.currentTimeMillis() - lastInternetReport > 60_000
+                val ok = withContext(Dispatchers.IO) { link.reportMessages(items, viaInternet = internet) }
+                if (ok) {
+                    if (link.lastRoute == "internet") lastInternetReport = System.currentTimeMillis()
+                    items.forEach { it.announced = true; it.known = true } // Nova am PC sagt an und erinnert
+                    log("Nachrichten an den PC gemeldet: ${items.size}")
+                }
+                return@launch
+            }
+            if (!Messages.mayAnnounce(this@NovaService)) { log("Bitte nicht stören: Nachricht nur gemerkt"); return@launch }
+            inTurn(90_000) {
+                val now = Messages.unannounced()
+                if (now.isEmpty() || !living) return@inTurn
+                now.forEach { it.announced = true }
+                log("Nachricht angesagt: ${Messages.announcement(now)}")
+                speak("Sir, ${Messages.announcement(now)} Soll ich vorlesen?")
+                // Hört er nicht (keine Antwort), bleibt die Nachricht offen und Nova erinnert ihn beim nächsten Gespräch
+                val h = listenOnce(7000) ?: return@inTurn
+                if (h.who !is Who.Owner) return@inTurn
+                val t = h.text.lowercase().trim()
+                if (Regex("^(nein|nö|nee|später|jetzt nicht|nicht jetzt|egal|lass)").containsMatchIn(t)) {
+                    now.forEach { it.known = true }
+                    speak("Okay.")
+                    return@inTurn
+                }
+                handle(h.text)
+            }
+        }
+    }
+
+    /** Auftrag von Nova am PC fürs Handy (z. B. „schreib Luigi auf Instagram …“, während er zockt). */
+    private fun runPcJob(job: JSONObject) {
+        val id = job.optString("id")
+        val text = job.optString("text")
+        if (id.isEmpty() || text.isBlank()) return
+        synchronized(doneJobs) {
+            if (!doneJobs.add(id)) return
+            while (doneJobs.size > 50) doneJobs.remove(doneJobs.first())
+        }
+        scope.launch {
+            inTurn(180_000) {
+                log("Auftrag vom PC: „${text.take(80)}“")
+                val answer = withContext(Dispatchers.IO) { brain.askJob(text, job.optBoolean("senden")) }
+                if (living) speak(answer)
+                withContext(Dispatchers.IO) { link.jobDone(id, answer) }
             }
         }
     }
@@ -690,7 +761,7 @@ class NovaService : Service() {
             val name = d.optString("name")
             Tool(name, "", JSONObject(), emptyList(), raw = d) { input -> withContext(Dispatchers.IO) { shared.run(name, input) } }
         }
-        return localTools() + sharedTools
+        return localTools() + PhoneControl.tools(this) + sharedTools // Handy-Steuerung
     }
 
     private fun localTools(): List<Tool> = listOf(

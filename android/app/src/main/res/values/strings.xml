@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="hand_name">Nova – Handy steuern</string>
+    <string name="hand_beschreibung">Damit Nova auf dein Kommando Apps bedient: Bildschirm lesen, tippen, schreiben, wischen. Nachrichten schickt Nova nur ab, wenn du es selbst sagst. Nichts verlässt dein Handy außer zu Claude, wenn Nova einen Auftrag für dich erledigt.</string>
+</resources>

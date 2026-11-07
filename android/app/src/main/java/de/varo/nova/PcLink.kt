@@ -183,14 +183,17 @@ class PcLink(private val context: Context, private val prefs: Prefs, private val
         }
     }
 
-    data class Status(val ort: String, val since: Long, val notices: List<String>)
+    /** [jobs]: Aufträge, die Nova am PC fürs Handy hat (Handy-Steuerung), je {id, text, senden}. */
+    data class Status(val ort: String, val since: Long, val notices: List<String>, val jobs: List<JSONObject> = emptyList())
 
     /** Wo lebt Nova laut PC? null = PC nicht erreichbar. */
     fun status(viaInternet: Boolean = false): Status? = runCatching {
         val r = call("GET", "/status", timeoutMs = 3000, viaInternet = viaInternet)
         applyCommon(r)
         val n = r.optJSONArray("nachrichten") ?: JSONArray()
-        Status(r.optString("ort", "pc"), r.optLong("seit", 0), (0 until n.length()).map { n.getString(it) })
+        val j = r.optJSONArray("handy_auftraege") ?: JSONArray()
+        Status(r.optString("ort", "pc"), r.optLong("seit", 0), (0 until n.length()).map { n.getString(it) },
+            (0 until j.length()).mapNotNull { j.optJSONObject(it) })
     }.getOrNull()
 
     fun switchTo(ort: String): String =
@@ -223,4 +226,18 @@ class PcLink(private val context: Context, private val prefs: Prefs, private val
     /** Auftrag an Nova am PC (dort mit allen PC-Werkzeugen). */
     fun task(text: String): String =
         call("POST", "/auftrag", JSONObject().put("text", text), timeoutMs = 180_000).optString("antwort")
+
+    // ---------------------------------------------------------------- Handy-Steuerung
+
+    /** Neue Nachrichten am Handy an Nova am PC melden (er sagt sie dort an). true = der PC hat sie. */
+    fun reportMessages(items: List<Messages.Incoming>, viaInternet: Boolean): Boolean = runCatching {
+        val a = JSONArray()
+        items.forEach { a.put(JSONObject().put("app", it.app).put("von", it.from).put("text", it.text.take(500)).put("zeit", it.time)) }
+        call("POST", "/meldung", JSONObject().put("nachrichten", a), timeoutMs = 5000, viaInternet = viaInternet).optBoolean("ok")
+    }.getOrDefault(false)
+
+    /** Ergebnis eines Handy-Auftrags zurück an den PC. */
+    fun jobDone(id: String, answer: String) {
+        runCatching { call("POST", "/handy-ergebnis", JSONObject().put("id", id).put("antwort", answer), timeoutMs = 8000) }
+    }
 }

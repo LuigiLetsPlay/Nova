@@ -177,6 +177,9 @@ class MainActivity : Activity() {
             startActivity(Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS))
         })
         col.addView(button("Kontakte erlauben") { requestPermissions(arrayOf(Manifest.permission.READ_CONTACTS), 2) })
+        // Handy-Steuerung
+        col.addView(text("Handy steuern: Nova liest, wer dir schreibt, öffnet Apps und den Kalender, tippt und wischt für dich und schickt Nachrichten, aber nur, wenn du es sagst.", 14f, Color.rgb(139, 148, 158)))
+        col.addView(button("Handy steuern erlauben", primary = true) { Freigabe.ask(this) })
 
         col.addView(heading("SCHLÜSSEL (KOMMEN BEIM KOPPELN VOM PC)"))
         val anth = field(if (prefs.anthropicKey.isNotEmpty()) "Claude-Schlüssel gespeichert" else "Claude API-Schlüssel", secret = true)
@@ -223,6 +226,7 @@ class MainActivity : Activity() {
             status.postDelayed({ refresh() }, 800)
         }
         refresh()
+        if (!enrolling) Freigabe.onResume(this) // Handy-Steuerung: einmal fragen, dann Schritt für Schritt
     }
 
     private fun ready() = checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED &&
@@ -240,6 +244,7 @@ class MainActivity : Activity() {
         if (!pm.isIgnoringBatteryOptimizations(packageName)) missing += "Akku nicht einschränken"
         if (!Messages.isEnabled(this)) missing += "Benachrichtigungen lesen (für Nachrichten)"
         if (checkSelfPermission(Manifest.permission.READ_CONTACTS) != PackageManager.PERMISSION_GRANTED) missing += "Kontakte (für WhatsApp)"
+        if (!Hand.isEnabled(this)) missing += "Bedienungshilfe (Handy steuern)"
         permInfo.text = if (missing.isEmpty()) "Alles erteilt." else "Fehlt noch: ${missing.joinToString(", ")}"
         if (pairInfo.text.isNullOrEmpty()) {
             pairInfo.text = if (prefs.paired) "Gekoppelt mit ${prefs.pcName} (${prefs.pcHost})." else "Noch nicht gekoppelt."

@@ -7,6 +7,7 @@ pub mod computer;
 pub mod db;
 pub mod freistimme;
 pub mod handy;
+pub mod handyfern;
 pub mod hearing;
 pub mod link;
 pub mod memory;
