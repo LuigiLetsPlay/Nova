@@ -15,6 +15,9 @@ static INSTALL_ERROR: std::sync::Mutex<String> = std::sync::Mutex::new(String::n
 
 /// Stand für die Einstellungen: bereit / wird geladen / Fehler
 pub fn status() -> String {
+    if smart_app_control_on() {
+        return "aus, weil Smart App Control an ist (Azure-Schlüssel eintragen)".into();
+    }
     match (tts_ready(), stt_ready(), installing()) {
         (true, true, _) => "bereit".into(),
         (_, _, true) => "wird gerade heruntergeladen (einmalig, etwa 330 MB) …".into(),
@@ -63,6 +66,48 @@ fn find(root: &Path, names: &[&str]) -> Option<PathBuf> {
         }
     }
     None
+}
+
+static BLOCKED: AtomicBool = AtomicBool::new(false);
+
+/// Ist Windows „Smart App Control“ an? Dann blockiert Windows die unsignierten Programme Piper und whisper.cpp.
+/// Nova lädt sie dann gar nicht erst und nimmt stattdessen Azure (Cloud) – so kommt keine Warnung.
+pub fn smart_app_control_on() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    BLOCKED.load(Ordering::Relaxed)
+        || *ON.get_or_init(|| {
+            if !cfg!(windows) {
+                return false;
+            }
+            hidden(std::process::Command::new("reg").args([
+                "query",
+                r"HKLM\SYSTEM\CurrentControlSet\Control\CI\Policy",
+                "/v",
+                "VerifiedAndReputablePolicyState",
+            ]))
+            .output()
+            .map(|o| sac_from_reg(&String::from_utf8_lossy(&o.stdout)))
+            .unwrap_or(false)
+        })
+}
+
+/// „VerifiedAndReputablePolicyState    REG_DWORD    0x1“ -> an (0 = aus, 2 = nur Probebetrieb)
+pub fn sac_from_reg(out: &str) -> bool {
+    out.lines().any(|l| l.contains("VerifiedAndReputablePolicyState") && l.trim_end().ends_with("0x1"))
+}
+
+/// Windows hat das Programm blockiert (Fehler 4551 = Richtlinie zur Systemintegrität)?
+fn note_block(e: &std::io::Error) {
+    if e.raw_os_error() == Some(4551) {
+        BLOCKED.store(true, Ordering::Relaxed);
+    }
+}
+
+fn sac_error() -> anyhow::Error {
+    anyhow::anyhow!(
+        "Smart App Control lässt die kostenlose PC-Stimme nicht zu. Trag in den Einstellungen einen kostenlosen \
+         Azure-Speech-Schlüssel ein, dann spricht und versteht Nova ohne Zusatzprogramme."
+    )
 }
 
 pub fn tts_ready() -> bool {
@@ -126,7 +171,7 @@ fn hidden(cmd: &mut std::process::Command) -> &mut std::process::Command {
 
 /// Im Hintergrund einrichten, falls noch nicht da (läuft nur einmal gleichzeitig).
 pub fn ensure_installed() {
-    if (tts_ready() && stt_ready()) || !cfg!(windows) {
+    if (tts_ready() && stt_ready()) || !cfg!(windows) || smart_app_control_on() {
         return;
     }
     let Some(d) = dir().cloned() else { return };
@@ -172,6 +217,9 @@ fn temp() -> PathBuf {
 
 /// Text -> WAV mit Piper.
 pub async fn speak(text: &str) -> anyhow::Result<Vec<u8>> {
+    if smart_app_control_on() {
+        return Err(sac_error());
+    }
     let (Some(exe), Some(voice)) = (piper_exe(), piper_voice()) else { return Err(not_ready("Stimme")) };
     let text = text.to_string();
     tokio::task::spawn_blocking(move || -> anyhow::Result<Vec<u8>> {
@@ -188,7 +236,8 @@ pub async fn speak(text: &str) -> anyhow::Result<Vec<u8>> {
                 .stdout(std::process::Stdio::null())
                 .stderr(std::process::Stdio::piped()),
         )
-        .spawn()?;
+        .spawn()
+        .inspect_err(note_block)?;
         child.stdin.take().map(|mut i| i.write_all(text.replace('\n', " ").as_bytes()));
         let o = child.wait_with_output()?;
         let wav = std::fs::read(&out);
@@ -201,6 +250,9 @@ pub async fn speak(text: &str) -> anyhow::Result<Vec<u8>> {
 
 /// 16-kHz-Mono-Aufnahme -> Text mit whisper.cpp.
 pub async fn transcribe(pcm: &[i16], language: &str) -> anyhow::Result<String> {
+    if smart_app_control_on() {
+        return Err(sac_error());
+    }
     let (Some(exe), Some(model)) = (whisper_exe(), whisper_model()) else { return Err(not_ready("Spracherkennung")) };
     let samples: Vec<f32> = pcm.iter().map(|s| *s as f32 / 32768.0).collect();
     let lang = if language.is_empty() { "de".to_string() } else { language.to_string() };
@@ -219,7 +271,7 @@ pub async fn transcribe(pcm: &[i16], language: &str) -> anyhow::Result<String> {
         )
         .output();
         let _ = std::fs::remove_file(&wav);
-        let o = o?;
+        let o = o.inspect_err(note_block)?;
         anyhow::ensure!(o.status.success(), "Whisper: {}", String::from_utf8_lossy(&o.stderr).chars().take(200).collect::<String>());
         Ok(clean(&String::from_utf8_lossy(&o.stdout)))
     })
@@ -248,6 +300,9 @@ mod tests {
     fn cleans_and_finds() {
         assert_eq!(clean(" Nova, wie spät ist es?\n"), "Nova, wie spät ist es?");
         assert_eq!(clean("[Musik]"), "");
+        assert!(sac_from_reg("    VerifiedAndReputablePolicyState    REG_DWORD    0x1\r\n"));
+        assert!(!sac_from_reg("    VerifiedAndReputablePolicyState    REG_DWORD    0x0"));
+        assert!(!sac_from_reg("    VerifiedAndReputablePolicyState    REG_DWORD    0x2"));
         assert_eq!(clean("Untertitel im Auftrag des ZDF"), "");
         let d = tempfile::tempdir().unwrap();
         std::fs::create_dir_all(d.path().join("a/Release")).unwrap();
