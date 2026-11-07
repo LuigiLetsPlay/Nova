@@ -26,7 +26,7 @@ pub const PORT: u16 = 7341;
 const DISCOVER: &[u8] = b"NOVA_SUCHE";
 const CODE_TTL: Duration = Duration::from_secs(600);
 const MAX_TRIES: u32 = 5;
-const MAX_BODY: usize = 256 * 1024;
+const MAX_BODY: usize = 4 * 1024 * 1024; // Sprachaufnahmen vom Handy (bis ~20 s)
 /// So lange gilt die App als erreichbar, nachdem sie sich zuletzt gemeldet hat.
 const ALIVE: Duration = Duration::from_secs(75); // Handy fragt alle 20–30 s nach
 const PHONE_LOG_KEY: &str = "_handy_verlauf";
@@ -458,6 +458,21 @@ impl Link {
                 )
                 .await;
                 ok(json!({"ja": yes}))
+            }
+            // Das Handy versteht einen Satz nicht selbst: der PC hilft mit seiner ganzen Kette
+            // (ElevenLabs, Azure, freie KI, Whisper auf dem PC)
+            ("POST", "/verstehen") => {
+                use base64::Engine;
+                let Ok(wav) = base64::engine::general_purpose::STANDARD.decode(body["wav"].as_str().unwrap_or("")) else {
+                    return fail(400, "Aufnahme fehlt");
+                };
+                let pcm: Vec<i16> =
+                    wav.get(44..).unwrap_or(&[]).chunks_exact(2).map(|b| i16::from_le_bytes([b[0], b[1]])).collect();
+                let s = self.settings();
+                match crate::voice::transcribe_any(&s, wav, "audio/wav", Some(pcm)).await {
+                    Ok(t) => ok(json!({"text": t})),
+                    Err(e) => ok(json!({"text": "", "fehler": e.to_string()})),
+                }
             }
             // Die App meldet: Nova ist jetzt wirklich auf dem Handy (oder nicht, z. B. weil Android es verhindert hat)
             ("POST", "/angekommen") => {

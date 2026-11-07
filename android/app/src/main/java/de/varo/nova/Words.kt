@@ -4,7 +4,7 @@ import java.text.Normalizer
 
 /** Weckwort und „Nova switch PC/Handy“ – erkannt ohne Claude, kostet nichts. (Wie am PC.) */
 object Words {
-    private val VARIANTS = setOf("nova", "nowa", "novah", "nover", "noa")
+    private val VARIANTS = setOf("nova", "nowa", "novah", "nover", "noa", "noah", "novo", "nofa", "nava")
 
     private fun norm(w: String) = Normalizer.normalize(w.lowercase(), Normalizer.Form.NFKD).filter { it.isLetterOrDigit() }
 

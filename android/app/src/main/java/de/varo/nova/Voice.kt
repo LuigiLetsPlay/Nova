@@ -170,24 +170,51 @@ class Voice(private val context: Context, private val prefs: Prefs) {
     // ------------------------------------------------------------------ Verstehen
 
     /** Satz -> Text. Kostenlos über die Spracherkennung des Handys, sonst (oder als Ersatz) ElevenLabs. */
+    /** Den PC verstehen lassen (setzt der Dienst, wenn gekoppelt). null = PC nicht erreichbar. */
+    var viaPc: (suspend (ByteArray) -> Pair<String, String>?)? = null
+
+    /** Warum zuletzt nichts verstanden wurde (für die Anzeige) */
+    @Volatile var lastProblem = ""
+
+    /**
+     * Satz -> Text. Reihenfolge: Spracherkennung des Handys (kostenlos), sonst ElevenLabs, sonst der PC (der hat
+     * noch Azure, freie KI und Whisper). Liefert die Handy-Erkennung nichts, wird trotzdem weiter versucht: viele
+     * Handys geben ohne heruntergeladenes Deutsch-Paket sofort auf.
+     */
     suspend fun transcribe(u: Utterance): String {
-        // Verstehen immer zuerst kostenlos, damit die ElevenLabs-Credits fürs Sprechen bleiben
+        val why = ArrayList<String>()
         if (Build.VERSION.SDK_INT >= 33 && SpeechRecognizer.isRecognitionAvailable(context)) {
             val onDevice = SpeechRecognizer.isOnDeviceRecognitionAvailable(context)
-            // Zuerst die Online-Erkennung von Google (versteht deutlich mehr, auch „switch PC“), sonst die auf dem Handy
-            val text = runCatching { androidStt(u, false) }.getOrNull()?.takeIf { it.isNotBlank() }
-                ?: (if (onDevice) runCatching { androidStt(u, true) }.getOrNull() else null)
-            if (text != null) return text
+            if (onDevice) androidStt(u, true, why)?.takeIf { it.isNotBlank() }?.let { lastProblem = ""; return it }
+            androidStt(u, false, why)?.takeIf { it.isNotBlank() }?.let { lastProblem = ""; return it }
+        } else why += "Handy-Erkennung braucht Android 13"
+        if (prefs.elevenKey.isNotEmpty() && prefs.voiceEngine != "kostenlos") {
+            runCatching { withContext(Dispatchers.IO) { elevenStt(u.wav()) } }
+                .onSuccess { if (it.isNotBlank()) { lastProblem = ""; return it } else why += "ElevenLabs: nichts erkannt" }
+                .onFailure { why += "ElevenLabs: ${it.message}" }
         }
-        if (prefs.elevenKey.isEmpty() || prefs.voiceEngine == "kostenlos") {
-            if (Build.VERSION.SDK_INT < 33) throw IllegalStateException("Kostenlose Spracherkennung braucht Android 13 oder neuer")
-            return ""
+        viaPc?.let { pc ->
+            val r = withContext(Dispatchers.IO) { pc(u.wav()) }
+            when {
+                r == null -> why += "PC nicht erreichbar"
+                r.first.isNotBlank() -> { lastProblem = ""; return r.first }
+                else -> why += "PC: ${r.second.ifBlank { "nichts erkannt" }}"
+            }
         }
-        return withContext(Dispatchers.IO) { elevenStt(u.wav()) }
+        lastProblem = why.joinToString("; ")
+        return ""
     }
 
     /** Die eigene Aufnahme an die Android-Spracherkennung geben (ab Android 13). null = ging nicht. */
-    private suspend fun androidStt(u: Utterance, onDevice: Boolean): String? {
+    private suspend fun androidStt(u: Utterance, onDevice: Boolean, why: MutableList<String>): String? =
+        runCatching { androidSttRaw(u, onDevice) }.getOrElse { null }.also { r ->
+            if (r == null) why += (if (onDevice) "Handy-Erkennung (offline)" else "Google-Erkennung") + " Fehler $lastSttError"
+            else if (r.isBlank()) why += (if (onDevice) "Handy-Erkennung (offline)" else "Google-Erkennung") + ": nichts erkannt"
+        }
+
+    @Volatile private var lastSttError = 0
+
+    private suspend fun androidSttRaw(u: Utterance, onDevice: Boolean): String? {
         if (Build.VERSION.SDK_INT < 33) return null
         val pipe = ParcelFileDescriptor.createPipe()
         // Aufnahme in die Leitung schreiben (+ etwas Stille, damit die Erkennung das Ende sicher merkt)
@@ -210,6 +237,7 @@ class Voice(private val context: Context, private val prefs: Prefs) {
                     result.complete(results?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)?.firstOrNull() ?: "")
                 }
                 override fun onError(error: Int) {
+                    lastSttError = error
                     result.complete(if (error == SpeechRecognizer.ERROR_NO_MATCH || error == SpeechRecognizer.ERROR_SPEECH_TIMEOUT) "" else null)
                 }
                 override fun onReadyForSpeech(params: Bundle?) {}
@@ -223,7 +251,7 @@ class Voice(private val context: Context, private val prefs: Prefs) {
             val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH)
                 .putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
                 .putExtra(RecognizerIntent.EXTRA_LANGUAGE, "de-DE")
-                .putExtra(RecognizerIntent.EXTRA_PREFER_OFFLINE, true)
+                .putExtra(RecognizerIntent.EXTRA_PREFER_OFFLINE, onDevice)
                 .putExtra(RecognizerIntent.EXTRA_AUDIO_SOURCE, pipe[0])
                 .putExtra(RecognizerIntent.EXTRA_AUDIO_SOURCE_CHANNEL_COUNT, 1)
                 .putExtra(RecognizerIntent.EXTRA_AUDIO_SOURCE_ENCODING, AudioFormat.ENCODING_PCM_16BIT)
@@ -231,7 +259,7 @@ class Voice(private val context: Context, private val prefs: Prefs) {
             r.startListening(intent)
             r
         }
-        val text = withTimeoutOrNull(15_000) { result.await() }
+        val text = withTimeoutOrNull(10_000) { result.await() }
         withContext(Dispatchers.Main) { runCatching { recognizer.destroy() } }
         runCatching { pipe[0].close() }
         return text?.trim()

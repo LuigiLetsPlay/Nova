@@ -207,6 +207,13 @@ class PcLink(private val context: Context, private val prefs: Prefs, private val
             timeoutMs = 7000, viaInternet = false).getBoolean("ja")
     }.getOrNull()
 
+    /** Den PC einen Satz verstehen lassen (er hat ElevenLabs, Azure, freie KI und Whisper). null = PC nicht erreichbar. */
+    fun transcribe(wav: ByteArray): Pair<String, String>? = runCatching {
+        val r = call("POST", "/verstehen", JSONObject().put("wav", android.util.Base64.encodeToString(wav, android.util.Base64.NO_WRAP)),
+            timeoutMs = 25_000, viaInternet = false)
+        r.optString("text").trim() to r.optString("fehler")
+    }.getOrNull()
+
     fun context(viaInternet: Boolean = true): JSONObject = call("GET", "/kontext", timeoutMs = 8000, viaInternet = viaInternet)
 
     /** Auftrag an Nova am PC (dort mit allen PC-Werkzeugen). */

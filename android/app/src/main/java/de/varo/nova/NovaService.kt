@@ -90,6 +90,7 @@ class NovaService : Service() {
         })
         ear = Ear(onLevel = { bubble.level(it) }, onSpeech = { bubble.hearing(it) })
         brain = Brain(prefs, ::tools)
+        voice.viaPc = { wav -> if (prefs.paired) link.transcribe(wav) else null }
         reloadSettings()
         getSystemService(NotificationManager::class.java).apply {
             createNotificationChannel(NotificationChannel(CHANNEL, "Nova ist hier", NotificationManager.IMPORTANCE_LOW))
@@ -440,7 +441,11 @@ class NovaService : Service() {
             setMood(Mood.THINKING)
             val who = scope.async { whoSpeaks(u) }
             val text = voice.transcribe(u)
-            text.takeIf { it.isNotBlank() }?.let { Heard(it, who.await()) }
+            if (text.isBlank()) {
+                bubble.say(if (voice.lastProblem.isNotEmpty()) "Nicht verstanden (${voice.lastProblem})." else "Nicht verstanden.", 6000)
+                return null
+            }
+            Heard(text, who.await())
         } catch (e: Exception) {
             bubble.say("Spracherkennung: ${e.message}")
             null
@@ -464,6 +469,7 @@ class NovaService : Service() {
     private fun mayListen() = living && mood == Mood.IDLE && !pttActive && prefs.listenMode == "immer" && !turn.isLocked &&
         (prefs.listenScreenOff || power.isInteractive)
 
+    private var problemShown = 0L
     private var earlier: String? = null
     private var earlierAt = 0L
 
@@ -485,6 +491,13 @@ class NovaService : Service() {
                 val whoJob = scope.async { whoSpeaks(u) }
                 val heard = voice.transcribe(u)
                 val who = whoJob.await()
+                // Spracherkennung kaputt? Ab und zu sagen, woran es liegt (statt still nichts zu tun)
+                val pr = voice.lastProblem
+                if (heard.isBlank() && pr.isNotEmpty() && !pr.split("; ").all { it.endsWith("nichts erkannt") } &&
+                    System.currentTimeMillis() - problemShown > 120_000) {
+                    problemShown = System.currentTimeMillis()
+                    bubble.say("Ich verstehe gerade nichts: $pr", 8000)
+                }
                 val woken = Words.splitWake(heard, prefs.wakeWord)
                 if (woken == null) {
                     // Ohne Namen merken: sagt er gleich danach nur „Nova“, war das hier sein Auftrag
