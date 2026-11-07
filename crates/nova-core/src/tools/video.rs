@@ -285,7 +285,7 @@ fn search_roots() -> Vec<PathBuf> {
 pub fn find_folder(roots: &[PathBuf], name: &str) -> Vec<PathBuf> {
     let want = name.trim().to_lowercase();
     let mut hits: Vec<PathBuf> = vec![];
-    let mut check = |dir: &Path, hits: &mut Vec<PathBuf>| -> Vec<PathBuf> {
+    let check = |dir: &Path, hits: &mut Vec<PathBuf>| -> Vec<PathBuf> {
         let mut subs = vec![];
         if let Ok(rd) = std::fs::read_dir(dir) {
             for e in rd.flatten() {
@@ -293,11 +293,10 @@ pub fn find_folder(roots: &[PathBuf], name: &str) -> Vec<PathBuf> {
                 if !p.is_dir() {
                     continue;
                 }
-                if e.file_name().to_string_lossy().to_lowercase() == want {
-                    if !hits.iter().any(|h| h == &p) {
+                if e.file_name().to_string_lossy().to_lowercase() == want
+                    && !hits.iter().any(|h| h == &p) {
                         hits.push(p.clone());
                     }
-                }
                 subs.push(p);
             }
         }
@@ -371,11 +370,10 @@ pub fn check_command(ws: &Path, cwd: &str, program: &str, args: &[String]) -> Re
                 return Err(ToolError::new("npx nur für remotion oder hyperframes (z. B. [\"remotion\", \"render\", …])."));
             }
         }
-        "npm" => {
-            if !["install", "i", "run", "ls", "list", "outdated"].contains(&first.as_str()) {
+        "npm"
+            if !["install", "i", "run", "ls", "list", "outdated"].contains(&first.as_str()) => {
                 return Err(ToolError::new("npm nur mit install, run, ls oder outdated."));
             }
-        }
         _ => {}
     }
     Ok(exe)

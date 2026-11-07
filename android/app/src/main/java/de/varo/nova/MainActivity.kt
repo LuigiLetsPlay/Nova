@@ -103,7 +103,9 @@ class MainActivity : Activity() {
         col.addView(button("Berechtigungen erteilen") { askPermissions() })
 
         col.addView(heading("2  MIT DEM PC KOPPELN"))
-        col.addView(text("Am PC zu Nova sagen: „Verbinde mein Handy“ (oder Einstellungen → Handy verbinden). Den Code hier eingeben. Zum Koppeln einmal im selben WLAN sein, danach findet Nova den PC auch unterwegs übers Internet.", 14f, Color.rgb(139, 148, 158)))
+        col.addView(text("Einfach: Handy und PC im selben WLAN, Nova am PC läuft. „Automatisch koppeln“ tippen und am PC auf „Erlauben“ klicken (oder „ja“ sagen). Danach findet Nova den PC auch unterwegs übers Internet.", 14f, Color.rgb(139, 148, 158)))
+        col.addView(button("Automatisch koppeln (ohne Code)", primary = true) { pairAuto() })
+        col.addView(text("Oder mit Code: Am PC zu Nova sagen „Verbinde mein Handy“ und den Code hier eingeben.", 13f, Color.rgb(110, 118, 129)))
         val code = field("Code vom PC (6 Ziffern)", number = true)
         val host = field("IP-Adresse des PCs (leer = automatisch suchen)", prefs.pcHost)
         col.addView(code); col.addView(host)
@@ -221,6 +223,8 @@ class MainActivity : Activity() {
     override fun onResume() {
         super.onResume()
         // Einmal alles erlaubt: Nova startet von selbst, ohne Knopf (außer du hast ihn bewusst beendet)
+        // Noch nicht gekoppelt: einmal von selbst versuchen (am PC nur „Erlauben“)
+        if (!prefs.paired && !autoPairTried && ready()) { autoPairTried = true; pairAuto() }
         if (!NovaService.running && prefs.autostart && !enrolling && ready()) {
             NovaService.start(this)
             status.postDelayed({ refresh() }, 800)
@@ -391,6 +395,39 @@ class MainActivity : Activity() {
                 }
             }
             runOnUiThread { out.text = result }
+        }
+    }
+
+    private var pairingAuto = false
+    private var autoPairTried = false
+
+    /** Ohne Code koppeln: PC im WLAN suchen, dort fragt Nova ihn. */
+    @SuppressLint("SetTextI18n")
+    private fun pairAuto() {
+        if (pairingAuto) return
+        pairingAuto = true
+        pairInfo.text = "Suche den PC im WLAN …"
+        thread {
+            val msg = try {
+                val host = PcLink.discover(this, 3000)?.first ?: prefs.pcHost
+                if (host.isEmpty()) {
+                    "PC nicht gefunden. Läuft Nova am PC, und sind beide im selben WLAN?"
+                } else {
+                    PcLink(this, prefs).pairAutomatically(host) { s -> runOnUiThread { pairInfo.text = s } }
+                    prefs.living = true
+                    "Gekoppelt mit ${prefs.pcName}. Schlüssel und Stimme übernommen."
+                }
+            } catch (e: HttpException) {
+                e.message ?: "Fehler ${e.status}"
+            } catch (e: Exception) {
+                "Keine Verbindung zum PC (${e.message}). Am PC in Nova unter Einstellungen → Handy „Firewall & Einschalten einrichten“ klicken."
+            }
+            runOnUiThread {
+                pairingAuto = false
+                pairInfo.text = msg
+                refresh()
+                if (prefs.paired) NovaService.start(this, if (NovaService.running) NovaService.ACTION_RELOAD else NovaService.ACTION_START)
+            }
         }
     }
 

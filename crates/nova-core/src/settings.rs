@@ -76,6 +76,9 @@ pub struct Settings {
     pub corner: bool,
     /// Welcher Bildschirm (1 = ganz links)
     pub corner_monitor: u32,
+    /// Wo Nova am PC wohnt: "breit_unten" = unten auf dem breitesten Bildschirm (z. B. dem langen dritten),
+    /// "ecke" = oben links auf `corner_monitor`
+    pub home_place: String,
 
     /// Nova darf den Bildschirm sehen und Maus/Tastatur bedienen
     pub computer_use: bool,
@@ -121,6 +124,7 @@ impl Default for Settings {
             video_ordner: String::new(),
             corner: true,
             corner_monitor: 2,
+            home_place: "breit_unten".into(),
             computer_use: true,
             skills_auto_approve: false,
             water_interval_min: 60,

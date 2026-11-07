@@ -33,6 +33,14 @@ pub fn monitors() -> Vec<MonitorInfo> {
     imp::monitors()
 }
 
+/// Der breiteste Bildschirm (Seitenverhältnis), wenn er deutlich breiter ist als üblich (z. B. 32:9), sonst None.
+pub fn widest(list: &[MonitorInfo]) -> Option<&MonitorInfo> {
+    list.iter()
+        .filter(|m| m.height > 0)
+        .max_by(|a, b| (a.width as f64 / a.height as f64).total_cmp(&(b.width as f64 / b.height as f64)))
+        .filter(|m| m.width as f64 / m.height as f64 >= 2.0)
+}
+
 /// Nummer des Bildschirms (1-basiert), auf dem ein Punkt liegt.
 #[cfg_attr(not(windows), allow(dead_code))]
 pub fn monitor_at(list: &[MonitorInfo], x: i32, y: i32) -> usize {

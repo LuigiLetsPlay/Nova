@@ -71,7 +71,7 @@ fn similar(a: &str, b: &str) -> bool {
         return a.trim().eq_ignore_ascii_case(b.trim());
     }
     let common = wa.intersection(&wb).count();
-    common * 2 >= wa.len().min(wb.len()) + 1
+    common * 2 > wa.len().min(wb.len())
 }
 
 #[async_trait::async_trait]

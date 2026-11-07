@@ -30,24 +30,32 @@ fn now_ms() -> i64 {
     chrono::Utc::now().timestamp_millis()
 }
 
-/// Erkennt „Nova switch Handy“ / „Nova switch PC“ (auch „wechsel aufs Handy“), ohne Claude zu fragen.
+/// Erkennt „Nova switch Handy“ / „Nova switch PC“ (auch „wechsel aufs Handy“, leicht verhört „swich“, oder nur
+/// „Nova, Handy!“), ohne Claude zu fragen. Gleiche Regel wie in der App (`Words.switchCommand`).
 pub fn switch_command(text: &str) -> Option<Device> {
+    const FILLER: [&str; 17] = [
+        "nova", "nowa", "novah", "nover", "noa", "noah", "novo", "bitte", "mal", "den", "dem", "der", "die", "jetzt",
+        "wieder", "ok", "okay",
+    ];
     let t = text.to_lowercase();
-    let words: Vec<&str> = t.split(|c: char| !c.is_alphanumeric()).filter(|w| !w.is_empty()).collect();
-    if words.is_empty() || words.len() > 6 {
+    let words: Vec<&str> =
+        t.split(|c: char| !c.is_alphanumeric()).filter(|w| !w.is_empty() && !FILLER.contains(w) && *w != "hey").collect();
+    if words.is_empty() || words.len() > 5 {
         return None;
     }
-    let verb = words.iter().any(|w| matches!(*w, "switch" | "switche" | "wechsel" | "wechsle" | "wechseln" | "geh" | "komm"));
-    if !verb {
-        return None;
-    }
-    if words.iter().any(|w| matches!(*w, "handy" | "phone" | "smartphone" | "telefon")) {
-        Some(Device::Handy)
-    } else if words.iter().any(|w| matches!(*w, "pc" | "computer" | "rechner" | "desktop")) {
-        Some(Device::Pc)
+    let target = if words.iter().any(|w| matches!(*w, "handy" | "phone" | "smartphone" | "telefon" | "hendy" | "händy" | "mobile")) {
+        Device::Handy
+    } else if words.iter().any(|w| matches!(*w, "pc" | "pcs" | "pece" | "peace" | "computer" | "rechner" | "desktop" | "laptop")) {
+        Device::Pc
     } else {
-        None
-    }
+        return None;
+    };
+    let verb = words.iter().any(|w| {
+        w.starts_with("swit")
+            || w.starts_with("wechs")
+            || matches!(*w, "swich" | "swish" | "sweet" | "geh" | "gehe" | "komm" | "zieh" | "spring" | "rüber" | "zurück")
+    });
+    (verb || words.len() == 1).then_some(target)
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -385,6 +393,9 @@ mod tests {
         assert_eq!(switch_command("Nova, switch PC!"), Some(Device::Pc));
         assert_eq!(switch_command("wechsel aufs Handy"), Some(Device::Handy));
         assert_eq!(switch_command("Nova switch"), None);
+        assert_eq!(switch_command("Nova, swich zum Handy"), Some(Device::Handy));
+        assert_eq!(switch_command("Nova Handy"), Some(Device::Handy));
+        assert_eq!(switch_command("mach den PC an"), None);
         assert_eq!(switch_command("Ich will nachher mein Handy auf den PC switchen und dann noch Musik hören"), None);
     }
 

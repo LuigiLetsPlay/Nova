@@ -255,7 +255,7 @@ impl Voices {
             let cut = all.len() - MAX_SAMPLES;
             all.drain(0..cut);
         }
-        if all.len() % 5 == 0 {
+        if all.len().is_multiple_of(5) {
             if let Some(p) = enroll(&all) {
                 let _ = self.memory.set_profile(PROFILE_KEY, &serde_json::to_string(&p).unwrap_or_default());
             }

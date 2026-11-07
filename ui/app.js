@@ -274,18 +274,62 @@ function toast(text, ms = 5000) {
   toast._t = setTimeout(() => el.classList.remove("show"), ms);
 }
 
+// Ein Handy im WLAN möchte sich koppeln (ohne Code): fragen, er sagt „ja“ oder klickt
+let pairAsk = null;
+listen("nova-pair-request", (e) => {
+  const device = e.payload || "Handy";
+  pairAsk = device;
+  const card = $("#pair-ask") || Object.assign(document.createElement("div"), { id: "pair-ask" });
+  card.className = "pair-ask";
+  card.innerHTML = "";
+  const p = document.createElement("p");
+  p.textContent = `Dein Handy „${device}“ möchte sich mit mir verbinden. Erlauben?`;
+  const yes = Object.assign(document.createElement("button"), { textContent: "Erlauben" });
+  const no = Object.assign(document.createElement("button"), { textContent: "Nein" });
+  yes.onclick = () => answerPair(true);
+  no.onclick = () => answerPair(false);
+  card.append(p, yes, no);
+  document.body.append(card);
+  say(`Dein Handy möchte sich mit mir verbinden. Soll ich es erlauben?`);
+  setTimeout(() => { if (pairAsk === device) answerPair(null); }, 120000);
+});
+async function answerPair(allow) {
+  pairAsk = null;
+  $("#pair-ask")?.remove();
+  if (allow === null) return;
+  await invoke("pair_answer", { allow }).catch(() => {});
+  toast(allow ? "Erlaubt: Das Handy verbindet sich gerade." : "Abgelehnt.", 4000);
+}
+
 async function send(text, who = ME) {
   text = text.trim();
   if (!text) return;
+  if (pairAsk && who.wer === "ich") {
+    if (/^(ja|jo|klar|okay|ok|erlauben|erlaub|gerne|mach)\b/i.test(text)) { await answerPair(true); await say("Erledigt, dein Handy verbindet sich."); return "Erledigt."; }
+    if (/^(nein|nee|ne|lieber nicht|nicht)\b/i.test(text)) { await answerPair(false); await say("Okay, abgelehnt."); return ""; }
+  }
   caption("user", text);
   caption("nova", "");
   setPhase("verstanden");
+  // „Nova switch Handy“: sofort Bescheid sagen, dann wechseln
+  const target = who.wer === "ich" ? await invoke("switch_target", { text }).catch(() => null) : null;
+  if (target === "handy" && novaWhere !== "handy") {
+    caption("nova", "Alles klar, ich komme aufs Handy. Bis gleich!");
+    await say("Alles klar, ich komme aufs Handy. Bis gleich!");
+  }
   setState("thinking");
+  // Dauert die Antwort, sofort kurz Bescheid sagen („Moment, ich schau kurz nach“) statt still zu laden
+  let finished = false, fillerP = null;
+  const fillerTimer = target ? null : setTimeout(() => {
+    if (!finished) fillerP = sayFiller(text).then(() => { if (!finished) setState("thinking"); });
+  }, 1400);
   try {
     // Fremde oder bekannte andere Stimme: Nova plaudert, lernt sie kennen, führt aber keine Befehle aus
-    const reply = who.wer === "ich"
-      ? await invoke("ask", { text })
-      : await invoke("ask_guest", { text, name: who.name || null });
+    const reply = await (who.wer === "ich"
+      ? invoke("ask", { text })
+      : invoke("ask_guest", { text, name: who.name || null })
+    ).finally(() => { finished = true; clearTimeout(fillerTimer); });
+    if (fillerP) await fillerP;
     if (reply && reply.trim()) {
       caption("nova", reply);
       await say(reply);
@@ -614,6 +658,29 @@ let elevenPauseUntil = 0;
 try { localStorage.removeItem("nova-eleven-pause"); } catch {}
 
 // Reihenfolge macht der Kern: ElevenLabs -> Azure (gratis) -> Piper auf dem PC. Nur wenn alles scheitert: Windows-Stimme.
+// Kurze Sofort-Antworten, schon vorab vertont (kommen ohne Wartezeit)
+const FILLERS_ASK = ["Moment, ich schau kurz nach.", "Sekunde, ich schau nach.", "Gute Frage, Moment."];
+const FILLERS_DO = ["Mach ich, Sekunde.", "Okay, einen Moment.", "Bin dran."];
+const fillerCache = {};
+async function preloadFillers() {
+  const engine = settings?.voice_engine || "";
+  for (const t of [...FILLERS_ASK, ...FILLERS_DO]) {
+    const key = `${engine}|${t}`;
+    if (fillerCache[key]) continue;
+    try { fillerCache[key] = await invoke("speak", { text: t }); } catch { return; }
+  }
+}
+async function sayFiller(text) {
+  if (novaWhere === "handy") return;
+  const ask = /\?\s*$|^(wer|was|wie|wo|wann|warum|wieso|weshalb|welche[rsnm]?|kannst|gibt|ist|hast|weißt|sag mir)\b/i.test(text.trim());
+  const list = ask ? FILLERS_ASK : FILLERS_DO;
+  const t = list[Math.floor(Math.random() * list.length)];
+  caption("nova", t);
+  const a = fillerCache[`${settings?.voice_engine || ""}|${t}`];
+  if (a) await playMp3(a.b64, a.mime);
+  else await say(t);
+}
+
 async function say(text) {
   if (novaWhere === "handy") return; // auf dem Handy: der PC schweigt ganz
   setState("speaking");
@@ -1064,6 +1131,7 @@ $("#settings-form").addEventListener("submit", async (e) => {
     discord_user_id: f.discord_user_id.value.trim(),
     elevenlabs_voice_id: f.elevenlabs_voice_id.value.trim(),
     voice_engine: f.voice_engine.value,
+    home_place: f.home_place.value,
     freellm_mode: f.freellm_mode.value,
     freellm_url: f.freellm_url.value.trim(),
     freellm_key: f.freellm_key.value,
@@ -1097,6 +1165,7 @@ $("#settings-form").addEventListener("submit", async (e) => {
     const firstKey = !settings.has_anthropic_key;
     settings = await invoke("save_settings", { settings: next });
     fillSettings(settings);
+    preloadFillers().catch(() => {});
     $("#settings-hint").textContent = "Gespeichert.";
     warnedVoice = false;
     shownProblem = "";
@@ -1320,6 +1389,7 @@ async function start() {
   settings = await invoke("get_settings");
   fillSettings(settings);
   refreshVoiceStatus();
+  setTimeout(() => preloadFillers().catch(() => {}), 5000);
   setLocation(await invoke("get_location").catch(() => "pc"));
   setState("idle");
 

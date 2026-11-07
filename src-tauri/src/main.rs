@@ -112,6 +112,10 @@ impl LinkHost for PhoneHost {
     fn phone_notice(&self, text: &str) {
         let _ = self.app.emit("nova-notice", Notice { kind: "handy".into(), text: text.to_string() });
     }
+
+    fn pair_request(&self, device: &str) {
+        let _ = self.app.emit("nova-pair-request", device.to_string());
+    }
 }
 
 /// Tray-Symbol: Nova zeigen (holt ihn auch vom Handy zurück) oder ganz beenden.
@@ -173,6 +177,12 @@ fn pair_phone(state: State<'_, AppState>) -> String {
     state.link.start_pairing()
 }
 
+/// Er erlaubt (oder nicht), dass sich das Handy ohne Code koppelt.
+#[tauri::command]
+fn pair_answer(state: State<'_, AppState>, allow: bool) -> bool {
+    state.link.answer_request(allow)
+}
+
 /// Novas Zuhause am PC: klein in der linken oberen Ecke des gewählten Bildschirms, immer im Vordergrund –
 /// oder als normales Fenster. Lebt er auf dem Handy, ist das Fenster weg.
 fn place_home(app: &tauri::AppHandle) {
@@ -196,8 +206,16 @@ fn place_home(app: &tauri::AppHandle) {
         let scale = main.scale_factor().unwrap_or(1.0);
         let _ = main.set_min_size(Some(tauri::LogicalSize::new(300.0, 360.0)));
         let _ = main.set_size(tauri::LogicalSize::new(340.0, 440.0));
-        if let Some(m) = mons.get(idx).or_else(|| mons.iter().find(|m| m.primary)) {
-            let margin = (16.0 * scale) as i32;
+        let margin = (16.0 * scale) as i32;
+        // Unten auf dem langen Bildschirm (der wird am wenigsten benutzt); gibt es keinen, oben links wie bisher
+        let wide = if s.home_place == "ecke" { None } else { desktop::widest(&mons).or_else(|| mons.get(2)) };
+        if let Some(m) = wide {
+            let (w, h) = ((340.0 * scale) as i32, (440.0 * scale) as i32);
+            // etwas Abstand zur Taskleiste
+            let x = m.x + (m.width as i32 - w) / 2;
+            let y = m.y + m.height as i32 - h - (56.0 * scale) as i32;
+            let _ = main.set_position(tauri::PhysicalPosition::new(x, y));
+        } else if let Some(m) = mons.get(idx).or_else(|| mons.iter().find(|m| m.primary)) {
             let _ = main.set_position(tauri::PhysicalPosition::new(m.x + margin, m.y + margin));
         }
     } else {
@@ -296,6 +314,12 @@ async fn ask(app: tauri::AppHandle, state: State<'_, AppState>, text: String) ->
         return Ok(AWAY.into());
     }
     Ok(state.brain.ask(&text, true).await)
+}
+
+/// Ist das ein „switch“-Befehl? ("handy" / "pc" / null) – damit Nova sofort „bis gleich“ sagen kann.
+#[tauri::command]
+fn switch_target(text: String) -> Option<&'static str> {
+    handy::switch_command(&text).map(|d| if d == Device::Handy { "handy" } else { "pc" })
 }
 
 #[tauri::command]
@@ -519,11 +543,16 @@ fn get_settings(state: State<'_, AppState>) -> PublicSettings {
 }
 
 #[tauri::command]
-fn save_settings(state: State<'_, AppState>, settings: Settings) -> CmdResult<PublicSettings> {
+fn save_settings(app: tauri::AppHandle, state: State<'_, AppState>, settings: Settings) -> CmdResult<PublicSettings> {
     let merged = state.settings().merge_from_ui(settings);
     voice::reset_pause();
     merged.save(&state.settings_path).map_err(err)?;
+    let moved = state.settings().home_place != merged.home_place;
     *state.settings.write().unwrap_or_else(|e| e.into_inner()) = merged.clone();
+    if moved {
+        let a = app.clone();
+        let _ = app.run_on_main_thread(move || place_home(&a));
+    }
     Ok(merged.public())
 }
 
@@ -982,6 +1011,8 @@ fn main() {
             voice_enrolled,
             toggle_corner,
             pair_phone,
+            pair_answer,
+            switch_target,
             pc_setup,
         ])
         .run(tauri::generate_context!())

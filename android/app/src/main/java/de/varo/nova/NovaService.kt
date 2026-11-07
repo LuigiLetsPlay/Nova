@@ -319,13 +319,23 @@ class NovaService : Service() {
             speak("Ich bin noch nicht mit deinem PC gekoppelt. Öffne die Nova-App und gib den Code vom PC ein.")
             return
         }
+        speak("Okay, Moment, ich wechsle zum PC.")
         setMood(Mood.THINKING)
         var st = withContext(Dispatchers.IO) { link.status(viaInternet = true) }
         if (st == null) {
-            if (withContext(Dispatchers.IO) { link.probe() } == PcLink.Reach.PC_AN_NOVA_AUS) {
-                speak("Dein PC ist an, aber Nova läuft dort gerade nicht. Starte Nova einmal am PC, danach startet er immer mit Windows.")
-                return
+            // PC ist schon an (oder gerade erst geweckt) und fährt noch hoch: warten statt nochmal wecken
+            val recentlyWoken = System.currentTimeMillis() - lastWake < 5 * 60_000
+            if (recentlyWoken || withContext(Dispatchers.IO) { link.probe() } == PcLink.Reach.PC_AN_NOVA_AUS) {
+                speak("Der PC startet noch, ich warte kurz, bis Nova dort bereit ist.")
+                setMood(Mood.THINKING)
+                st = waitForPc(180_000)
+                if (st == null) {
+                    speak("Nova ist am PC noch nicht bereit. Falls Windows auf deine Anmeldung wartet, melde dich kurz an und sag es mir nochmal.")
+                    return
+                }
             }
+        }
+        if (st == null) {
             if (prefs.pcMac.isEmpty()) {
                 speak("Der PC antwortet nicht, und ich kenne seine MAC-Adresse nicht, um ihn zu wecken.")
                 return
@@ -351,12 +361,30 @@ class NovaService : Service() {
         goDormant()
     }
 
+    /** Wann der PC zuletzt geweckt wurde (dann nicht gleich nochmal wecken, er fährt noch hoch) */
+    @Volatile private var lastWake = 0L
+
+    /** Wartet (ohne zu wecken), bis Nova am PC antwortet. */
+    private suspend fun waitForPc(maxMs: Long): PcLink.Status? {
+        val start = System.currentTimeMillis()
+        var i = 0
+        while (System.currentTimeMillis() - start < maxMs) {
+            delay(4000)
+            withContext(Dispatchers.IO) { link.status(viaInternet = i++ % 6 == 5) }?.let { return it }
+        }
+        return null
+    }
+
     /** Weckt den PC und wartet bis zu vier Minuten, bis Nova dort antwortet. Sagt selbst, woran es hängt. */
     private suspend fun wakePcAndWait(): PcLink.Status? {
         var pcOnSince = 0L
         var toldLogin = false
         for (i in 0 until 48) {
-            if (i % 3 == 0) withContext(Dispatchers.IO) { runCatching { link.wakePc() } }
+            // Nur wecken, solange der PC noch gar nicht antwortet – ist er an, nicht nochmal schicken
+            if (pcOnSince == 0L && i < 18 && System.currentTimeMillis() - lastWake > 14_000) {
+                lastWake = System.currentTimeMillis()
+                withContext(Dispatchers.IO) { runCatching { link.wakePc() } }
+            }
             delay(5000)
             // Übers Internet nur ab und zu nachsehen (ntfy.sh begrenzt die Nachrichten pro Tag)
             val viaInternet = i == 8 || i == 20 || i == 40
@@ -657,7 +685,7 @@ class NovaService : Service() {
         bubble.say("„$text“", 3000)
         setMood(Mood.THINKING)
         log("Befehl: „${text.take(80)}“")
-        val reply = withContext(Dispatchers.IO) { brain.ask(text) { rolle, t -> shared.logTurn(rolle, t) } }
+        val reply = withFiller(text) { brain.ask(text) { rolle, t -> shared.logTurn(rolle, t) } }
         scope.launch(Dispatchers.IO) { shared.flush(viaInternet = false) }
         speak(reply)
         if (switchAfterReply) {
@@ -673,6 +701,30 @@ class NovaService : Service() {
                 return
             }
             if (isForNova(next.text, followup = true, lastReply = reply)) handle(next.text, depth + 1)
+        }
+    }
+
+    /**
+     * Fragt Claude (im Hintergrund) und sagt sofort kurz Bescheid, wenn es länger als einen Moment dauert
+     * („Moment, ich schau kurz nach“) – wie ein echter Assistent statt stillem Laden.
+     */
+    private suspend fun withFiller(text: String, work: suspend () -> String): String {
+        val job = scope.async(Dispatchers.IO) { work() }
+        val started = java.util.concurrent.atomic.AtomicBoolean(false)
+        val filler = scope.launch {
+            delay(1400)
+            if (job.isActive) {
+                started.set(true)
+                val ask = text.trim().endsWith("?") ||
+                    Regex("^(wer|was|wie|wo|wann|warum|wieso|welche\\w*|kannst|gibt|ist|hast|weißt)\\b", RegexOption.IGNORE_CASE).containsMatchIn(text.trim())
+                speak(if (ask) listOf("Moment, ich schau kurz nach.", "Sekunde, ich schau nach.").random() else listOf("Mach ich, Sekunde.", "Okay, einen Moment.").random())
+                if (job.isActive) setMood(Mood.THINKING)
+            }
+        }
+        return try {
+            job.await()
+        } finally {
+            if (started.get()) filler.join() else filler.cancel()
         }
     }
 
@@ -699,7 +751,7 @@ class NovaService : Service() {
         val name = (who as? Who.Guest)?.name
         bubble.say("„$text“", 3000)
         setMood(Mood.THINKING)
-        val reply = withContext(Dispatchers.IO) { brain.askGuest(text, name, name?.let { voices.about(it) } ?: "", guestTools()) }
+        val reply = withFiller(text) { brain.askGuest(text, name, name?.let { voices.about(it) } ?: "", guestTools()) }
         speak(reply)
         if (depth < 5 && living) {
             val next = listenOnce(6000) ?: return
@@ -767,11 +819,13 @@ class NovaService : Service() {
     private fun localTools(): List<Tool> = listOf(
         Tool("pc_einschalten", "Schaltet seinen PC per Wake-on-LAN ein (nur im Heim-WLAN).", JSONObject(), emptyList()) {
             if (withContext(Dispatchers.IO) { link.status(viaInternet = true) } != null) return@Tool "Der PC ist schon an, Nova läuft dort."
+            if (System.currentTimeMillis() - lastWake < 5 * 60_000) return@Tool "Der PC fährt gerade schon hoch (vor Kurzem geweckt). Nicht nochmal wecken, kurz warten."
             if (withContext(Dispatchers.IO) { link.probe() } == PcLink.Reach.PC_AN_NOVA_AUS) {
-                return@Tool "Der PC ist schon an, nur Nova läuft dort nicht (er muss Nova am PC starten)."
+                return@Tool "Der PC ist schon an; Nova startet dort, sobald Windows fertig ist bzw. er angemeldet ist. Nicht nochmal wecken."
             }
             if (prefs.pcMac.isEmpty()) return@Tool "Ich kenne die MAC-Adresse des PCs nicht (erst koppeln)."
             if (!onWifi()) return@Tool "Einschalten geht nur, wenn das Handy im Heim-WLAN ist."
+            lastWake = System.currentTimeMillis()
             withContext(Dispatchers.IO) { link.wakePc() }
             scope.launch {
                 val st = wakePcAndWait()

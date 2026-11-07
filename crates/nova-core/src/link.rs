@@ -51,6 +51,8 @@ pub trait LinkHost: Send + Sync {
     fn calendar(&self, days: i64) -> Value;
     /// Handy-Steuerung: Etwas vom Handy ansagen (neue Nachricht, Ergebnis eines Handy-Auftrags).
     fn phone_notice(&self, _text: &str) {}
+    /// Ein Handy im WLAN möchte sich koppeln (er soll am PC erlauben oder ablehnen).
+    fn pair_request(&self, _device: &str) {}
 }
 
 /// Werkzeuge, die Nova auf dem Handy genauso benutzt wie am PC. Sie arbeiten auf demselben Gedächtnis,
@@ -81,11 +83,24 @@ struct Pairing {
     tries: u32,
 }
 
+/// Ein Handy im WLAN möchte sich ohne Code koppeln; er erlaubt es am PC mit einem Klick.
+struct PairRequest {
+    id: String,
+    device: String,
+    created: Instant,
+    /// Some(code) = erlaubt, Some("") = abgelehnt
+    answer: Option<String>,
+}
+
+/// So lange wartet eine Kopplungs-Anfrage auf sein „Erlauben“.
+const REQUEST_TTL: Duration = Duration::from_secs(120);
+
 pub struct Link {
     pub settings: Arc<RwLock<Settings>>,
     pub settings_path: std::path::PathBuf,
     pub memory: Memory,
     pairing: Mutex<Option<Pairing>>,
+    request: Mutex<Option<PairRequest>>,
     last_seen: Mutex<Option<Instant>>,
     /// Wann die App zuletzt gemeldet hat „Nova ist jetzt hier auf dem Handy“
     arrived: Mutex<Option<Instant>>,
@@ -175,7 +190,7 @@ fn pc_name() -> String {
 
 impl Link {
     pub fn new(settings: Arc<RwLock<Settings>>, settings_path: std::path::PathBuf, memory: Memory) -> Self {
-        Self { settings, settings_path, memory, pairing: Mutex::new(None), last_seen: Mutex::new(None), arrived: Mutex::new(None), notices: Mutex::new(vec![]), local_ip: Mutex::new(None), relay: std::sync::OnceLock::new(), seen: Mutex::new(Default::default()) }
+        Self { settings, settings_path, memory, pairing: Mutex::new(None), request: Mutex::new(None), last_seen: Mutex::new(None), arrived: Mutex::new(None), notices: Mutex::new(vec![]), local_ip: Mutex::new(None), relay: std::sync::OnceLock::new(), seen: Mutex::new(Default::default()) }
     }
 
     fn settings(&self) -> Settings {
@@ -230,6 +245,62 @@ impl Link {
         *self.pairing.lock().unwrap_or_else(|e| e.into_inner()) =
             Some(Pairing { code: code.clone(), created: Instant::now(), tries: 0 });
         code
+    }
+
+    /// Wartende Kopplungs-Anfrage (Gerätename), falls eine da ist.
+    pub fn pending_request(&self) -> Option<String> {
+        let g = self.request.lock().unwrap_or_else(|e| e.into_inner());
+        g.as_ref().filter(|r| r.answer.is_none() && r.created.elapsed() < REQUEST_TTL).map(|r| r.device.clone())
+    }
+
+    /// Er hat am PC „Erlauben“ oder „Nein“ gesagt.
+    pub fn answer_request(&self, allow: bool) -> bool {
+        let code = if allow { self.start_pairing() } else { String::new() };
+        let mut g = self.request.lock().unwrap_or_else(|e| e.into_inner());
+        match g.as_mut().filter(|r| r.created.elapsed() < REQUEST_TTL) {
+            Some(r) => {
+                r.answer = Some(code);
+                true
+            }
+            None => false,
+        }
+    }
+
+    /// Das Handy fragt (immer wieder), ob es sich koppeln darf. Beim ersten Mal fragt der PC ihn.
+    fn pair_request(&self, host: &dyn LinkHost, body: &Value) -> Response {
+        let id: String = body["id"].as_str().unwrap_or("").chars().filter(|c| c.is_ascii_alphanumeric()).take(40).collect();
+        let device: String = body["geraet"].as_str().unwrap_or("Handy").chars().filter(|c| !c.is_control()).take(60).collect();
+        if id.len() < 8 {
+            return fail(400, "Anfrage ohne Kennung");
+        }
+        let mut g = self.request.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(r) = g.as_ref() {
+            if r.id == id {
+                if r.created.elapsed() > REQUEST_TTL {
+                    *g = None;
+                    return ok(json!({"status": "abgelaufen"}));
+                }
+                return match &r.answer {
+                    None => ok(json!({"status": "wartet"})),
+                    Some(c) if c.is_empty() => {
+                        *g = None;
+                        ok(json!({"status": "abgelehnt"}))
+                    }
+                    Some(c) => {
+                        let c = c.clone();
+                        *g = None;
+                        ok(json!({"status": "ok", "code": c}))
+                    }
+                };
+            }
+            if r.created.elapsed() < REQUEST_TTL {
+                return fail(429, "Es wartet schon eine andere Kopplungs-Anfrage.");
+            }
+        }
+        *g = Some(PairRequest { id, device: device.clone(), created: Instant::now(), answer: None });
+        drop(g);
+        host.pair_request(&device);
+        ok(json!({"status": "wartet"}))
     }
 
     /// Was Nova am Handy zuletzt besprochen hat (kommt beim „switch PC“ mit), solange es frisch ist.
@@ -430,6 +501,9 @@ impl Link {
         if method == "POST" && path == "/koppeln" {
             return self.pair(body);
         }
+        if method == "POST" && path == "/koppeln-anfrage" {
+            return self.pair_request(host, body);
+        }
         if method == "POST" && path == "/sicher" {
             return Box::pin(self.sealed(host, body)).await;
         }
@@ -603,7 +677,7 @@ async fn serve_conn(link: Arc<Link>, host: Arc<dyn LinkHost>, mut sock: tokio::n
     }
     let body: Value = serde_json::from_slice(&raw[start..start + len]).unwrap_or(Value::Null);
     // Übers Netz nur Koppeln, Hallo und verschlüsselte Anfragen – nie ein Schlüssel im Klartext.
-    let resp = if matches!(path.as_str(), "/koppeln" | "/hallo" | "/sicher") {
+    let resp = if matches!(path.as_str(), "/koppeln" | "/koppeln-anfrage" | "/hallo" | "/sicher") {
         link.handle(host.as_ref(), &method, &path, auth.as_deref(), &body).await
     } else {
         fail(426, "Bitte die neue Nova-App (ab 0.9.1) installieren.")
@@ -729,6 +803,29 @@ mod tests {
         let s = Settings { anthropic_api_key: "sk-test".into(), ..Default::default() };
         let link = Link::new(Arc::new(RwLock::new(s)), dir.path().join("s.json"), Memory::new(Db::in_memory().unwrap()));
         (link, dir)
+    }
+
+    #[tokio::test]
+    async fn pairing_without_code_needs_his_ok() {
+        let (link, _dir) = setup();
+        let host = Host::default();
+        let ask = |id: &str| json!({"id": id, "geraet": "HONOR 400 Lite"});
+        let r = link.handle(&host, "POST", "/koppeln-anfrage", None, &ask("abcdef123")).await;
+        assert_eq!(r.body["status"], "wartet");
+        assert_eq!(link.pending_request().as_deref(), Some("HONOR 400 Lite"));
+        // ein zweites Gerät muss warten
+        let r = link.handle(&host, "POST", "/koppeln-anfrage", None, &ask("zzzzzzzz9")).await;
+        assert_eq!(r.status, 429);
+        assert!(link.answer_request(true));
+        let r = link.handle(&host, "POST", "/koppeln-anfrage", None, &ask("abcdef123")).await;
+        assert_eq!(r.body["status"], "ok");
+        let code = r.body["code"].as_str().unwrap().to_string();
+        assert_eq!(koppeln(&link, &host, &code).await.status, 200);
+        // abgelehnt
+        link.handle(&host, "POST", "/koppeln-anfrage", None, &ask("zzzzzzzz9")).await;
+        assert!(link.answer_request(false));
+        let r = link.handle(&host, "POST", "/koppeln-anfrage", None, &ask("zzzzzzzz9")).await;
+        assert_eq!(r.body["status"], "abgelehnt");
     }
 
     #[tokio::test]

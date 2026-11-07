@@ -132,6 +132,29 @@ class PcLink(private val context: Context, private val prefs: Prefs, private val
         }
     }
 
+    /**
+     * Ohne Code koppeln: Den PC im WLAN fragen; er klickt dort auf „Erlauben“ (oder sagt „ja“). Wartet bis zu zwei
+     * Minuten, dann normales Koppeln mit dem Code, den der PC zurückgibt. [status] meldet den Zwischenstand.
+     */
+    fun pairAutomatically(host: String, status: (String) -> Unit) {
+        val id = java.util.UUID.randomUUID().toString().replace("-", "")
+        val device = "${android.os.Build.MANUFACTURER} ${android.os.Build.MODEL}".trim()
+        val start = System.currentTimeMillis()
+        var told = false
+        while (System.currentTimeMillis() - start < 125_000) {
+            val r = Http.json("http://$host:$PORT/koppeln-anfrage", "POST",
+                body = JSONObject().put("id", id).put("geraet", device), timeoutMs = 8000)
+            when (r.optString("status")) {
+                "ok" -> return pair(host, r.getString("code"))
+                "abgelehnt" -> throw HttpException(403, "Am PC abgelehnt.")
+                "abgelaufen" -> throw HttpException(408, "Am PC kam keine Antwort. Nochmal versuchen.")
+                else -> if (!told) { told = true; status("Am PC fragt Nova jetzt, ob er dein Handy verbinden darf: dort auf „Erlauben“ klicken oder „ja“ sagen.") }
+            }
+            Thread.sleep(2000)
+        }
+        throw HttpException(408, "Am PC kam keine Antwort. Nochmal versuchen.")
+    }
+
     /** Koppeln mit dem Code vom PC (nur im Heimnetz). Übernimmt Schlüssel und Einstellungen. */
     fun pair(host: String, code: String) {
         // Schlüsseltausch: Schlüssel und Einstellungen kommen verschlüsselt, auch wenn jemand im WLAN mithört.
