@@ -274,7 +274,7 @@ function toast(text, ms = 5000) {
   toast._t = setTimeout(() => el.classList.remove("show"), ms);
 }
 
-async function send(text) {
+async function send(text, who = ME) {
   text = text.trim();
   if (!text) return;
   caption("user", text);
@@ -282,7 +282,10 @@ async function send(text) {
   setPhase("verstanden");
   setState("thinking");
   try {
-    const reply = await invoke("ask", { text });
+    // Fremde oder bekannte andere Stimme: Nova plaudert, lernt sie kennen, führt aber keine Befehle aus
+    const reply = who.wer === "ich"
+      ? await invoke("ask", { text })
+      : await invoke("ask_guest", { text, name: who.name || null });
     if (reply && reply.trim()) {
       caption("nova", reply);
       await say(reply);
@@ -772,13 +775,15 @@ async function blobToPcm16(blob) {
   return btoa(bin);
 }
 
-/** Ist das seine Stimme? (true, wenn das Stimmschloss aus ist oder die Prüfung nicht klappt) */
-async function ownerVoice(blob) {
-  if (!settings || !settings.voice_lock) return true;
+/** Wer spricht? {wer: "ich" | "gast" | "fremd", name}. Im Zweifel er selbst (Stimmschloss aus, Prüfung klappt nicht). */
+const ME = { wer: "ich" };
+async function whoSpeaks(blob) {
+  if (!settings || !settings.voice_lock) return ME;
   try {
-    return await invoke("voice_check", { pcmB64: await blobToPcm16(blob) });
+    const r = await invoke("voice_check", { pcmB64: await blobToPcm16(blob) });
+    return r && r.wer ? r : ME;
   } catch {
-    return true;
+    return ME;
   }
 }
 
@@ -878,21 +883,23 @@ async function pushToTalk() {
 
 let alwaysLoop = false;
 let earlier = null; // letzter Satz ohne Namen (falls er danach nur „Nova“ sagt)
-const notMe = () => { setPhase("nicht", 2500); statusEl.textContent = "das war nicht deine Stimme"; };
-
 /** Nach einer Antwort kurz weiter zuhören: Redet er weiter mit Nova (ohne Weckwort), geht das Gespräch weiter. */
-async function followUp(lastReply) {
+async function followUp(lastReply, who = ME) {
   while (lastReply && settings && settings.listen_mode === "immer" && settings.follow_up !== false && novaWhere !== "handy") {
     const blob = await recordUtterance({
       waitForSpeech: 6000,
       cancel: () => state !== "idle" || novaWhere === "handy",
     });
     if (!blob) return;
-    if (!(await ownerVoice(blob))) { notMe(); return; }
-    const heard = await blobToText(blob);
-    const command = await invoke("hear", { text: heard || "", followup: true, lastReply });
+    const [heard, now] = await Promise.all([blobToText(blob), whoSpeaks(blob)]);
+    // Jemand anderes mischt sich ein: nur mit Weckwort weiter (sonst redet er wohl mit ihm, nicht mit Nova)
+    const sameVoice = now.wer === who.wer && (now.name || "") === (who.name || "");
+    const command = sameVoice
+      ? await invoke("hear", { text: heard || "", followup: true, lastReply })
+      : await invoke("hear", { text: heard || "", followup: false, lastReply: "" });
     if (!command) { setPhase(null); return; } // er redet mit jemand anderem
-    lastReply = await send(command);
+    who = now;
+    lastReply = await send(command, who);
   }
 }
 
@@ -910,10 +917,11 @@ async function runAlwaysListening() {
       });
       if (!blob) continue;
       // Erkennen und Stimme prüfen gleichzeitig (spart Zeit)
-      const [heard, mine] = await Promise.all([
+      const [heard, who] = await Promise.all([
         blobToText(blob).catch((e) => { toast(`Spracherkennung: ${e}`, 8000); return ""; }),
-        ownerVoice(blob),
+        whoSpeaks(blob),
       ]);
+      const mine = who.wer === "ich";
       if (!heard) { setPhase(null); continue; }
       if ((await invoke("check_wake", { text: heard })) == null) {
         // Ohne Namen: merken. Sagt er gleich danach nur „Nova“, war das hier sein Auftrag (nichts geht verloren).
@@ -921,7 +929,6 @@ async function runAlwaysListening() {
         setPhase(null);
         continue;
       }
-      if (!mine) { notMe(); continue; }
       // Redet er mit Nova oder nur über ihn / mit jemand anderem?
       let command = await invoke("hear", { text: heard, followup: false, lastReply: "" });
       if (command === null || command === undefined) {
@@ -929,20 +936,19 @@ async function runAlwaysListening() {
         statusEl.textContent = "klang nicht nach mir – sag „Nova“ dazu";
         continue;
       }
-      if (!command && earlier && Date.now() - earlier.at < 20000) {
+      if (!command && mine && earlier && Date.now() - earlier.at < 20000) {
         command = earlier.text; // erst geredet, dann „Nova“ gesagt
       }
       earlier = null;
       if (!command) {
-        await say("Ja, Sir?");
+        await say(mine ? "Ja, Sir?" : who.name ? `Ja, ${who.name}?` : "Ja? Wer spricht da?");
         setState("listening");
         const b2 = await recordUtterance({ waitForSpeech: 6000 });
         setState("idle");
         if (!b2) continue;
-        if (!(await ownerVoice(b2))) { notMe(); continue; }
         command = await blobToText(b2);
       }
-      if (command) await followUp(await send(command));
+      if (command) await followUp(await send(command, who), who);
       else setPhase("nicht", 2500);
     } catch (e) {
       toast(`Spracherkennung: ${e}`, 8000);
@@ -1190,13 +1196,16 @@ listen("nova-reload", async () => {
   invoke("reload_ui");
 });
 
-// Stimme einlernen: fünf Sätze sprechen, daraus baut Nova deinen Stimmabdruck (bleibt auf dem PC)
+// Stimme einlernen: acht Sätze sprechen, daraus baut Nova deinen Stimmabdruck (bleibt auf dem PC)
 const ENROLL = [
   "Nova, wie wird das Wetter morgen?",
   "Nova, setz Milch auf meine Einkaufsliste.",
   "Nova, öffne bitte Spotify.",
   "Nova, was steht heute in meinem Kalender?",
   "Nova, erinnere mich in zehn Minuten an die Wäsche.",
+  "Spiel mal etwas entspannte Musik.",
+  "Was meinst du, soll ich heute noch rausgehen?",
+  "Nova, schreib Max, dass ich später komme.",
 ];
 let enrolling = false;
 listen("nova-enroll", () => {
@@ -1215,7 +1224,7 @@ $("#btn-enroll").addEventListener("click", async () => {
   let tries = 0;
   setState("listening");
   try {
-    while (samples.length < ENROLL.length && tries < 10) {
+    while (samples.length < ENROLL.length && tries < 14) {
       tries++;
       hint.textContent = `Satz ${samples.length + 1} von ${ENROLL.length}, bitte normal sprechen: „${ENROLL[samples.length]}“`;
       const blob = await recordUtterance({ waitForSpeech: 8000 });
@@ -1226,7 +1235,7 @@ $("#btn-enroll").addEventListener("click", async () => {
     if (samples.length >= 3) {
       settings = await invoke("voice_enroll", { samples });
       fillSettings(settings);
-      hint.textContent = "Fertig: Nova kennt jetzt deine Stimme und hört am PC nur noch auf dich.";
+      hint.textContent = "Fertig: Nova kennt jetzt deine Stimme und lernt beim Benutzen weiter dazu. Fremde dürfen mit Nova plaudern, aber nur du gibst Befehle.";
     } else hint.textContent = "Hat nicht geklappt, bitte in ruhiger Umgebung nochmal versuchen.";
   } catch (e) {
     hint.textContent = `Einlernen: ${e}`;

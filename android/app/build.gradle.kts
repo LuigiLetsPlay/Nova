@@ -11,8 +11,8 @@ android {
         applicationId = "de.varo.nova"
         minSdk = 26
         targetSdk = 35
-        versionCode = 10
-        versionName = "0.12.2"
+        versionCode = 11
+        versionName = "0.14.0"
     }
 
     signingConfigs {
@@ -51,4 +51,5 @@ android {
 dependencies {
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.9.0")
     testImplementation("junit:junit:4.13.2")
+    testImplementation("org.json:json:20240303")
 }

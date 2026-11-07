@@ -129,7 +129,8 @@ object VoicePrint {
         val p0 = Profile(mean, scale, 0.0)
         // Schwelle: großzügig über der Abweichung deiner eigenen Sätze
         val own = samples.maxOf { p0.distance(it) }
-        return Profile(mean, scale, max(1.6, own * 1.8))
+        // großzügig: lieber einmal zu viel dich erkennen als dich ständig abweisen
+        return Profile(mean, scale, max(2.2, own * 2.2))
     }
 
     /** Ist das die eingelernte Stimme? (true, wenn kein Profil oder der Satz zu kurz zum Prüfen ist) */
@@ -137,6 +138,143 @@ object VoicePrint {
         if (profile == null) return true to 0.0
         val f = features(pcm) ?: return true to 0.0
         val d = profile.distance(f)
-        return (d <= profile.threshold) to d
+        return (d <= profile.threshold * SOFT) to d
     }
+
+    /** Zwischen Schwelle und Schwelle×SOFT gilt eine Stimme noch als deine (nur nicht zum Dazulernen). */
+    const val SOFT = 1.35
+    /** Abstand, bis zu dem eine fremde Stimme als bekannte Person gilt */
+    const val GUEST_MAX = 2.6
+    /** Bis zu diesem Vielfachen der Schwelle darf „ich bin Varo“ eine Stimme als deine dazulernen */
+    const val CLAIM_MAX = 2.0
+    const val MAX_SAMPLES = 60
+}
+
+/** Wer spricht? */
+sealed class Who {
+    object Owner : Who()
+    data class Guest(val name: String) : Who()
+    object Unknown : Who()
+}
+
+/**
+ * Wer spricht? Lernt dabei deine Stimme weiter (jeder sicher erkannte Satz macht den Abdruck besser) und erkennt
+ * andere Menschen wieder, die sich Nova schon vorgestellt haben. [load]/[save] lesen und schreiben die Daten.
+ */
+class Voices(private val load: (String) -> String, private val save: (String, String) -> Unit) {
+    companion object {
+        const val PRINT = "voice_print"
+        const val SAMPLES = "voice_samples"
+        const val PEOPLE = "voice_people"
+    }
+
+    class Person(val name: String, val samples: MutableList<DoubleArray> = ArrayList(), val notes: MutableList<String> = ArrayList())
+
+    @Volatile var lastUnknown: DoubleArray? = null
+
+    fun profile(): VoicePrint.Profile? = VoicePrint.Profile.fromJson(load(PRINT))
+
+    private fun arr(a: DoubleArray) = JSONArray(a.toList())
+    private fun back(a: JSONArray) = DoubleArray(a.length()) { a.getDouble(it) }
+
+    fun samples(): MutableList<DoubleArray> = runCatching {
+        val a = JSONArray(load(SAMPLES))
+        MutableList(a.length()) { back(a.getJSONArray(it)) }
+    }.getOrDefault(ArrayList())
+
+    private fun saveSamples(all: List<DoubleArray>) = save(SAMPLES, JSONArray().also { a -> all.forEach { a.put(arr(it)) } }.toString())
+
+    fun people(): MutableList<Person> = runCatching {
+        val a = JSONArray(load(PEOPLE))
+        MutableList(a.length()) { i ->
+            val o = a.getJSONObject(i)
+            val sa = o.optJSONArray("samples") ?: JSONArray()
+            val na = o.optJSONArray("notes") ?: JSONArray()
+            Person(o.getString("name"), MutableList(sa.length()) { back(sa.getJSONArray(it)) }, MutableList(na.length()) { na.getString(it) })
+        }
+    }.getOrDefault(ArrayList())
+
+    private fun savePeople(p: List<Person>) = save(PEOPLE, JSONArray().also { a ->
+        p.forEach { x ->
+            a.put(JSONObject().put("name", x.name).put("samples", JSONArray().also { s -> x.samples.forEach { s.put(arr(it)) } })
+                .put("notes", JSONArray(x.notes)))
+        }
+    }.toString())
+
+    /** Einlernen: Abdruck aus den Sätzen bauen, die Sätze als erste Proben behalten. */
+    fun enroll(samples: List<DoubleArray>): VoicePrint.Profile {
+        val p = VoicePrint.enroll(samples)
+        save(PRINT, p.toJson())
+        saveSamples(samples)
+        return p
+    }
+
+    private fun addOwnerSample(f: DoubleArray, rebuildNow: Boolean) {
+        val all = samples()
+        all.add(f)
+        while (all.size > VoicePrint.MAX_SAMPLES) all.removeAt(0)
+        if ((rebuildNow || all.size % 5 == 0) && all.size >= 3) save(PRINT, VoicePrint.enroll(all).toJson())
+        saveSamples(all)
+    }
+
+    /** Wer spricht? Ohne Abdruck oder bei zu kurzem Satz: du. */
+    fun identify(pcm: ShortArray): Pair<Who, Double> {
+        val owner = profile() ?: return Who.Owner to 0.0
+        val f = VoicePrint.features(pcm) ?: return Who.Owner to 0.0
+        val d = owner.distance(f)
+        if (d <= owner.threshold) { addOwnerSample(f, false); return Who.Owner to d }
+        if (d <= owner.threshold * VoicePrint.SOFT) return Who.Owner to d
+        val people = people()
+        var best = -1; var bd = Double.MAX_VALUE
+        people.forEachIndexed { i, p ->
+            if (p.samples.isEmpty()) return@forEachIndexed
+            val mean = DoubleArray(f.size) { k -> p.samples.sumOf { it[k] } / p.samples.size }
+            val gd = VoicePrint.Profile(mean, owner.scale, 0.0).distance(f)
+            if (gd < bd) { bd = gd; best = i }
+        }
+        if (best >= 0 && bd <= VoicePrint.GUEST_MAX) {
+            val p = people[best]
+            p.samples.add(f)
+            while (p.samples.size > 20) p.samples.removeAt(0)
+            savePeople(people)
+            return Who.Guest(p.name) to bd
+        }
+        lastUnknown = f
+        return Who.Unknown to d
+    }
+
+    /** Die „fremde“ Stimme sagt, sie sei du: liegt sie halbwegs nah an deinem Abdruck, lernt Nova sie dazu. */
+    fun claimOwner(): Boolean {
+        val f = lastUnknown ?: return true
+        val owner = profile() ?: return true
+        if (owner.distance(f) > owner.threshold * VoicePrint.CLAIM_MAX) return false
+        lastUnknown = null
+        addOwnerSample(f, true)
+        return true
+    }
+
+    /** Die zuletzt gehörte fremde Stimme bekommt einen Namen. */
+    fun assign(name: String): String {
+        val n = name.trim()
+        if (n.isEmpty()) return "Name fehlt."
+        val people = people()
+        val p = people.find { it.name.equals(n, true) } ?: Person(n).also { people.add(it) }
+        val f = lastUnknown
+        lastUnknown = null
+        if (f != null) p.samples.add(f)
+        savePeople(people)
+        return if (f != null) "Stimme von $n gespeichert. Beim nächsten Mal erkennst du $n." else "$n gemerkt."
+    }
+
+    fun note(name: String, text: String): String {
+        val people = people()
+        val p = people.find { it.name.equals(name.trim(), true) } ?: return "$name kenne ich noch nicht (erst stimme_zuordnen)."
+        if (text.isNotBlank() && text.trim() !in p.notes) p.notes.add(text.trim())
+        while (p.notes.size > 15) p.notes.removeAt(0)
+        savePeople(people)
+        return "Gemerkt."
+    }
+
+    fun about(name: String): String =
+        people().find { it.name.equals(name, true) }?.notes?.takeIf { it.isNotEmpty() }?.joinToString("; ") ?: "noch nichts"
 }

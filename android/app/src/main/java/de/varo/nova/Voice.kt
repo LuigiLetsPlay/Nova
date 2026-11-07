@@ -174,8 +174,9 @@ class Voice(private val context: Context, private val prefs: Prefs) {
         // Verstehen immer zuerst kostenlos, damit die ElevenLabs-Credits fürs Sprechen bleiben
         if (Build.VERSION.SDK_INT >= 33 && SpeechRecognizer.isRecognitionAvailable(context)) {
             val onDevice = SpeechRecognizer.isOnDeviceRecognitionAvailable(context)
-            val text = (if (onDevice) runCatching { androidStt(u, true) }.getOrNull() else null)
-                ?: runCatching { androidStt(u, false) }.getOrNull()
+            // Zuerst die Online-Erkennung von Google (versteht deutlich mehr, auch „switch PC“), sonst die auf dem Handy
+            val text = runCatching { androidStt(u, false) }.getOrNull()?.takeIf { it.isNotBlank() }
+                ?: (if (onDevice) runCatching { androidStt(u, true) }.getOrNull() else null)
             if (text != null) return text
         }
         if (prefs.elevenKey.isEmpty() || prefs.voiceEngine == "kostenlos") {

@@ -17,6 +17,7 @@ import android.provider.AlarmClock
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.async
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
@@ -64,7 +65,7 @@ class NovaService : Service() {
     private lateinit var brain: Brain
     private lateinit var power: PowerManager
     private var wakeLock: PowerManager.WakeLock? = null
-    private var profile: VoicePrint.Profile? = null
+    private lateinit var voices: Voices
 
     @Volatile private var living = false
     @Volatile private var mood = Mood.IDLE
@@ -144,7 +145,7 @@ class NovaService : Service() {
 
     private fun reloadSettings() {
         ear.sensitivity = prefs.sensitivity
-        profile = VoicePrint.Profile.fromJson(prefs.voicePrint)
+        voices = prefs.voices()
         voice.pickVoice()
         updateWakeLock()
     }
@@ -244,6 +245,7 @@ class NovaService : Service() {
         refreshNotification()
         delay(400) // Symbol ist sichtbar -> Android erlaubt das Mikrofon
         enableMic()
+        if (!micOn) { delay(1500); enableMic() }
         updateWakeLock()
         // Dem PC sofort sagen, dass Nova hier angekommen ist (sonst holt er ihn zurück)
         if (prefs.paired) scope.launch(Dispatchers.IO) { link.arrived() }
@@ -421,25 +423,24 @@ class NovaService : Service() {
         }
     }
 
-    /** Ist das deine Stimme? (nur wenn das Stimmschloss an ist) */
-    private suspend fun isOwner(u: Utterance): Boolean {
-        if (!prefs.voiceLock || profile == null) return true
-        val (ok, _) = withContext(Dispatchers.Default) { VoicePrint.matches(profile, u.pcm) }
-        return ok
+    /** Wer spricht? (ohne Stimmschloss immer du) */
+    private suspend fun whoSpeaks(u: Utterance): Who {
+        if (!prefs.voiceLock) return Who.Owner
+        return withContext(Dispatchers.Default) { runCatching { voices.identify(u.pcm).first }.getOrDefault(Who.Owner) }
     }
 
+    class Heard(val text: String, val who: Who)
+
     /** Einmal zuhören (nach Tippen oder bei einer Rückfrage). */
-    private suspend fun listenOnce(waitMs: Long, checkVoice: Boolean = true, quiet: Boolean = false): String? {
+    private suspend fun listenOnce(waitMs: Long): Heard? {
         pttActive = true
         setMood(Mood.LISTENING)
         return try {
             val u = ear.record(waitMs) { !pttActive || !living } ?: return null
             setMood(Mood.THINKING)
-            if (checkVoice && !isOwner(u)) {
-                if (!quiet) bubble.say("Das war nicht deine Stimme.", 2500)
-                return null
-            }
-            voice.transcribe(u).takeIf { it.isNotBlank() }
+            val who = scope.async { whoSpeaks(u) }
+            val text = voice.transcribe(u)
+            text.takeIf { it.isNotBlank() }?.let { Heard(it, who.await()) }
         } catch (e: Exception) {
             bubble.say("Spracherkennung: ${e.message}")
             null
@@ -454,8 +455,8 @@ class NovaService : Service() {
             mood == Mood.SPEAKING -> voice.stop()
             pttActive -> pttActive = false
             mood == Mood.IDLE -> scope.launch {
-                val text = listenOnce(8000)
-                if (text != null) turn.withLock { handle(text) }
+                val h = listenOnce(8000)
+                if (h != null) turn.withLock { if (h.who is Who.Owner) handle(h.text) else handleGuest(h.text, h.who) }
             }
         }
     }
@@ -467,19 +468,32 @@ class NovaService : Service() {
     private var earlierAt = 0L
 
     private suspend fun listenLoop() {
+        var micTry = 0L
         while (scope.isActive) {
+            // Ist Nova hier, aber Android hat das Mikrofon noch nicht freigegeben: alle paar Sekunden nochmal holen
+            if (living && !micOn && System.currentTimeMillis() - micTry > 4000) {
+                micTry = System.currentTimeMillis()
+                enableMic()
+            }
             if (!mayListen()) {
                 delay(if (living && !power.isInteractive) 2000 else 300)
                 continue
             }
             try {
                 val u = ear.record(Long.MAX_VALUE) { !mayListen() } ?: continue
-                if (!isOwner(u)) continue // fremde Stimme: still ignorieren
+                // Stimme prüfen und verstehen gleichzeitig (spart Zeit)
+                val whoJob = scope.async { whoSpeaks(u) }
                 val heard = voice.transcribe(u)
+                val who = whoJob.await()
                 val woken = Words.splitWake(heard, prefs.wakeWord)
                 if (woken == null) {
                     // Ohne Namen merken: sagt er gleich danach nur „Nova“, war das hier sein Auftrag
-                    if (heard.isNotBlank()) { earlier = heard; earlierAt = System.currentTimeMillis() }
+                    if (heard.isNotBlank() && who is Who.Owner) { earlier = heard; earlierAt = System.currentTimeMillis() }
+                    continue
+                }
+                if (who !is Who.Owner) {
+                    // Andere Stimme mit „Nova“: freundlich kennenlernen statt Befehle auszuführen
+                    if (isForNova(heard, followup = false, lastReply = "")) turn.withLock { handleGuest(woken.ifBlank { heard }, who) }
                     continue
                 }
                 val before = earlier
@@ -491,7 +505,9 @@ class NovaService : Service() {
                 turn.withLock {
                     if (command.isBlank()) {
                         speak("Ja, Sir?")
-                        command = listenOnce(6000) ?: return@withLock
+                        val h = listenOnce(6000) ?: return@withLock
+                        if (h.who !is Who.Owner) return@withLock handleGuest(h.text, h.who)
+                        command = h.text
                     }
                     handle(command)
                 }
@@ -522,10 +538,69 @@ class NovaService : Service() {
         }
         // Kurz ohne Weckwort weiterhören: redet er weiter mit Nova, geht das Gespräch weiter, sonst bleibt Nova still.
         if (depth < 5 && living && (prefs.listenMode == "immer" || reply.trim().endsWith("?"))) {
-            val next = listenOnce(6000, quiet = true) ?: return
-            if (isForNova(next, followup = true, lastReply = reply)) handle(next, depth + 1)
+            val next = listenOnce(6000) ?: return
+            // Mischt sich jemand anderes ein, muss er „Nova“ sagen (sonst redet er wohl mit dir)
+            if (next.who !is Who.Owner) {
+                if (Words.splitWake(next.text, prefs.wakeWord) != null && isForNova(next.text, false, "")) handleGuest(next.text, next.who, depth + 1)
+                return
+            }
+            if (isForNova(next.text, followup = true, lastReply = reply)) handle(next.text, depth + 1)
         }
     }
+
+    /** „Ich bin Varo“, „ich bin's, Varo“, „hier ist Varo“ */
+    private fun claimsOwner(text: String): Boolean {
+        val t = java.text.Normalizer.normalize(text.lowercase(), java.text.Normalizer.Form.NFKD).filter { it.isLetterOrDigit() || it == ' ' }
+        val n = java.text.Normalizer.normalize(prefs.userName.lowercase(), java.text.Normalizer.Form.NFKD).filter { it.isLetterOrDigit() }
+        if (n.isEmpty()) return false
+        return Regex("\\b(ich bin|ich bins|hier ist|das ist|hier spricht|ich heisse|mein name ist)( (doch|der|es|nur|halt|ja))* $n\\b").containsMatchIn(t)
+    }
+
+    /** Eine andere Stimme spricht (Gast oder unbekannt). Läuft unter `turn`. */
+    private suspend fun handleGuest(text: String, who: Who, depth: Int = 0) {
+        if (!living) return
+        val user = prefs.userName
+        if (who is Who.Unknown && claimsOwner(text)) {
+            if (voices.claimOwner()) {
+                speak("Oh, du bist es, $user! Entschuldige, ich hab deine Stimme gerade nicht erkannt. Ich merk sie mir jetzt besser. Was soll ich tun?")
+                val h = listenOnce(8000) ?: return
+                return if (h.who is Who.Owner || h.who is Who.Unknown) handle(h.text, depth + 1) else handleGuest(h.text, h.who, depth + 1)
+            }
+            return speak("Hm, du klingst aber gar nicht wie $user. Wer bist du denn wirklich?")
+        }
+        val name = (who as? Who.Guest)?.name
+        bubble.say("„$text“", 3000)
+        setMood(Mood.THINKING)
+        val reply = withContext(Dispatchers.IO) { brain.askGuest(text, name, name?.let { voices.about(it) } ?: "", guestTools()) }
+        speak(reply)
+        if (depth < 5 && living) {
+            val next = listenOnce(6000) ?: return
+            if (next.who is Who.Owner) {
+                if (isForNova(next.text, followup = true, lastReply = reply)) handle(next.text, depth + 1)
+            } else if (isForNova(next.text, followup = true, lastReply = reply)) {
+                handleGuest(next.text, if (next.who is Who.Unknown && name != null) who else next.who, depth + 1)
+            }
+        }
+    }
+
+    /** Werkzeuge für fremde Stimmen: nur kennenlernen, nichts ändern. */
+    private fun guestTools(): List<Tool> = listOf(
+        Tool(
+            "stimme_zuordnen", "Gibt der zuletzt gehörten fremden Stimme einen Namen (wenn sich jemand vorgestellt hat). " +
+                "Sagt die Stimme, sie sei ${prefs.userName}, gib seinen Namen an.",
+            JSONObject().put("name", p("string", "Name der Person")), listOf("name"),
+        ) { args ->
+            val n = args.optString("name").trim()
+            if (n.equals(prefs.userName, true)) {
+                if (voices.claimOwner()) "Er war es doch: Seine Stimme ist jetzt dazugelernt. Entschuldige dich kurz; Befehle soll er nochmal sagen."
+                else "Die Stimme klingt zu anders als seine, du übernimmst sie nicht. Frag freundlich nach, wer da wirklich spricht."
+            } else voices.assign(n)
+        },
+        Tool(
+            "person_merken", "Merkt sich etwas Harmloses über eine Person, deren Stimme du kennst. Nichts sehr Privates.",
+            JSONObject().put("name", p("string", "")).put("notiz", p("string", "")), listOf("name", "notiz"),
+        ) { args -> voices.note(args.optString("name"), args.optString("notiz")) },
+    )
 
     /** Ist der Satz an Nova gerichtet? Erst die Regel, wenn unsicher der PC (freie KI), sonst die Ersatzregel. */
     private suspend fun isForNova(text: String, followup: Boolean, lastReply: String): Boolean =
@@ -684,7 +759,7 @@ class NovaService : Service() {
             }
             "empfindlichkeit" -> prefs.sensitivity = v.filter { it.isDigit() }.toIntOrNull() ?: return "Bitte eine Zahl von 1 bis 5."
             "stimmschloss" -> {
-                if (on && profile == null) return "Erst in der Nova-App unter „Stimme einlernen“ ein paar Sätze sprechen."
+                if (on && voices.profile() == null) return "Erst in der Nova-App unter „Stimme einlernen“ ein paar Sätze sprechen."
                 prefs.voiceLock = on
             }
             "bildschirm_aus_zuhoeren" -> prefs.listenScreenOff = on

@@ -203,8 +203,16 @@ class MainActivity : Activity() {
 
     override fun onResume() {
         super.onResume()
+        // Einmal alles erlaubt: Nova startet von selbst, ohne Knopf (außer du hast ihn bewusst beendet)
+        if (!NovaService.running && prefs.autostart && !enrolling && ready()) {
+            NovaService.start(this)
+            status.postDelayed({ refresh() }, 800)
+        }
         refresh()
     }
+
+    private fun ready() = checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED &&
+        Settings.canDrawOverlays(this)
 
     @SuppressLint("SetTextI18n")
     private fun refresh() {
@@ -312,6 +320,9 @@ class MainActivity : Activity() {
             "Nova, schalte bitte meinen PC ein.",
             "Nova, was steht heute in meinem Kalender?",
             "Nova, erinnere mich in zehn Minuten an die Wäsche.",
+            "Spiel mal etwas entspannte Musik.",
+            "Was meinst du, soll ich heute noch rausgehen?",
+            "Nova, switch PC.",
         )
         thread {
             val samples = ArrayList<DoubleArray>()
@@ -319,7 +330,7 @@ class MainActivity : Activity() {
             ear.sensitivity = prefs.sensitivity
             Thread.sleep(if (wasRunning) 1200 else 200)
             var tries = 0
-            while (samples.size < sentences.size && tries < 10) {
+            while (samples.size < sentences.size && tries < 14) {
                 tries++
                 val s = sentences[samples.size]
                 runOnUiThread { info.text = "Satz ${samples.size + 1} von ${sentences.size}, bitte normal sprechen:\n„$s“" }
@@ -331,9 +342,9 @@ class MainActivity : Activity() {
                 } else samples += f
             }
             val msg = if (samples.size >= 3) {
-                prefs.voicePrint = VoicePrint.enroll(samples).toJson()
+                prefs.voices().enroll(samples)
                 prefs.voiceLock = true
-                "Fertig: Nova kennt jetzt deine Stimme und hört nur noch auf dich."
+                "Fertig: Nova kennt jetzt deine Stimme und lernt beim Benutzen weiter dazu. Andere dürfen mit Nova plaudern, Befehle nimmt er nur von dir an."
             } else "Hat nicht geklappt, bitte in ruhiger Umgebung nochmal versuchen."
             runOnUiThread {
                 info.text = msg

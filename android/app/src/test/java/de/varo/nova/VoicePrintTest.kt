@@ -34,4 +34,20 @@ class VoicePrintTest {
         assertTrue(p.distance(VoicePrint.features(voice(112.0, 720.0, 42))!!) <= p.threshold)
         assertFalse(p.distance(VoicePrint.features(voice(220.0, 1400.0, 7))!!) <= p.threshold)
     }
+
+    @Test fun guestsAndClaim() {
+        val store = HashMap<String, String>()
+        val v = Voices({ store[it] ?: "" }, { k, x -> store[k] = x })
+        assertTrue(v.identify(voice(112.0, 720.0, 1)).first == Who.Owner) // noch kein Abdruck
+        v.enroll((1..5).map { VoicePrint.features(voice(110.0 + it, 700.0 + it * 10, it))!! })
+        assertTrue(v.identify(voice(112.0, 720.0, 42)).first == Who.Owner)
+        assertTrue(v.identify(voice(220.0, 1400.0, 7)).first == Who.Unknown)
+        v.assign("Lisa")
+        assertTrue(v.identify(voice(221.0, 1400.0, 8)).first == Who.Guest("Lisa"))
+        v.note("lisa", "spielt Volleyball")
+        assertTrue(v.about("Lisa").contains("Volleyball"))
+        // ganz andere Stimme behauptet, er zu sein: wird nicht übernommen
+        v.identify(voice(400.0, 2600.0, 9))
+        assertFalse(v.claimOwner())
+    }
 }

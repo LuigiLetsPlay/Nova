@@ -20,6 +20,10 @@ class WordsTest {
         assertEquals(Words.Target.PC, Words.switchCommand("Nova, switch PC!"))
         assertEquals(Words.Target.PC, Words.switchCommand("Nova switch PC."))
         assertNull(Words.switchCommand("Nova switch"))
+        assertEquals(Words.Target.PC, Words.switchCommand("Nova, swich zum PC"))
+        assertEquals(Words.Target.PC, Words.switchCommand("Nova PC"))
+        assertEquals(Words.Target.PC, Words.switchCommand("Wechsel bitte auf den Computer"))
+        assertNull(Words.switchCommand("mach den PC an"))
         assertNull(Words.switchCommand("Ich will nachher mein Handy auf den PC switchen und dann noch Musik hören"))
     }
 

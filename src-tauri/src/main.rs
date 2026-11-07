@@ -60,6 +60,8 @@ struct AppState {
     handy: Arc<Handy>,
     /// Verbindung zur Nova-App auf dem Handy
     link: Arc<Link>,
+    /// Wer spricht? (seine Stimme, bekannte Personen)
+    voices: Arc<voiceprint::Voices>,
 }
 
 /// Die Handy-App holt Nova zu sich, schickt ihn zurück oder gibt Aufträge für den PC.
@@ -415,16 +417,33 @@ fn pcm_from_b64(b64: &str) -> CmdResult<Vec<i16>> {
 }
 
 fn voice_profile(state: &AppState) -> Option<voiceprint::Profile> {
-    state.memory.get_profile(voiceprint::PROFILE_KEY).and_then(|s| serde_json::from_str(&s).ok())
+    state.voices.profile()
 }
 
-/// Ist das seine Stimme? (ohne eingelernten Abdruck immer ja)
+/// Wer spricht? {wer: ich | gast | fremd, name}. Ist die Stimmerkennung aus, immer „ich“.
 #[tauri::command]
-fn voice_check(state: State<'_, AppState>, pcm_b64: String) -> CmdResult<bool> {
+fn voice_check(state: State<'_, AppState>, pcm_b64: String) -> CmdResult<serde_json::Value> {
+    if !state.settings().voice_lock {
+        return Ok(serde_json::json!({"wer": "ich"}));
+    }
     let pcm = pcm_from_b64(&pcm_b64)?;
-    let (ok, d) = voiceprint::matches(voice_profile(&state).as_ref(), &pcm);
-    log::info!("Stimme: Abstand {d:.2} -> {}", if ok { "er" } else { "fremd" });
-    Ok(ok)
+    let (who, d) = state.voices.identify(&pcm);
+    log::info!("Stimme: Abstand {d:.2} -> {who:?}");
+    Ok(match who {
+        voiceprint::Who::Owner => serde_json::json!({"wer": "ich"}),
+        voiceprint::Who::Guest(n) => serde_json::json!({"wer": "gast", "name": n}),
+        voiceprint::Who::Unknown => serde_json::json!({"wer": "fremd"}),
+    })
+}
+
+/// Jemand anderes spricht Nova an (bekannte Person oder fremde Stimme)
+#[tauri::command]
+async fn ask_guest(state: State<'_, AppState>, text: String, name: Option<String>) -> CmdResult<String> {
+    if state.handy.device() == Device::Handy {
+        return Ok(String::new());
+    }
+    let about = name.as_deref().map(|n| state.voices.about(n)).unwrap_or_default();
+    Ok(state.brain.ask_guest(&text, name.as_deref(), &about).await)
 }
 
 /// Merkmale eines Einlern-Satzes (None = zu kurz, nochmal sprechen)
@@ -436,8 +455,7 @@ fn voice_features(pcm_b64: String) -> CmdResult<Option<Vec<f64>>> {
 /// Aus den Einlern-Sätzen den Abdruck bauen und das Stimmschloss einschalten.
 #[tauri::command]
 fn voice_enroll(state: State<'_, AppState>, samples: Vec<Vec<f64>>) -> CmdResult<PublicSettings> {
-    let p = voiceprint::enroll(&samples).ok_or("Mindestens drei Sätze nötig.")?;
-    state.memory.set_profile(voiceprint::PROFILE_KEY, &serde_json::to_string(&p).map_err(err)?).map_err(err)?;
+    state.voices.enroll(&samples).ok_or("Mindestens drei Sätze nötig.")?;
     let mut s = state.settings();
     s.voice_lock = true;
     s.save(&state.settings_path).map_err(err)?;
@@ -727,7 +745,9 @@ fn main() {
             )))?;
             registry.register(Arc::new(nova_core::tools::beobachter::BeobachterPlugin { memory: memory.clone() }))?;
             let enroll_handle = app.handle().clone();
+            let voices = Arc::new(voiceprint::Voices::new(memory.clone()));
             registry.register(Arc::new(voiceprint::StimmePlugin {
+                voices: voices.clone(),
                 memory: memory.clone(),
                 settings: settings.clone(),
                 settings_path: settings_path.clone(),
@@ -837,6 +857,7 @@ fn main() {
                 ui_fallback: Arc::new(AtomicBool::new(false)),
                 handy,
                 link: link.clone(),
+                voices,
             });
             // Kleiner Server im Heimnetz für die Nova-App (Port 7341) und Fernverbindung übers Internet
             let phone_host: Arc<dyn LinkHost> = Arc::new(PhoneHost { app: app.handle().clone() });
@@ -932,6 +953,7 @@ fn main() {
             check_voice_key,
             voice_status,
             voice_check,
+            ask_guest,
             voice_features,
             voice_enroll,
             voice_enrolled,

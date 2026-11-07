@@ -112,6 +112,9 @@ class Prefs(context: Context) {
         get() = p.getBoolean("voice_lock", false)
         set(v) = p.edit().putBoolean("voice_lock", v).apply()
 
+    /** Deine Stimme und die Stimmen anderer Leute (Abdruck, Proben, Personen) */
+    fun voices() = Voices({ str(it) }, { k, v -> put(k, v) })
+
     /** Stimmprofil (Merkmale, JSON) */
     var voicePrint: String
         get() = str("voice_print")
