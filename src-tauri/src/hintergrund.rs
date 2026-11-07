@@ -1,0 +1,387 @@
+//! Im Hintergrund steuern, ohne dir die Maus wegzunehmen.
+//!
+//! Es gibt nur eine Maus. Zockst du (Vollbild-Spiel oder randloses Fenster vorne), nimmt Nova sie nicht: Die
+//! Bildschirmsteuerung mit Maus/Tastatur ist dann gesperrt. Stattdessen bedient Nova Programme über Windows
+//! UI Automation – derselbe Weg, den Bildschirmleser nutzen: Knöpfe „drücken“, Text in Felder setzen, Häkchen
+//! setzen, Menüs aufklappen. Das passiert direkt im Programm, ohne Mauszeiger und ohne dass das Fenster nach vorne
+//! kommt; dein Spiel behält Fokus, Maus und Tastatur. Was am PC so nicht geht, kann Nova ans Handy geben
+//! (`handy_steuern`) oder dich fragen, ob er kurz die Maus haben darf (`maus_erlauben`).
+
+use nova_core::tools::{arg_i64, arg_str, tool, Plugin, ToolError};
+use serde_json::{json, Value};
+use std::sync::atomic::{AtomicI64, Ordering};
+
+/// Bis wann (Unix-Sekunden) er Nova die Maus ausdrücklich erlaubt hat.
+static MOUSE_OK_UNTIL: AtomicI64 = AtomicI64::new(0);
+
+pub const BLOCKED: &str = "Gesperrt: Er zockt gerade (Spiel im Vollbild vorne), Maus und Tastatur gehören ihm. \
+    Nimm die Hintergrund-Werkzeuge (fenster_elemente + element_bedienen, fenster_tippen), gib Handy-Sachen ans Handy \
+    (handy_steuern) oder frag ihn, ob du kurz die Maus haben darfst (dann maus_erlauben).";
+
+fn now() -> i64 {
+    chrono::Utc::now().timestamp()
+}
+
+/// Maus/Tastatur gerade tabu? (Er zockt und hat es nicht erlaubt)
+pub fn mouse_blocked() -> bool {
+    now() >= MOUSE_OK_UNTIL.load(Ordering::SeqCst) && imp::gaming().is_some()
+}
+
+pub struct HintergrundPlugin;
+
+impl Plugin for HintergrundPlugin {
+    fn name(&self) -> &str {
+        "hintergrund"
+    }
+
+    fn tools(&self) -> Vec<Value> {
+        vec![
+            tool(
+                "fenster_elemente",
+                "Liest die Bedienelemente eines Programmfensters (Knöpfe, Felder, Listen, Menüs) über Windows UI Automation – \
+                 ohne Maus, ohne das Fenster nach vorne zu holen, auch wenn er gerade zockt. Liefert nummerierte Elemente \
+                 für element_bedienen. Ohne fenster: Liste der offenen Fenster.",
+                json!({"fenster": {"type": "string", "description": "Teil des Fenstertitels oder Programmname, z. B. Spotify, Discord, Explorer"}}),
+                &[],
+            ),
+            tool(
+                "element_bedienen",
+                "Bedient ein Element in einem Fenster im Hintergrund (kein Mauszeiger, kein Fokuswechsel): klicken \
+                 (drücken/auswählen/umschalten/aufklappen) oder text (Text ins Feld setzen).",
+                json!({
+                    "fenster": {"type": "string"},
+                    "element": {"type": "string", "description": "Nummer aus fenster_elemente oder Beschriftung"},
+                    "aktion": {"type": "string", "description": "klicken | text | aufklappen | zuklappen"},
+                    "text": {"type": "string", "description": "bei aktion text"}
+                }),
+                &["fenster", "element"],
+            ),
+            tool(
+                "fenster_tippen",
+                "Schickt Tastendrücke direkt an ein Hintergrund-Fenster (ohne es nach vorne zu holen). Klappt bei vielen \
+                 klassischen Programmen, nicht bei allen. text = Zeichen tippen, taste = enter/tab/escape/space/hoch/runter/links/rechts.",
+                json!({"fenster": {"type": "string"}, "text": {"type": "string"}, "taste": {"type": "string"}}),
+                &["fenster"],
+            ),
+            tool(
+                "maus_erlauben",
+                "Nur wenn er es ausdrücklich erlaubt („nimm ruhig die Maus“): gibt dir Maus und Tastatur für ein paar \
+                 Minuten, obwohl er zockt.",
+                json!({"minuten": {"type": "integer", "description": "Standard 3"}}),
+                &[],
+            ),
+        ]
+    }
+
+    fn handle(&self, tool: &str, args: &Value) -> Result<String, ToolError> {
+        match tool {
+            "maus_erlauben" => {
+                let min = arg_i64(args, "minuten").unwrap_or(3).clamp(1, 30);
+                MOUSE_OK_UNTIL.store(now() + min * 60, Ordering::SeqCst);
+                Ok(format!("Maus und Tastatur sind für {min} Minuten frei."))
+            }
+            "fenster_elemente" => {
+                let w = arg_str(args, "fenster").unwrap_or("").to_string();
+                in_com_thread(move || imp::elements(&w))
+            }
+            "element_bedienen" => {
+                let w = arg_str(args, "fenster").ok_or_else(|| ToolError::new("fenster fehlt"))?.to_string();
+                let e = arg_str(args, "element").ok_or_else(|| ToolError::new("element fehlt"))?.to_string();
+                let a = arg_str(args, "aktion").unwrap_or("klicken").to_lowercase();
+                let t = arg_str(args, "text").unwrap_or("").to_string();
+                in_com_thread(move || imp::operate(&w, &e, &a, &t))
+            }
+            "fenster_tippen" => {
+                let w = arg_str(args, "fenster").ok_or_else(|| ToolError::new("fenster fehlt"))?.to_string();
+                let t = arg_str(args, "text").unwrap_or("").to_string();
+                let k = arg_str(args, "taste").unwrap_or("").to_string();
+                in_com_thread(move || imp::post_keys(&w, &t, &k))
+            }
+            _ => Err(ToolError::new("Unbekanntes Werkzeug")),
+        }
+    }
+
+    fn context(&self) -> String {
+        match imp::gaming() {
+            Some(game) if now() >= MOUSE_OK_UNTIL.load(Ordering::SeqCst) => format!(
+                "Er zockt gerade ({game} im Vollbild). Maus und Tastatur NICHT nehmen (computer ist gesperrt). Am PC: \
+                 fenster_elemente/element_bedienen/fenster_tippen (im Hintergrund), Nachrichten/Handy-Sachen: handy_steuern."
+            ),
+            _ => String::new(),
+        }
+    }
+}
+
+/// UI Automation braucht COM; jede Anfrage in einem eigenen kurzen Thread (stört Tokio und das Fenster nicht).
+fn in_com_thread(f: impl FnOnce() -> Result<String, String> + Send + 'static) -> Result<String, ToolError> {
+    std::thread::spawn(f).join().map_err(|_| ToolError::new("UI Automation ist abgestürzt"))?.map_err(ToolError::new)
+}
+
+#[cfg(windows)]
+mod imp {
+    use crate::desktop;
+    use uiautomation::controls::ControlType;
+    use uiautomation::patterns::{
+        UIExpandCollapsePattern, UIInvokePattern, UILegacyIAccessiblePattern, UISelectionItemPattern, UITogglePattern,
+        UIValuePattern,
+    };
+    use uiautomation::types::Handle;
+    use uiautomation::{UIAutomation, UIElement};
+    use windows_sys::Win32::Foundation::{HWND, RECT};
+    use windows_sys::Win32::Graphics::Gdi::{GetMonitorInfoW, MonitorFromWindow, MONITORINFO, MONITOR_DEFAULTTONEAREST};
+    use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
+        VK_DOWN, VK_ESCAPE, VK_LEFT, VK_RETURN, VK_RIGHT, VK_SPACE, VK_TAB, VK_UP,
+    };
+    use windows_sys::Win32::UI::Shell::{SHQueryUserNotificationState, QUERY_USER_NOTIFICATION_STATE};
+    use windows_sys::Win32::UI::WindowsAndMessaging::{
+        GetClassNameW, GetForegroundWindow, GetWindowRect, PostMessageW, WM_CHAR, WM_KEYDOWN, WM_KEYUP,
+    };
+
+    const MAX_ELEMENTS: usize = 150;
+
+    /// Läuft gerade ein Spiel/Vollbild vorne? Gibt den Programmnamen zurück.
+    pub fn gaming() -> Option<String> {
+        unsafe {
+            let mut state: QUERY_USER_NOTIFICATION_STATE = 0;
+            let d3d = SHQueryUserNotificationState(&mut state) == 0 && (state == 3 || state == 2); // D3D-Vollbild / Vollbild-App
+            let fg = GetForegroundWindow();
+            if fg.is_null() {
+                return None;
+            }
+            let mut cls = [0u16; 64];
+            let n = GetClassNameW(fg, cls.as_mut_ptr(), cls.len() as i32);
+            let class = String::from_utf16_lossy(&cls[..n.max(0) as usize]);
+            if matches!(class.as_str(), "Progman" | "WorkerW" | "Shell_TrayWnd") {
+                return None;
+            }
+            // Randloses Fenster, das den ganzen Bildschirm bedeckt (so laufen die meisten Spiele heute)
+            let mut r = RECT { left: 0, top: 0, right: 0, bottom: 0 };
+            GetWindowRect(fg, &mut r);
+            let mon = MonitorFromWindow(fg, MONITOR_DEFAULTTONEAREST);
+            let mut mi: MONITORINFO = std::mem::zeroed();
+            mi.cbSize = std::mem::size_of::<MONITORINFO>() as u32;
+            let covers = GetMonitorInfoW(mon, &mut mi) != 0
+                && r.left <= mi.rcMonitor.left
+                && r.top <= mi.rcMonitor.top
+                && r.right >= mi.rcMonitor.right
+                && r.bottom >= mi.rcMonitor.bottom;
+            if !(d3d || covers) {
+                return None;
+            }
+            let w = desktop::imp::windows(&desktop::monitors()).into_iter().find(|w| w.id == fg as isize);
+            let app = w.map(|w| w.app).unwrap_or_else(|| "ein Programm".into());
+            // Browser im Vollbild (Video) zählt auch: er schaut gerade
+            if app.eq_ignore_ascii_case("nova") {
+                return None;
+            }
+            Some(app)
+        }
+    }
+
+    fn find_window(want: &str) -> Result<desktop::WindowInfo, String> {
+        let want = want.to_lowercase();
+        let list = desktop::imp::windows(&desktop::monitors());
+        list.iter()
+            .find(|w| w.title.to_lowercase().contains(&want) || w.app.to_lowercase() == want)
+            .or_else(|| list.iter().find(|w| w.app.to_lowercase().contains(&want)))
+            .cloned()
+            .ok_or_else(|| {
+                format!(
+                    "Kein Fenster „{want}“. Offen: {}",
+                    list.iter().take(25).map(|w| format!("{} ({})", w.title, w.app)).collect::<Vec<_>>().join("; ")
+                )
+            })
+    }
+
+    fn label(e: &UIElement) -> String {
+        let name = e.get_name().unwrap_or_default();
+        let id = e.get_automation_id().unwrap_or_default();
+        if name.trim().is_empty() { id } else { name }
+    }
+
+    /// Alle sichtbaren Elemente in fester Reihenfolge (Nummern bleiben gleich, solange sich das Fenster nicht ändert).
+    fn walk(auto: &UIAutomation, root: &UIElement) -> Vec<UIElement> {
+        let mut out = vec![];
+        let Ok(walker) = auto.get_control_view_walker() else { return out };
+        fn rec(w: &uiautomation::UITreeWalker, e: &UIElement, depth: usize, out: &mut Vec<UIElement>) {
+            if out.len() >= MAX_ELEMENTS || depth > 25 {
+                return;
+            }
+            let mut child = w.get_first_child(e).ok();
+            while let Some(c) = child {
+                if out.len() >= MAX_ELEMENTS {
+                    return;
+                }
+                if !c.is_offscreen().unwrap_or(false) {
+                    let useful = !label(&c).trim().is_empty()
+                        || matches!(c.get_control_type(), Ok(ControlType::Edit) | Ok(ControlType::Button));
+                    if useful {
+                        out.push(c.clone());
+                    }
+                    rec(w, &c, depth + 1, out);
+                }
+                child = w.get_next_sibling(&c).ok();
+            }
+        }
+        rec(&walker, root, 0, &mut out);
+        out
+    }
+
+    fn window_root(auto: &UIAutomation, w: &desktop::WindowInfo) -> Result<UIElement, String> {
+        auto.element_from_handle(Handle::from(w.id)).map_err(|e| format!("Fenster nicht lesbar: {e}"))
+    }
+
+    pub fn elements(want: &str) -> Result<String, String> {
+        if want.trim().is_empty() {
+            let list = desktop::imp::windows(&desktop::monitors());
+            return Ok(list.iter().map(|w| format!("{} ({})", w.title, w.app)).collect::<Vec<_>>().join("\n"));
+        }
+        let w = find_window(want)?;
+        let auto = UIAutomation::new().map_err(|e| e.to_string())?;
+        let root = window_root(&auto, &w)?;
+        let els = walk(&auto, &root);
+        let mut out = format!("Fenster: {} ({}){}\n", w.title, w.app, if w.minimized { ", minimiert" } else { "" });
+        for (i, e) in els.iter().enumerate() {
+            let kind = e.get_control_type().map(|t| format!("{t:?}")).unwrap_or_default();
+            let mut s = format!("[{}] {kind} „{}“", i + 1, label(e).chars().take(100).collect::<String>());
+            if let Ok(v) = e.get_pattern::<UIValuePattern>() {
+                if let Ok(val) = v.get_value() {
+                    if !val.is_empty() {
+                        s.push_str(&format!(" = „{}“", val.chars().take(60).collect::<String>()));
+                    }
+                }
+            }
+            out.push_str(&s);
+            out.push('\n');
+        }
+        if els.is_empty() {
+            out.push_str("(Keine Elemente lesbar – das Programm unterstützt UI Automation nicht, z. B. ein Spiel.)");
+        }
+        Ok(out.trim_end().to_string())
+    }
+
+    fn pick(els: &[UIElement], target: &str) -> Option<UIElement> {
+        if let Ok(n) = target.trim().trim_matches(|c| c == '[' || c == ']').parse::<usize>() {
+            return els.get(n.checked_sub(1)?).cloned();
+        }
+        let t = target.to_lowercase();
+        els.iter()
+            .find(|e| label(e).to_lowercase() == t)
+            .or_else(|| els.iter().find(|e| label(e).to_lowercase().contains(&t)))
+            .cloned()
+    }
+
+    pub fn operate(window: &str, target: &str, action: &str, text: &str) -> Result<String, String> {
+        let w = find_window(window)?;
+        let auto = UIAutomation::new().map_err(|e| e.to_string())?;
+        let root = window_root(&auto, &w)?;
+        let els = walk(&auto, &root);
+        let e = pick(&els, target).ok_or_else(|| format!("Element „{target}“ nicht gefunden. Lies fenster_elemente neu."))?;
+        let name = label(&e);
+        if action.starts_with("text") || action.starts_with("schreib") {
+            let v = e.get_pattern::<UIValuePattern>().map_err(|_| format!("„{name}“ ist kein Textfeld."))?;
+            v.set_value(text).map_err(|err| format!("Text setzen ging nicht: {err}"))?;
+            return Ok(format!("Text in „{name}“ gesetzt."));
+        }
+        if action.starts_with("zu") {
+            if let Ok(p) = e.get_pattern::<UIExpandCollapsePattern>() {
+                if p.collapse().is_ok() {
+                    return Ok(format!("„{name}“ zugeklappt."));
+                }
+            }
+        }
+        if action.starts_with("auf") {
+            if let Ok(p) = e.get_pattern::<UIExpandCollapsePattern>() {
+                if p.expand().is_ok() {
+                    return Ok(format!("„{name}“ aufgeklappt."));
+                }
+            }
+        }
+        // Klicken: der passende Weg je nach Element, alles ohne Mauszeiger
+        if let Ok(p) = e.get_pattern::<UIInvokePattern>() {
+            if p.invoke().is_ok() {
+                return Ok(format!("„{name}“ gedrückt."));
+            }
+        }
+        if let Ok(p) = e.get_pattern::<UITogglePattern>() {
+            if p.toggle().is_ok() {
+                return Ok(format!("„{name}“ umgeschaltet."));
+            }
+        }
+        if let Ok(p) = e.get_pattern::<UISelectionItemPattern>() {
+            if p.select().is_ok() {
+                return Ok(format!("„{name}“ ausgewählt."));
+            }
+        }
+        if let Ok(p) = e.get_pattern::<UIExpandCollapsePattern>() {
+            if p.expand().is_ok() {
+                return Ok(format!("„{name}“ aufgeklappt."));
+            }
+        }
+        if let Ok(p) = e.get_pattern::<UILegacyIAccessiblePattern>() {
+            if p.do_default_action().is_ok() {
+                return Ok(format!("„{name}“ ausgelöst."));
+            }
+        }
+        Err(format!(
+            "„{name}“ lässt sich im Hintergrund nicht bedienen. Alternativen: fenster_tippen, handy_steuern, oder ihn fragen (maus_erlauben)."
+        ))
+    }
+
+    pub fn post_keys(window: &str, text: &str, key: &str) -> Result<String, String> {
+        let w = find_window(window)?;
+        let hwnd = w.id as HWND;
+        unsafe {
+            for ch in text.encode_utf16() {
+                PostMessageW(hwnd, WM_CHAR, ch as usize, 1);
+            }
+            if !key.is_empty() {
+                let vk = match key.to_lowercase().as_str() {
+                    "enter" | "return" => VK_RETURN,
+                    "tab" => VK_TAB,
+                    "escape" | "esc" => VK_ESCAPE,
+                    "space" | "leertaste" => VK_SPACE,
+                    "hoch" | "up" => VK_UP,
+                    "runter" | "down" => VK_DOWN,
+                    "links" | "left" => VK_LEFT,
+                    "rechts" | "right" => VK_RIGHT,
+                    other => return Err(format!("Taste „{other}“ kenne ich nicht.")),
+                };
+                PostMessageW(hwnd, WM_KEYDOWN, vk as usize, 1);
+                PostMessageW(hwnd, WM_KEYUP, vk as usize, 0xC000_0001);
+            }
+        }
+        Ok(format!("An „{}“ geschickt (im Hintergrund). Ob es ankam, siehst du mit fenster_elemente.", w.title))
+    }
+}
+
+#[cfg(not(windows))]
+mod imp {
+    pub fn gaming() -> Option<String> {
+        None
+    }
+    pub fn elements(_: &str) -> Result<String, String> {
+        Err("Geht nur unter Windows.".into())
+    }
+    pub fn operate(_: &str, _: &str, _: &str, _: &str) -> Result<String, String> {
+        Err("Geht nur unter Windows.".into())
+    }
+    pub fn post_keys(_: &str, _: &str, _: &str) -> Result<String, String> {
+        Err("Geht nur unter Windows.".into())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn mouse_permission_expires() {
+        let p = HintergrundPlugin;
+        assert!(!mouse_blocked(), "ohne Spiel nie gesperrt");
+        let r = p.handle("maus_erlauben", &json!({"minuten": 2})).unwrap();
+        assert!(r.contains("2 Minuten"));
+        assert!(MOUSE_OK_UNTIL.load(Ordering::SeqCst) > now());
+        assert!(p.context().is_empty());
+    }
+}

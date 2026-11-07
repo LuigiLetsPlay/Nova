@@ -151,7 +151,9 @@ impl Remote {
     }
 
     pub fn add_job(&self, text: &str) -> Value {
-        let id = format!("{:x}", chrono::Utc::now().timestamp_millis());
+        static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        let n = NEXT.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        let id = format!("{:x}-{n}", chrono::Utc::now().timestamp_millis());
         let job = json!({"id": id, "text": text, "senden": self.send_allowed()});
         let mut j = self.jobs.lock().unwrap_or_else(|e| e.into_inner());
         j.retain(|(_, at)| at.elapsed() < JOB_TTL);

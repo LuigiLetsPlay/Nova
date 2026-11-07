@@ -96,6 +96,10 @@ impl ComputerDriver for Control {
     }
 
     fn execute(&self, action: &str, input: &Value) -> Result<ComputerOutput, String> {
+        // Zockt er gerade, gehören Maus und Tastatur ihm (nur Hinschauen ist erlaubt)
+        if !matches!(action, "screenshot" | "zoom" | "wait") && crate::hintergrund::mouse_blocked() {
+            return Err(crate::hintergrund::BLOCKED.into());
+        }
         imp::execute(self, action, input)
     }
 }

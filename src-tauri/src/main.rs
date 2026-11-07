@@ -4,6 +4,7 @@
 mod audio;
 mod computer;
 mod desktop;
+mod hintergrund;
 mod pcsetup;
 
 use base64::Engine;
@@ -838,6 +839,8 @@ fn main() {
             // Bildschirme und offene Fenster; der gewählte Bildschirm gilt auch für die Bildschirmsteuerung
             let monitor = Arc::new(std::sync::atomic::AtomicUsize::new(0));
             registry.register(Arc::new(desktop::DesktopPlugin { monitor: monitor.clone() }))?;
+            // Im Hintergrund steuern, ohne ihm beim Zocken die Maus wegzunehmen
+            registry.register(Arc::new(hintergrund::HintergrundPlugin))?;
 
             let brain = Brain::new(settings.clone(), memory.clone(), registry, Arc::new(HttpTransport::default()))
                 .with_free(Arc::new(nova_core::brain::FreeTransport::new(settings.clone())));
