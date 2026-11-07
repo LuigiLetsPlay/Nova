@@ -192,6 +192,20 @@ class MainActivity : Activity() {
             refresh()
         })
 
+        col.addView(heading("WAS MACHT NOVA?"))
+        val logView = text("", 12f, Color.rgb(139, 148, 158))
+        col.addView(button("Protokoll anzeigen") {
+            logView.text = NovaService.log.toList().takeLast(30).reversed().joinToString("\n").ifEmpty {
+                if (NovaService.running) "Noch nichts passiert." else "Nova läuft gerade nicht."
+            }
+        })
+        col.addView(button("Protokoll kopieren") {
+            val cm = getSystemService(android.content.ClipboardManager::class.java)
+            cm.setPrimaryClip(android.content.ClipData.newPlainText("Nova", NovaService.log.joinToString("\n")))
+            logView.text = "Kopiert. Schick es Claude, dann sieht man, woran es hängt."
+        })
+        col.addView(logView)
+
         col.addView(text("\nTipp: Halte das Symbol gedrückt, um hierher zu kommen. Ziehen verschiebt es in eine andere Ecke.", 13f, Color.rgb(110, 118, 129)))
         setContentView(ScrollView(this).apply { setBackgroundColor(Color.rgb(2, 3, 5)); addView(col) })
     }

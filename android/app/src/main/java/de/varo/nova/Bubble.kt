@@ -246,6 +246,9 @@ class Bubble(private val context: Context, private val prefs: Prefs, private val
 
     /** Erscheinen: gleitet von oben herein (kommt vom PC). */
     fun show(animated: Boolean = true) = main.post {
+        // Verschwindet er gerade noch (Wechsel hin und zurück)? Dann bleibt er einfach da.
+        root.animate().cancel()
+        root.alpha = 1f; root.translationY = 0f
         if (shown) return@post
         runCatching { wm.addView(root, lp); shown = true }
         if (animated) {

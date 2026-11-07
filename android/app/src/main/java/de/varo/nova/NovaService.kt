@@ -18,6 +18,9 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Deferred
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
@@ -47,6 +50,13 @@ class NovaService : Service() {
 
         @Volatile var running = false
         @Volatile var status = "Aus"
+
+        /** Was zuletzt passiert ist (in der App unter „Was macht Nova?“), damit Fehler sichtbar werden */
+        val log = java.util.concurrent.ConcurrentLinkedDeque<String>()
+        fun log(msg: String) {
+            log.addLast(java.text.SimpleDateFormat("HH:mm:ss", java.util.Locale.GERMAN).format(java.util.Date()) + "  " + msg)
+            while (log.size > 60) log.pollFirst()
+        }
 
         fun start(context: Context, action: String = ACTION_START) {
             if (action == ACTION_START) Prefs(context).autostart = true
@@ -97,6 +107,7 @@ class NovaService : Service() {
             createNotificationChannel(NotificationChannel(CHANNEL_QUIET, "Nova ist am PC", NotificationManager.IMPORTANCE_MIN))
         }
         living = prefs.living || !prefs.paired
+        log("Dienst gestartet (${if (living) "lebt hier" else "wartet, Nova ist am PC"})")
         // Erst ohne Mikrofon starten: Das darf Android auch nach einem Neustart oder aus dem Hintergrund.
         // Das Mikrofon kommt dazu, sobald Nova hier lebt (siehe [enableMic]).
         startForegroundSafe(mic = false)
@@ -138,7 +149,8 @@ class NovaService : Service() {
      */
     private fun enableMic() {
         if (micOn) return
-        if (startForegroundSafe(mic = true)) return
+        if (startForegroundSafe(mic = true)) { log("Mikrofon frei"); return }
+        log("Mikrofon noch gesperrt, öffne kurz unsichtbares Fenster")
         runCatching {
             startActivity(Intent(this, Wecker::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_NO_ANIMATION))
         }
@@ -159,7 +171,7 @@ class NovaService : Service() {
                 return START_NOT_STICKY
             }
             ACTION_SUMMON -> scope.launch { summon() }
-            ACTION_TO_PC -> scope.launch { turn.withLock { goToPc() } }
+            ACTION_TO_PC -> scope.launch { inTurn(300_000) { goToPc() } }
             ACTION_RELOAD -> {
                 reloadSettings()
                 if (prefs.paired) relay.start()
@@ -239,6 +251,7 @@ class NovaService : Service() {
 
     private suspend fun becomeLiving(greeting: String?) {
         if (living && greeting != null) return
+        log("Komme aufs Handy")
         living = true
         prefs.living = true
         prefs.since = System.currentTimeMillis()
@@ -261,6 +274,7 @@ class NovaService : Service() {
     }
 
     private fun goDormant(animated: Boolean = true) {
+        log("Gehe zum PC / warte")
         living = false
         prefs.living = false
         prefs.since = System.currentTimeMillis()
@@ -282,16 +296,17 @@ class NovaService : Service() {
     }
 
     private suspend fun onRelayEvent(ev: JSONObject) {
+        log("Fernverbindung: ${ev.optString("art")} ${ev.optString("ort")}")
         when (ev.optString("art")) {
             "ort" -> {
                 val ort = ev.optString("ort")
                 if (ort == "handy" && !living) {
-                    turn.withLock { becomeLiving("Bin da.") }
+                    inTurn(60_000) { becomeLiving("Bin da.") }
                 } else if (ort == "pc" && living && ev.optLong("seit") > prefs.since) {
                     goDormant()
                 }
             }
-            "nachricht" -> turn.withLock { if (living) speak(ev.optString("text")) }
+            "nachricht" -> inTurn(60_000) { if (living) speak(ev.optString("text")) }
         }
     }
 
@@ -384,7 +399,7 @@ class NovaService : Service() {
                 if (!living && onWifi() && System.currentTimeMillis() - unreachableSince > 120_000 && !askedInternet) {
                     askedInternet = true
                     val remote = withContext(Dispatchers.IO) { link.status(viaInternet = true) }
-                    if (remote == null) turn.withLock { becomeLiving("Dein PC ist aus, ich bin jetzt bei dir auf dem Handy.") }
+                    if (remote == null) inTurn(60_000) { becomeLiving("Dein PC ist aus, ich bin jetzt bei dir auf dem Handy.") }
                 }
                 // Ausgang übers Internet nachtragen, höchstens alle 20 Minuten
                 if (shared.pendingCount() > 0 && relay.connected && System.currentTimeMillis() - lastInternetFlush > 20 * 60_000) {
@@ -404,9 +419,9 @@ class NovaService : Service() {
                     if (st.since > prefs.since) goDormant()
                     else withContext(Dispatchers.IO) { runCatching { link.switchTo("handy") } }
                 }
-                for (n in st.notices) scope.launch { turn.withLock { if (living) speak(n) } }
+                for (n in st.notices) scope.launch { inTurn(60_000) { if (living) speak(n) } }
             } else if (st.ort == "handy") {
-                turn.withLock { becomeLiving("Bin da.") }
+                inTurn(60_000) { becomeLiving("Bin da.") }
             }
         }
     }
@@ -432,6 +447,8 @@ class NovaService : Service() {
 
     class Heard(val text: String, val who: Who)
 
+    private fun whoName(w: Who) = when (w) { Who.Owner -> "deine Stimme"; is Who.Guest -> w.name; Who.Unknown -> "fremde Stimme" }
+
     /** Einmal zuhören (nach Tippen oder bei einer Rückfrage). */
     private suspend fun listenOnce(waitMs: Long): Heard? {
         pttActive = true
@@ -441,6 +458,7 @@ class NovaService : Service() {
             setMood(Mood.THINKING)
             val who = scope.async { whoSpeaks(u) }
             val text = voice.transcribe(u)
+            log("Angetippt, gehört: „${text.take(80)}“${if (text.isBlank()) " · " + voice.lastProblem else ""}")
             if (text.isBlank()) {
                 bubble.say(if (voice.lastProblem.isNotEmpty()) "Nicht verstanden (${voice.lastProblem})." else "Nicht verstanden.", 6000)
                 return null
@@ -455,13 +473,36 @@ class NovaService : Service() {
         }
     }
 
+    @Volatile private var turnTask: Deferred<*>? = null
+
+    /**
+     * Ein Gesprächszug (immer nur einer gleichzeitig). Mit Zeitgrenze: Hängt etwas (Netz, Stimme, Claude), gibt Nova
+     * den Zug nach [timeoutMs] frei, statt für immer taub zu bleiben. Antippen bricht einen hängenden Zug ab.
+     */
+    private suspend fun inTurn(timeoutMs: Long = 240_000, block: suspend () -> Unit) {
+        turn.withLock {
+            val task = scope.async { withTimeoutOrNull(timeoutMs) { block(); true } }
+            turnTask = task
+            val done = try { task.await() } catch (_: CancellationException) { null } finally { turnTask = null }
+            if (done == null) {
+                log("Zug hing oder wurde abgebrochen, wieder frei")
+                voice.stop()
+                pttActive = false
+                setMood(Mood.IDLE)
+                bubble.say("Das hat zu lange gedauert. Ich höre wieder zu.", 4000)
+            }
+        }
+    }
+
     private fun onTap() {
         when {
             mood == Mood.SPEAKING -> voice.stop()
             pttActive -> pttActive = false
-            mood == Mood.IDLE -> scope.launch {
+            !living -> scope.launch { summon() } // Antippen holt ihn her
+            turn.isLocked -> { turnTask?.cancel(); voice.stop() } // hängt etwas: abbrechen, nächstes Tippen hört zu
+            else -> scope.launch {
                 val h = listenOnce(8000)
-                if (h != null) turn.withLock { if (h.who is Who.Owner) handle(h.text) else handleGuest(h.text, h.who) }
+                if (h != null) inTurn { if (h.who is Who.Owner) handle(h.text) else handleGuest(h.text, h.who) }
             }
         }
     }
@@ -491,6 +532,7 @@ class NovaService : Service() {
                 val whoJob = scope.async { whoSpeaks(u) }
                 val heard = voice.transcribe(u)
                 val who = whoJob.await()
+                log("Gehört: „${heard.take(80)}“ · ${whoName(who)}${if (heard.isBlank()) " · " + voice.lastProblem else ""}")
                 // Spracherkennung kaputt? Ab und zu sagen, woran es liegt (statt still nichts zu tun)
                 val pr = voice.lastProblem
                 if (heard.isBlank() && pr.isNotEmpty() && !pr.split("; ").all { it.endsWith("nichts erkannt") } &&
@@ -506,7 +548,7 @@ class NovaService : Service() {
                 }
                 if (who !is Who.Owner) {
                     // Andere Stimme mit „Nova“: freundlich kennenlernen statt Befehle auszuführen
-                    if (isForNova(heard, followup = false, lastReply = "")) turn.withLock { handleGuest(woken.ifBlank { heard }, who) }
+                    if (isForNova(heard, followup = false, lastReply = "")) inTurn { handleGuest(woken.ifBlank { heard }, who) }
                     continue
                 }
                 val before = earlier
@@ -515,16 +557,17 @@ class NovaService : Service() {
                 earlier = null
                 // „Nova ist cool“ zu einem Freund: nicht reagieren
                 if (command.isNotBlank() && !isForNova(heard, followup = false, lastReply = "")) continue
-                turn.withLock {
+                inTurn {
                     if (command.isBlank()) {
                         speak("Ja, Sir?")
-                        val h = listenOnce(6000) ?: return@withLock
-                        if (h.who !is Who.Owner) return@withLock handleGuest(h.text, h.who)
+                        val h = listenOnce(6000) ?: return@inTurn
+                        if (h.who !is Who.Owner) return@inTurn handleGuest(h.text, h.who)
                         command = h.text
                     }
                     handle(command)
                 }
             } catch (e: Exception) {
+                log("Fehler beim Zuhören: ${e.message}")
                 bubble.say("Spracherkennung: ${e.message}")
                 delay(3000)
             }
@@ -542,6 +585,7 @@ class NovaService : Service() {
         }
         bubble.say("„$text“", 3000)
         setMood(Mood.THINKING)
+        log("Befehl: „${text.take(80)}“")
         val reply = withContext(Dispatchers.IO) { brain.ask(text) { rolle, t -> shared.logTurn(rolle, t) } }
         scope.launch(Dispatchers.IO) { shared.flush(viaInternet = false) }
         speak(reply)
@@ -660,7 +704,7 @@ class NovaService : Service() {
             withContext(Dispatchers.IO) { link.wakePc() }
             scope.launch {
                 val st = wakePcAndWait()
-                if (st != null) turn.withLock { if (living) speak("Der PC ist jetzt an.") }
+                if (st != null) inTurn(60_000) { if (living) speak("Der PC ist jetzt an.") }
             }
             "Aufwach-Signal gesendet. Der PC braucht etwa eine Minute; ob es geklappt hat, sagst du automatisch, du musst nicht nachfragen."
         },

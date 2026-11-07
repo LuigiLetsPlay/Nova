@@ -118,6 +118,7 @@ class Voice(private val context: Context, private val prefs: Prefs) {
             "POST",
             mapOf("xi-api-key" to prefs.elevenKey, "Accept" to "audio/mpeg"),
             body.toString().toByteArray(),
+            timeoutMs = 20_000,
         )
         if (status != 200) throw HttpException(status, explain(status, String(bytes)))
         val f = File(context.cacheDir, "nova-${UUID.randomUUID()}.mp3")
@@ -143,7 +144,11 @@ class Voice(private val context: Context, private val prefs: Prefs) {
             mp.start()
         }
         try {
-            done.await()
+            // Nie für immer warten (manche Handys melden das Ende nicht): Länge der Aufnahme plus etwas Luft
+            val len = withContext(Dispatchers.Main) { runCatching { player?.duration ?: 0 }.getOrDefault(0) }
+            if (withTimeoutOrNull(maxOf(15_000L, len + 5_000L)) { done.await() } == null) {
+                withContext(Dispatchers.Main) { runCatching { player?.stop() } }
+            }
         } finally {
             file.delete()
         }
