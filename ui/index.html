@@ -162,6 +162,47 @@
           <textarea name="devices" rows="2" placeholder="server = AA:BB:CC:DD:EE:FF"></textarea>
         </label>
 
+        <h3>Stream &amp; OBS</h3>
+        <p class="hint">In OBS: Werkzeuge → WebSocket-Server-Einstellungen → „WebSocket-Server aktivieren“, Passwort hier eintragen.</p>
+        <div class="row">
+          <label>OBS-WebSocket <input name="obs.url" placeholder="ws://127.0.0.1:4455" /></label>
+          <label>Passwort <input name="obs.passwort" type="password" autocomplete="off" /></label>
+        </div>
+        <label>Pfad zu OBS <input name="obs.pfad" placeholder="C:\Program Files\obs-studio\bin\64bit\obs64.exe" /></label>
+        <div class="row">
+          <label>OBS auf Bildschirm <input name="obs.bildschirm" type="number" min="1" max="6" /></label>
+          <label>Bereich
+            <select name="obs.bereich">
+              <option value="links-unten">links unten</option>
+              <option value="links">linke Hälfte</option>
+              <option value="links-oben">links oben</option>
+              <option value="rechts">rechte Hälfte</option>
+              <option value="rechts-unten">rechts unten</option>
+              <option value="rechts-oben">rechts oben</option>
+              <option value="ganz">ganzer Bildschirm</option>
+            </select>
+          </label>
+        </div>
+        <div class="row">
+          <label>Szene für Stream-Start <input name="obs.szene_start" placeholder="Starting" /></label>
+          <label>Szene für Aufnahmen <input name="obs.szene_aufnahme" placeholder="Aufnahme" /></label>
+        </div>
+        <label>Wo streamst du?
+          <select name="obs.plattform">
+            <option value="beide">Twitch und YouTube</option>
+            <option value="twitch">Twitch</option>
+            <option value="youtube">YouTube</option>
+          </select>
+        </label>
+        <label>Twitch Client-ID <small>dev.twitch.tv → Anwendung, Typ „Öffentlich“</small> <input name="obs.twitch_client_id" /></label>
+        <div class="row">
+          <label>YouTube Client-ID <small>Google Cloud, Typ „Fernseher/begrenzte Eingabe“</small> <input name="obs.youtube_client_id" /></label>
+          <label>YouTube Client-Secret <input name="obs.youtube_client_secret" type="password" autocomplete="off" /></label>
+        </div>
+        <label>Dein Stil für Titel und Beschreibung
+          <textarea name="obs.stil" rows="3"></textarea>
+        </label>
+
         <div class="row end">
           <button type="button" class="ghost" id="btn-new">Neues Gespräch</button>
           <button type="submit" class="primary">Speichern</button>

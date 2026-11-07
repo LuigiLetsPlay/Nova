@@ -129,6 +129,18 @@ impl Plugin for DesktopPlugin {
                 json!({"nr": {"type": "integer"}}),
                 &["nr"],
             ),
+            tool(
+                "fenster_anordnen",
+                "Legt ein Programmfenster auf einen Bildschirm und Bereich, ohne Maus (z. B. OBS links unten auf \
+                 Bildschirm 2). programm = Name aus pc_ueberblick (Teilwort reicht) oder id.",
+                json!({
+                    "programm": {"type": "string"},
+                    "id": {"type": "integer"},
+                    "bildschirm": {"type": "integer"},
+                    "bereich": {"type": "string", "enum": AREAS}
+                }),
+                &["bildschirm", "bereich"],
+            ),
         ]
     }
 
@@ -157,8 +169,97 @@ impl Plugin for DesktopPlugin {
                 }
                 Ok(format!("{} ist vorne (Bildschirm {}).", win.app, win.monitor))
             }
+            "fenster_anordnen" => {
+                let nr = arg_i64(args, "bildschirm").unwrap_or(0).max(0) as usize;
+                let bereich = args["bereich"].as_str().unwrap_or("ganz");
+                let target = match (arg_i64(args, "id"), args["programm"].as_str()) {
+                    (Some(id), _) => Target::Id(id as isize),
+                    (None, Some(p)) => Target::App(p.to_string()),
+                    _ => return Err(ToolError::new("programm oder id fehlt")),
+                };
+                place(target, nr, bereich).map_err(ToolError::new)
+            }
             _ => Err(ToolError::new(format!("Unbekannt: {tool}"))),
         }
+    }
+}
+
+/// Bereiche, in die Nova ein Fenster legen kann.
+pub const AREAS: &[&str] = &[
+    "ganz", "links", "rechts", "oben", "unten", "links-oben", "links-unten", "rechts-oben", "rechts-unten",
+];
+
+/// Rechteck (x, y, Breite, Höhe) eines Bereichs innerhalb der Arbeitsfläche eines Bildschirms.
+pub fn area_rect(work: (i32, i32, i32, i32), bereich: &str) -> Option<(i32, i32, i32, i32)> {
+    let (x, y, w, h) = work;
+    let b = bereich.to_lowercase().replace([' ', '_'], "-");
+    let (hw, hh) = (w / 2, h / 2);
+    Some(match b.as_str() {
+        "ganz" | "voll" | "vollbild" => (x, y, w, h),
+        "links" => (x, y, hw, h),
+        "rechts" => (x + hw, y, w - hw, h),
+        "oben" => (x, y, w, hh),
+        "unten" => (x, y + hh, w, h - hh),
+        "links-oben" | "oben-links" => (x, y, hw, hh),
+        "links-unten" | "unten-links" => (x, y + hh, hw, h - hh),
+        "rechts-oben" | "oben-rechts" => (x + hw, y, w - hw, hh),
+        "rechts-unten" | "unten-rechts" => (x + hw, y + hh, w - hw, h - hh),
+        _ => return None,
+    })
+}
+
+pub enum Target {
+    Id(isize),
+    App(String),
+}
+
+/// Legt ein Fenster auf Bildschirm `nr` (1 = ganz links) in den Bereich.
+pub fn place(target: Target, nr: usize, bereich: &str) -> Result<String, String> {
+    let mons = monitors();
+    if nr < 1 || nr > mons.len() {
+        return Err(format!("Es gibt die Bildschirme 1 bis {}.", mons.len()));
+    }
+    let wins = imp::windows(&mons);
+    let win = match &target {
+        Target::Id(id) => wins.iter().find(|w| w.id == *id),
+        Target::App(name) => {
+            let n = name.to_lowercase();
+            wins.iter()
+                .find(|w| w.app.to_lowercase() == n)
+                .or_else(|| wins.iter().find(|w| w.app.to_lowercase().contains(&n) || w.title.to_lowercase().contains(&n)))
+        }
+    }
+    .ok_or("Das Fenster ist nicht offen.")?;
+    let m = &mons[nr - 1];
+    let work = imp::work_area(m);
+    let rect = area_rect(work, bereich).ok_or_else(|| format!("Unbekannter Bereich: {bereich}"))?;
+    imp::move_window(win.id, rect)?;
+    Ok(format!("{} liegt jetzt auf Bildschirm {nr} ({bereich}).", win.app))
+}
+
+/// Fenster und Programme für den Stream-Assistenten.
+pub struct WinFenster;
+
+impl nova_core::tools::obs::Fenster for WinFenster {
+    fn starten(&self, ziel: &str, args: &[&str]) -> Result<(), String> {
+        if ziel.contains("://") {
+            return open::that_detached(ziel).map_err(|e| e.to_string());
+        }
+        let mut cmd = std::process::Command::new(ziel);
+        cmd.args(args);
+        if let Some(dir) = std::path::Path::new(ziel).parent().filter(|p| p.is_dir()) {
+            cmd.current_dir(dir); // OBS findet seine Dateien nur aus dem eigenen Ordner
+        }
+        cmd.spawn().map(|_| ()).map_err(|e| e.to_string())
+    }
+
+    fn laeuft(&self, programm: &str) -> bool {
+        let n = programm.to_lowercase();
+        imp::windows(&monitors()).iter().any(|w| w.app.to_lowercase().contains(&n))
+    }
+
+    fn platzieren(&self, programm: &str, bildschirm: usize, bereich: &str) -> Result<String, String> {
+        place(Target::App(programm.to_string()), bildschirm, bereich)
     }
 }
 
@@ -223,6 +324,37 @@ pub mod imp {
         unsafe {
             ShowWindow(id as HWND, SW_SHOWNOACTIVATE);
         }
+    }
+
+    /// Arbeitsfläche eines Bildschirms (ohne Taskleiste).
+    pub fn work_area(m: &MonitorInfo) -> (i32, i32, i32, i32) {
+        use windows_sys::Win32::Foundation::POINT;
+        use windows_sys::Win32::Graphics::Gdi::{GetMonitorInfoW, MonitorFromPoint, MONITORINFO, MONITOR_DEFAULTTONEAREST};
+        unsafe {
+            let hmon = MonitorFromPoint(POINT { x: m.x + m.width as i32 / 2, y: m.y + m.height as i32 / 2 }, MONITOR_DEFAULTTONEAREST);
+            let mut info: MONITORINFO = std::mem::zeroed();
+            info.cbSize = std::mem::size_of::<MONITORINFO>() as u32;
+            if GetMonitorInfoW(hmon, &mut info) != 0 {
+                let r = info.rcWork;
+                return (r.left, r.top, r.right - r.left, r.bottom - r.top);
+            }
+        }
+        (m.x, m.y, m.width as i32, m.height as i32)
+    }
+
+    /// Verschiebt ein Fenster (maximierte werden vorher normal gemacht, sonst ignoriert Windows die Größe).
+    pub fn move_window(id: isize, (x, y, w, h): (i32, i32, i32, i32)) -> Result<(), String> {
+        use windows_sys::Win32::UI::WindowsAndMessaging::{IsZoomed, SetWindowPos, SWP_NOACTIVATE, SWP_NOZORDER, SW_SHOWNORMAL};
+        let hwnd = id as HWND;
+        unsafe {
+            if IsIconic(hwnd) != 0 || IsZoomed(hwnd) != 0 {
+                ShowWindow(hwnd, SW_SHOWNORMAL);
+            }
+            if SetWindowPos(hwnd, std::ptr::null_mut(), x, y, w, h, SWP_NOZORDER | SWP_NOACTIVATE) == 0 {
+                return Err("Windows hat das Fenster nicht verschoben.".into());
+            }
+        }
+        Ok(())
     }
 
     pub fn window_monitor(id: isize, mons: &[MonitorInfo]) -> usize {
@@ -312,6 +444,12 @@ pub mod imp {
         Err(ToolError::new("Nur unter Windows."))
     }
     pub fn show_no_activate(_: isize) {}
+    pub fn work_area(m: &MonitorInfo) -> (i32, i32, i32, i32) {
+        (m.x, m.y, m.width as i32, m.height as i32)
+    }
+    pub fn move_window(_: isize, _: (i32, i32, i32, i32)) -> Result<(), String> {
+        Err("Nur unter Windows.".into())
+    }
     pub fn window_monitor(_: isize, _: &[MonitorInfo]) -> usize {
         0
     }
@@ -335,5 +473,15 @@ mod tests {
         assert_eq!(selected_index(&list, 0), 1); // Hauptbildschirm
         assert_eq!(selected_index(&list, 3), 2);
         assert_eq!(selected_index(&list, 7), 1);
+    }
+
+    #[test]
+    fn areas() {
+        let work = (1920, 0, 1920, 1040);
+        assert_eq!(area_rect(work, "links-unten"), Some((1920, 520, 960, 520)));
+        assert_eq!(area_rect(work, "Rechts Oben"), Some((2880, 0, 960, 520)));
+        assert_eq!(area_rect(work, "ganz"), Some(work));
+        assert_eq!(area_rect(work, "mitte"), None);
+        assert_eq!(AREAS.iter().filter(|a| area_rect(work, a).is_none()).count(), 0);
     }
 }

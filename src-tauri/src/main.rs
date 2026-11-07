@@ -882,6 +882,12 @@ fn main() {
             registry.register(Arc::new(desktop::DesktopPlugin { monitor: monitor.clone() }))?;
             // Im Hintergrund steuern, ohne ihm beim Zocken die Maus wegzunehmen
             registry.register(Arc::new(hintergrund::HintergrundPlugin))?;
+            // Stream-Assistent: OBS, VTube Studio, Stream-Titel (ohne Maus)
+            registry.register(Arc::new(nova_core::tools::obs::ObsPlugin::new(
+                settings.clone(),
+                settings_path.clone(),
+                Arc::new(desktop::WinFenster),
+            )))?;
 
             let brain = Brain::new(settings.clone(), memory.clone(), registry, Arc::new(HttpTransport::default()))
                 .with_free(Arc::new(nova_core::brain::FreeTransport::new(settings.clone())));

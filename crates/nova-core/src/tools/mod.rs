@@ -15,6 +15,7 @@ pub mod internet;
 pub mod ki;
 pub mod lists;
 pub mod memory;
+pub mod obs;
 pub mod pc;
 pub mod selfedit;
 pub mod skills;

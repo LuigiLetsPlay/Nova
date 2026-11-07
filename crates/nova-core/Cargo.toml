@@ -11,7 +11,7 @@ serde_json = "1"
 chrono = { version = "0.4", features = ["serde"] }
 rusqlite = { version = "0.32", features = ["bundled"] }
 reqwest = { version = "0.12", default-features = false, features = ["json", "multipart", "rustls-tls"] }
-tokio = { version = "1", features = ["sync", "time", "macros", "rt-multi-thread"] }
+tokio = { version = "1", features = ["sync", "time", "macros", "rt-multi-thread", "net"] }
 async-trait = "0.1"
 thiserror = "1"
 anyhow = "1"
@@ -25,6 +25,9 @@ netdev = "0.47.0"
 aes-gcm = "0.10"
 sha2 = "0.10"
 p256 = { version = "0.13", features = ["ecdh", "pkcs8"] }
+# OBS und VTube Studio werden über ihre lokale WebSocket-Schnittstelle gesteuert (keine Maus nötig)
+tokio-tungstenite = { version = "0.24", default-features = false, features = ["connect", "handshake"] }
+futures-util = { version = "0.3", default-features = false, features = ["sink", "std"] }
 
 [dev-dependencies]
 tempfile = "3"

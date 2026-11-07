@@ -1101,6 +1101,14 @@ const linesToMap = (s) =>
 function fillSettings(s) {
   for (const f of $("#settings-form").elements) {
     if (!f.name) continue;
+    if (f.name.startsWith("obs.")) {
+      const v = (s.obs || {})[f.name.slice(4)];
+      if (f.type === "password") {
+        f.value = "";
+        f.placeholder = v ? "gespeichert – leer lassen zum Behalten" : "noch nicht eingetragen";
+      } else f.value = v ?? "";
+      continue;
+    }
     if (f.name === "apps" || f.name === "devices") f.value = mapToLines(s[f.name]);
     else if (f.name === "mcp_servers") f.value = (s.mcp_servers || []).map((m) => [m.name, m.url, m.token].filter(Boolean).join(" | ")).join("\n");
     else if (f.type === "checkbox") f.checked = !!s[f.name];
@@ -1110,6 +1118,17 @@ function fillSettings(s) {
       f.placeholder = has ? "gespeichert – leer lassen zum Behalten" : "noch nicht eingetragen";
     } else if (s[f.name] !== undefined) f.value = s[f.name];
   }
+}
+
+// Stream & OBS: Felder heißen "obs.<feld>"; leere Passwortfelder behalten den gespeicherten Wert
+function readObs(f) {
+  const obs = { ...(settings.obs || {}) };
+  for (const el of f.elements) {
+    if (!el.name || !el.name.startsWith("obs.")) continue;
+    const k = el.name.slice(4);
+    obs[k] = el.type === "number" ? Number(el.value || 2) : el.type === "password" ? el.value.trim() : el.value.trim();
+  }
+  return obs;
 }
 
 $("#settings-form").addEventListener("submit", async (e) => {
@@ -1150,6 +1169,7 @@ $("#settings-form").addEventListener("submit", async (e) => {
     mcp_servers: f.mcp_servers.value.split("\n").map((l) => l.split("|").map((x) => x.trim()))
       .filter((p) => p[0] && p[1]).map(([name, url, token]) => ({ name, url, token: token || "" })),
     devices: linesToMap(f.devices.value),
+    obs: readObs(f),
   };
   delete next.has_anthropic_key;
   delete next.has_elevenlabs_key;

@@ -89,6 +89,84 @@ pub struct Settings {
     pub apps: BTreeMap<String, String>,
     /// Geräte für Wake-on-LAN: Name -> MAC-Adresse
     pub devices: BTreeMap<String, String>,
+
+    /// OBS, VTube Studio und Stream-Titel (Twitch/YouTube)
+    pub obs: ObsSettings,
+}
+
+/// Einstellungen für den Stream-Assistenten.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(default)]
+pub struct ObsSettings {
+    /// obs-websocket (OBS: Werkzeuge -> WebSocket-Server-Einstellungen)
+    pub url: String,
+    pub passwort: String,
+    /// Pfad zu obs64.exe
+    pub pfad: String,
+    /// Wo das OBS-Fenster hinkommt: Bildschirm (1 = ganz links) und Bereich (z. B. links-unten)
+    pub bildschirm: u32,
+    pub bereich: String,
+    /// Szenen-Namen (ungefähr reicht, Nova sucht die passende)
+    pub szene_start: String,
+    pub szene_aufnahme: String,
+    /// VTube Studio: Steam-App-ID und Zugang zur VTube-Studio-Schnittstelle
+    pub vts_steam_id: String,
+    pub vts_url: String,
+    pub vts_token: String,
+    /// Wo gestreamt wird: twitch, youtube oder beide
+    pub plattform: String,
+    pub twitch_client_id: String,
+    pub twitch_token: String,
+    pub twitch_refresh: String,
+    pub youtube_client_id: String,
+    pub youtube_client_secret: String,
+    pub youtube_refresh: String,
+    /// So sollen Titel und Beschreibung klingen
+    pub stil: String,
+    /// Die letzten Titel als Stil-Beispiele
+    pub letzte_titel: Vec<String>,
+}
+
+impl Default for ObsSettings {
+    fn default() -> Self {
+        Self {
+            url: "ws://127.0.0.1:4455".into(),
+            passwort: String::new(),
+            pfad: r"C:\Program Files\obs-studio\bin\64bit\obs64.exe".into(),
+            bildschirm: 2,
+            bereich: "links-unten".into(),
+            szene_start: "Starting".into(),
+            szene_aufnahme: "Aufnahme".into(),
+            vts_steam_id: "1325860".into(),
+            vts_url: "ws://127.0.0.1:8001".into(),
+            vts_token: String::new(),
+            plattform: "beide".into(),
+            twitch_client_id: String::new(),
+            twitch_token: String::new(),
+            twitch_refresh: String::new(),
+            youtube_client_id: String::new(),
+            youtube_client_secret: String::new(),
+            youtube_refresh: String::new(),
+            stil: "Locker, gehypt und ein bisschen frech, Gaming-Vibes. Titel kurz und knackig mit 2 bis 4 passenden, \
+                   ausgefallenen Emojis oder Kaomojis (z. B. von emojidb.org). Beschreibung in kurzen Absätzen mit Emojis, \
+                   worum es heute geht, und ein Gruß an den Chat."
+                .into(),
+            letzte_titel: vec![],
+        }
+    }
+}
+
+impl ObsSettings {
+    fn secrets(&mut self) -> [&mut String; 6] {
+        [
+            &mut self.passwort,
+            &mut self.vts_token,
+            &mut self.twitch_token,
+            &mut self.twitch_refresh,
+            &mut self.youtube_client_secret,
+            &mut self.youtube_refresh,
+        ]
+    }
 }
 
 impl Default for Settings {
@@ -133,6 +211,7 @@ impl Default for Settings {
             active_to: 23,
             apps: BTreeMap::new(),
             devices: BTreeMap::new(),
+            obs: ObsSettings::default(),
         }
     }
 }
@@ -179,6 +258,11 @@ impl Settings {
         for m in &mut s.mcp_servers {
             if !m.token.is_empty() {
                 m.token = MASK.into();
+            }
+        }
+        for v in s.obs.secrets() {
+            if !v.is_empty() {
+                *v = MASK.into();
             }
         }
         PublicSettings {
@@ -228,6 +312,32 @@ impl Settings {
         incoming.discord_bot_token = incoming.discord_bot_token.trim().to_string();
         incoming.anthropic_api_key = incoming.anthropic_api_key.trim().to_string();
         incoming.elevenlabs_api_key = incoming.elevenlabs_api_key.trim().to_string();
+        // Leere Stream-Felder bekommen wieder ihren Standard
+        let d = ObsSettings::default();
+        for (v, def) in [
+            (&mut incoming.obs.url, d.url),
+            (&mut incoming.obs.pfad, d.pfad),
+            (&mut incoming.obs.bereich, d.bereich),
+            (&mut incoming.obs.vts_url, d.vts_url),
+            (&mut incoming.obs.vts_steam_id, d.vts_steam_id),
+            (&mut incoming.obs.plattform, d.plattform),
+            (&mut incoming.obs.stil, d.stil),
+        ] {
+            if v.trim().is_empty() {
+                *v = def;
+            }
+        }
+        if incoming.obs.bildschirm == 0 {
+            incoming.obs.bildschirm = d.bildschirm;
+        }
+        // Stream-Schlüssel: leer oder maskiert = alten Wert behalten
+        let mut old_obs = self.obs.clone();
+        for (new, old) in incoming.obs.secrets().into_iter().zip(old_obs.secrets()) {
+            *new = new.trim().to_string();
+            if new.is_empty() || new == MASK {
+                *new = old.clone();
+            }
+        }
         incoming
     }
 
@@ -268,6 +378,22 @@ mod tests {
         let mut bad = public.settings;
         bad.mcp_servers[0].url = "http://unsicher".into();
         assert!(old.merge_from_ui(bad).mcp_servers.is_empty());
+    }
+
+    #[test]
+    fn obs_secrets_masked_and_kept() {
+        let mut old = Settings::default();
+        old.obs.passwort = "pw".into();
+        old.obs.twitch_token = "tok".into();
+        let public = old.public();
+        assert_eq!(public.settings.obs.passwort, MASK);
+        assert_eq!(public.settings.obs.vts_token, "");
+        let merged = old.merge_from_ui(public.settings.clone());
+        assert_eq!(merged.obs.passwort, "pw");
+        assert_eq!(merged.obs.twitch_token, "tok");
+        let mut neu = public.settings;
+        neu.obs.passwort = " neu ".into();
+        assert_eq!(old.merge_from_ui(neu).obs.passwort, "neu");
     }
 
     #[test]
