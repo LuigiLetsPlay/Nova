@@ -29,6 +29,10 @@ class Prefs(context: Context) {
     var anthropicKey: String
         get() = secret("anthropic_api_key")
         set(v) = putSecret("anthropic_api_key", v.trim())
+    /** "abo" = bezahlte API nur nach seinem Ja (sonst freie KIs über den PC und sein Claude-Abo am PC), "api" = bezahlte API */
+    var claudeZugang: String
+        get() = str("claude_zugang", "abo")
+        set(v) = put("claude_zugang", v)
     var model: String
         get() = str("model", "claude-opus-5-5")
         set(v) = put("model", v)

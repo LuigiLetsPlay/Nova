@@ -66,6 +66,9 @@ pub struct Settings {
     pub freellm_key: String,
     /// "zuerst" = freie KIs antworten, Claude übernimmt Schweres; "helfer" = Claude antwortet und gibt Teilaufgaben ab; "aus"
     pub freellm_mode: String,
+    /// Wie Nova an Claude kommt, wenn die freien KIs es nicht schaffen: "abo" = sein Claude-Abo über Claude Code am PC
+    /// (kostet nichts extra; die bezahlte API nur, wenn er vorher „ja“ sagt), "api" = bezahlte API mit Guthaben.
+    pub claude_zugang: String,
 
     /// Fertige MCP-Server, die Nova (über Claude) mitbenutzt
     pub mcp_servers: Vec<McpServer>,
@@ -202,6 +205,7 @@ impl Default for Settings {
             freellm_url: "http://127.0.0.1:31415".into(),
             freellm_key: String::new(),
             freellm_mode: "zuerst".into(),
+            claude_zugang: "abo".into(),
             mcp_servers: vec![],
             video_ordner: String::new(),
             corner: true,
@@ -342,6 +346,9 @@ impl Settings {
             incoming.email_app_passwort = self.email_app_passwort.clone();
         }
         incoming.email_adresse = incoming.email_adresse.trim().to_string();
+        if !matches!(incoming.claude_zugang.as_str(), "abo" | "api") {
+            incoming.claude_zugang = "abo".into();
+        }
         incoming.freellm_key = incoming.freellm_key.trim().to_string();
         incoming.freellm_url = incoming.freellm_url.trim().trim_end_matches('/').to_string();
         // Maskierte MCP-Schlüssel behalten ihren alten Wert
@@ -391,6 +398,11 @@ impl Settings {
     /// Ist FreeLLMAPI eingerichtet und eingeschaltet?
     pub fn freellm_on(&self) -> bool {
         self.freellm_mode != "aus" && !self.freellm_key.is_empty() && !self.freellm_url.is_empty()
+    }
+
+    /// Darf Nova die bezahlte Claude-API von sich aus benutzen?
+    pub fn paid_api(&self) -> bool {
+        self.claude_zugang == "api" && !self.anthropic_api_key.is_empty()
     }
 
     /// Basis-URL mit /v1 (egal, ob der Nutzer es mit oder ohne eingetragen hat).

@@ -3125,7 +3125,7 @@ dependencies = [
 
 [[package]]
 name = "nova"
-version = "0.18.1"
+version = "0.19.0"
 dependencies = [
  "async-trait",
  "base64 0.22.1",
@@ -3150,7 +3150,7 @@ dependencies = [
 
 [[package]]
 name = "nova-core"
-version = "0.18.1"
+version = "0.19.0"
 dependencies = [
  "aes-gcm",
  "anyhow",
@@ -5418,6 +5418,7 @@ dependencies = [
  "libc",
  "mio",
  "pin-project-lite",
+ "signal-hook-registry",
  "socket2",
  "tokio-macros",
  "windows-sys 0.61.2",

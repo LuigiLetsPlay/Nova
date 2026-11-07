@@ -47,6 +47,17 @@
         <label>Dein Name <input name="user_name" /></label>
 
         <h3>Gehirn</h3>
+        <label>Claude nutzen über
+          <select name="claude_zugang">
+            <option value="abo">Mein Claude-Abo (Claude Code am PC, kostet nichts extra)</option>
+            <option value="api">Bezahlte API (Guthaben)</option>
+          </select>
+        </label>
+        <small>Normales läuft über die freien KIs. Schweres (Programmieren, Bildschirm) macht Claude über dein Abo. Die bezahlte API nimmt Nova beim Abo nur, wenn du vorher „ja“ sagst.</small>
+        <div class="row">
+          <span id="claude-status">Claude Code: wird geprüft …</span>
+          <button type="button" class="ghost" id="btn-claude">Claude-Abo verbinden</button>
+        </div>
         <label>Anthropic API-Schlüssel <input name="anthropic_api_key" type="password" autocomplete="off" /></label>
         <div class="row">
           <label>Modell <input name="model" /></label>

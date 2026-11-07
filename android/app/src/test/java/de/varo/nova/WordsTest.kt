@@ -2,6 +2,8 @@ package de.varo.nova
 
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class WordsTest {
@@ -37,5 +39,11 @@ class WordsTest {
         assertEquals(Words.Verdict.UNSICHER, Words.addressed("Und morgen?", "nova", true))
         assertEquals(true, Words.fallback("Kannst du das lauter machen?", true))
         assertEquals(false, Words.fallback("Ja okay", true))
+    }
+
+    @Test
+    fun yesOnlyWhenHeMeansIt() {
+        listOf("ja", "Ja, mach", "okay", "Jo nimm die API").forEach { assertTrue(it, Words.isYes(it)) }
+        listOf("nein", "lass mal", "ja nicht", "Wie spät ist es?").forEach { assertFalse(it, Words.isYes(it)) }
     }
 }

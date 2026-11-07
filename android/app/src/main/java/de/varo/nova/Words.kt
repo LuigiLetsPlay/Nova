@@ -4,6 +4,14 @@ import java.text.Normalizer
 
 /** Weckwort und „Nova switch PC/Handy“ – erkannt ohne Claude, kostet nichts. (Wie am PC.) */
 object Words {
+    /** Hat er „ja“ gesagt (z. B. zur Frage, ob die bezahlte API okay ist)? */
+    fun isYes(text: String): Boolean {
+        val l = text.lowercase().trim().trim { !it.isLetterOrDigit() }
+        if (listOf("nein", "nicht", "lass").any { it in l }) return false
+        return listOf("ja", "jo", "jap", "jep", "jawohl", "okay", "ok", "mach", "gerne", "klar", "nimm", "yes", "passt", "los")
+            .any { l == it || l.startsWith("$it ") || l.startsWith("$it,") }
+    }
+
     private val VARIANTS = setOf("nova", "nowa", "novah", "nover", "noa", "noah", "novo", "nofa", "nava")
 
     private fun norm(w: String) = Normalizer.normalize(w.lowercase(), Normalizer.Form.NFKD).filter { it.isLetterOrDigit() }

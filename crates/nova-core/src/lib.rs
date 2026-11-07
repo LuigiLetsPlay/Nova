@@ -1,5 +1,6 @@
 //! Novas Kern. Alles hier ist unabhängig von der Oberfläche und wird getestet.
 
+pub mod abo;
 pub mod angesprochen;
 pub mod brain;
 pub mod calendar;

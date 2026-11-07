@@ -100,6 +100,7 @@ class NovaService : Service() {
         })
         ear = Ear(onLevel = { bubble.level(it) }, onSpeech = { bubble.hearing(it) })
         brain = Brain(prefs, ::tools)
+        brain.free = { body -> if (prefs.paired) link.ki(body) else throw IllegalStateException("nicht gekoppelt") }
         voice.viaPc = { wav -> if (prefs.paired) link.transcribe(wav) else "" to "nicht gekoppelt" }
         reloadSettings()
         getSystemService(NotificationManager::class.java).apply {
@@ -673,6 +674,30 @@ class NovaService : Service() {
         }
     }
 
+    /** Auftrag, für den Nova gefragt hat, ob die bezahlte API okay ist */
+    @Volatile private var pendingPaid: String? = null
+
+    /**
+     * Die freien KIs am Handy schaffen es nicht: Nova am PC macht es (dort freie KIs und sein Claude-Abo, kostenlos).
+     * Ist der PC aus, weckt Nova ihn. Die bezahlte API nur, wenn er dazu „ja“ sagt.
+     */
+    private suspend fun viaPc(text: String): String {
+        if (!prefs.paired) return "Koppel mich bitte mit dem PC. Dann denke ich mit den freien KIs und deinem Claude-Abo, ohne Guthaben."
+        log("Freie KI am Handy reicht nicht, Nova am PC übernimmt")
+        val first = withContext(Dispatchers.IO) { runCatching { link.task(text) } }
+        first.getOrNull()?.takeIf { it.isNotBlank() }?.let { return it }
+        if (first.isSuccess) return "Am PC hat das gerade nicht geklappt."
+        speak("Der PC ist aus. Ich wecke ihn kurz, ohne ihn komme ich nicht an die KIs.")
+        if (wakePcAndWait() != null) {
+            withContext(Dispatchers.IO) { runCatching { link.task(text) } }.getOrNull()?.takeIf { it.isNotBlank() }?.let { return it }
+        }
+        if (prefs.anthropicKey.isNotEmpty()) {
+            pendingPaid = text
+            return "Der PC ist nicht erreichbar. Mit der bezahlten Claude-API ginge es, das kostet aber Guthaben. Soll ich? Sag einfach ja."
+        }
+        return "Der PC ist nicht erreichbar, und ohne ihn komme ich gerade an keine KI."
+    }
+
     /** Ein Satz von ihm. Läuft unter `turn`. */
     private suspend fun handle(text: String, depth: Int = 0) {
         if (!living) return
@@ -685,7 +710,13 @@ class NovaService : Service() {
         bubble.say("„$text“", 3000)
         setMood(Mood.THINKING)
         log("Befehl: „${text.take(80)}“")
-        var reply = withFiller(text) { brain.ask(text) { rolle, t -> shared.logTurn(rolle, t) } }
+        // Hat Nova gefragt, ob die bezahlte API okay ist? Dann zählt nur ein klares Ja.
+        val paidTask = pendingPaid.also { pendingPaid = null }
+        var reply = if (paidTask != null && Words.isYes(text)) {
+            log("Er erlaubt einmal die bezahlte API")
+            withFiller(paidTask) { brain.askPaid(paidTask) { rolle, t -> shared.logTurn(rolle, t) } }
+        } else withFiller(text) { brain.ask(text) { rolle, t -> shared.logTurn(rolle, t) } }
+        if (reply == Brain.TO_PC) reply = viaPc(text)
         if (reply == Brain.KEY_PROBLEM && prefs.paired) {
             // Alter Schlüssel auf dem Handy (z. B. ohne Guthaben)? Den aktuellen vom PC holen und nochmal versuchen,
             // sonst beantwortet Nova am PC die Frage.

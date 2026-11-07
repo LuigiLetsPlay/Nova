@@ -167,14 +167,14 @@ fn random_digits(n: usize) -> String {
     buf.iter().map(|b| char::from(b'0' + b % 10)).collect()
 }
 
-fn random_token() -> String {
+pub(crate) fn random_token() -> String {
     let mut buf = [0u8; 24];
     getrandom::getrandom(&mut buf).expect("Zufall");
     buf.iter().map(|b| format!("{b:02x}")).collect()
 }
 
 /// Vergleich in konstanter Zeit, damit man den Schlüssel nicht Zeichen für Zeichen erraten kann.
-fn same(a: &str, b: &str) -> bool {
+pub(crate) fn same(a: &str, b: &str) -> bool {
     a.len() == b.len() && a.bytes().zip(b.bytes()).fold(0u8, |acc, (x, y)| acc | (x ^ y)) == 0
 }
 
@@ -473,6 +473,7 @@ impl Link {
             "pc": pc_name(),
             "name": s.user_name,
             "anthropic_api_key": s.anthropic_api_key,
+            "claude_zugang": s.claude_zugang,
             "model": s.model,
             "elevenlabs_api_key": s.elevenlabs_api_key,
             "elevenlabs_voice_id": s.elevenlabs_voice_id,
@@ -559,6 +560,8 @@ impl Link {
             "schluessel": {
                 // derselbe Claude-Schlüssel wie am PC (sonst nutzt das Handy evtl. einen alten ohne Guthaben)
                 "anthropic_api_key": s.anthropic_api_key,
+                // "abo" = das Handy nimmt die bezahlte API nur nach seinem Ja
+                "claude_zugang": s.claude_zugang,
                 "model": s.model,
                 "elevenlabs_api_key": s.elevenlabs_api_key,
                 "azure_speech_key": s.azure_speech_key,
@@ -744,6 +747,20 @@ impl Link {
                     host.phone_notice(answer);
                 }
                 ok(json!({"ok": true}))
+            }
+            ("POST", "/ki") => {
+                // Das Handy denkt mit den freien KIs des PCs (FreeLLMAPI), statt die bezahlte API zu benutzen.
+                let s = self.settings();
+                if !s.freellm_on() {
+                    return fail(503, "Die freien KIs sind am PC nicht eingerichtet");
+                }
+                let mut req = body.clone();
+                req["model"] = json!("auto");
+                let free = crate::brain::FreeTransport::new(self.settings.clone());
+                match crate::brain::Transport::send(&free, &s.freellm_key, None, &req).await {
+                    Ok(v) => ok(v),
+                    Err(e) => fail(502, &e.to_string()),
+                }
             }
             ("POST", "/auftrag") => {
                 let text = body["text"].as_str().unwrap_or("").trim();

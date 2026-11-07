@@ -177,6 +177,18 @@ fn autologon_setup(state: State<'_, AppState>) -> CmdResult<()> {
     pcsetup::setup_autologon(&state.data_dir)
 }
 
+/// Ist Claude Code (für sein Claude-Abo) eingerichtet? "bereit", "anmelden" oder "fehlt".
+#[tauri::command]
+async fn claude_status() -> String {
+    nova_core::abo::ClaudeCli::status().await.to_string()
+}
+
+/// Claude Code installieren bzw. mit seinem Abo anmelden (öffnet ein Fenster, er meldet sich selbst an).
+#[tauri::command]
+fn claude_einrichten() -> CmdResult<()> {
+    pcsetup::claude_einrichten()
+}
+
 /// Code zum Koppeln der Nova-App (Einstellungen → Handy).
 #[tauri::command]
 fn pair_phone(state: State<'_, AppState>) -> String {
@@ -741,7 +753,7 @@ fn start_scheduler(app: tauri::AppHandle) {
                     let _ = app.emit("nova-notice", notice);
                 }
             }
-            if result.think && !settings.anthropic_api_key.is_empty() {
+            if result.think && (settings.freellm_on() || settings.paid_api()) {
                 if let Some(text) = state.brain.proactive_thought().await {
                     if on_handy {
                         let _ = state.handy.send(&text).await;
@@ -934,8 +946,11 @@ fn main() {
                 Arc::new(desktop::WinFenster),
             )))?;
 
+            // Claude über sein Abo (Claude Code am PC) statt über die bezahlte API
+            let abo = Arc::new(nova_core::abo::ClaudeCli::new(data_dir.clone()));
             let brain = Brain::new(settings.clone(), memory.clone(), registry, Arc::new(HttpTransport::default()))
-                .with_free(Arc::new(nova_core::brain::FreeTransport::new(settings.clone())));
+                .with_free(Arc::new(nova_core::brain::FreeTransport::new(settings.clone())))
+                .with_abo(abo.clone());
             let control_active = Arc::new(AtomicBool::new(false));
             let stop = brain.stop_flag();
             let brain = Arc::new(brain.with_computer(Arc::new(computer::Control {
@@ -947,6 +962,16 @@ fn main() {
                 previous: Default::default(),
                 hid_nova: Default::default(),
             })));
+            {
+                // Novas Werkzeuge für Claude Code (nur 127.0.0.1, mit Zufallsschlüssel)
+                let b: Arc<dyn nova_core::abo::McpHandler> = brain.clone();
+                tauri::async_runtime::spawn(async move {
+                    match nova_core::abo::serve(b).await {
+                        Ok(z) => abo.set_mcp(z),
+                        Err(e) => log::warn!("Werkzeug-Dienst für Claude Code startet nicht: {e}"),
+                    }
+                });
+            }
             app.manage(AppState {
                 settings,
                 settings_path,
@@ -1027,6 +1052,8 @@ fn main() {
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
+            claude_status,
+            claude_einrichten,
             security_status,
             security_unlock,
             security_lock,

@@ -1099,7 +1099,20 @@ const linesToMap = (s) =>
       .map(([k, ...v]) => [k.trim().toLowerCase(), v.join("=").trim()])
   );
 
+// Ist Claude Code für sein Abo eingerichtet?
+async function showClaudeStatus() {
+  const el = $("#claude-status");
+  if (!el) return;
+  try {
+    const st = await invoke("claude_status");
+    el.textContent = { bereit: "Claude Code: bereit ✓", anmelden: "Claude Code: installiert, bitte anmelden", fehlt: "Claude Code: noch nicht installiert" }[st] || st;
+  } catch (e) {
+    el.textContent = "Claude Code: " + e;
+  }
+}
+
 function fillSettings(s) {
+  showClaudeStatus();
   for (const f of $("#settings-form").elements) {
     if (!f.name) continue;
     if (f.name.startsWith("obs.")) {
@@ -1140,6 +1153,7 @@ $("#settings-form").addEventListener("submit", async (e) => {
     ...settings,
     user_name: f.user_name.value.trim() || "Varo",
     anthropic_api_key: f.anthropic_api_key.value,
+    claude_zugang: f.claude_zugang.value,
     model: f.model.value.trim() || "claude-opus-5-5",
     effort: f.effort.value,
     fallbacks: f.fallbacks.checked,
@@ -1388,6 +1402,16 @@ $("#btn-security-lock").addEventListener("click", async () => { try { showSecuri
 $("#btn-security-unlock").addEventListener("click", async () => {
   if (!confirm("Sicherheitssperre wirklich aufheben?")) return;
   try { showSecurity(await invoke("security_unlock")); toast("Sperre aufgehoben.", 4000); } catch (e) { toast(String(e)); }
+});
+
+$("#btn-claude").addEventListener("click", async () => {
+  try {
+    await invoke("claude_einrichten");
+    toast("Ein Fenster öffnet sich: Mit deinem Claude-Konto (Max) anmelden, nicht mit API-Schlüssel. Danach /exit.", 15000);
+    setTimeout(showClaudeStatus, 60000);
+  } catch (e) {
+    toast(String(e));
+  }
 });
 
 $("#btn-autologon").addEventListener("click", async () => {

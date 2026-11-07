@@ -154,6 +154,42 @@ pub fn setup_autologon(_data_dir: &Path) -> Result<(), String> {
     Err("Nur unter Windows".into())
 }
 
+/// Öffnet ein Fenster, in dem Claude Code (offizieller Installer) installiert und mit seinem Claude-Abo angemeldet
+/// wird. Er meldet sich dort selbst an; Nova sieht kein Passwort.
+#[cfg(windows)]
+pub fn claude_einrichten() -> Result<(), String> {
+    use base64::Engine;
+    let script = r#"$ErrorActionPreference = 'Continue'
+$Host.UI.RawUI.WindowTitle = 'Nova: Claude-Abo verbinden'
+# Nie über einen API-Schlüssel abrechnen: nur das Abo
+Remove-Item Env:ANTHROPIC_API_KEY -ErrorAction SilentlyContinue
+$c = (Get-Command claude -ErrorAction SilentlyContinue).Source
+if (-not $c) { $p = Join-Path $env:USERPROFILE '.local\bin\claude.exe'; if (Test-Path $p) { $c = $p } }
+if (-not $c) {
+  Write-Host 'Installiere Claude Code (offizieller Installer von claude.ai) ...'
+  Invoke-RestMethod https://claude.ai/install.ps1 | Invoke-Expression
+  $c = Join-Path $env:USERPROFILE '.local\bin\claude.exe'
+}
+Write-Host ''
+Write-Host 'Gleich startet Claude Code. Melde dich mit deinem Claude-Konto (Max-Abo) an, NICHT mit einem API-Schluessel.'
+Write-Host 'Falls es nicht von selbst fragt: /login tippen. Wenn alles fertig ist: /exit tippen und das Fenster schliessen.'
+Write-Host ''
+& $c
+"#;
+    let utf16: Vec<u8> = script.encode_utf16().flat_map(|u| u.to_le_bytes()).collect();
+    let encoded = base64::engine::general_purpose::STANDARD.encode(utf16);
+    std::process::Command::new("cmd")
+        .args(["/C", "start", "", "powershell.exe", "-NoExit", "-NoProfile", "-ExecutionPolicy", "Bypass", "-EncodedCommand", &encoded])
+        .spawn()
+        .map(|_| ())
+        .map_err(|e| e.to_string())
+}
+
+#[cfg(not(windows))]
+pub fn claude_einrichten() -> Result<(), String> {
+    Err("Nur unter Windows".into())
+}
+
 #[cfg(not(windows))]
 pub fn run_setup(_data_dir: &Path) -> Result<(), String> {
     Err("Nur unter Windows".into())

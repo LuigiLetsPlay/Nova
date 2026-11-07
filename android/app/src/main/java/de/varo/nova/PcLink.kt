@@ -200,6 +200,7 @@ class PcLink(private val context: Context, private val prefs: Prefs, private val
         prefs.userName = r.optString("name", prefs.userName)
         r.optString("anthropic_api_key").takeIf { it.isNotEmpty() }?.let { prefs.anthropicKey = it }
         r.optString("model").takeIf { it.isNotEmpty() }?.let { prefs.model = it }
+        r.optString("claude_zugang").takeIf { it.isNotEmpty() }?.let { prefs.claudeZugang = it }
         r.optString("elevenlabs_api_key").takeIf { it.isNotEmpty() }?.let { prefs.elevenKey = it }
         r.optString("elevenlabs_voice_id").takeIf { it.isNotEmpty() }?.let { prefs.voiceId = it }
         r.optString("elevenlabs_model").takeIf { it.isNotEmpty() }?.let { prefs.ttsModel = it }
@@ -276,6 +277,9 @@ class PcLink(private val context: Context, private val prefs: Prefs, private val
     fun context(viaInternet: Boolean = true): JSONObject = call("GET", "/kontext", timeoutMs = 8000, viaInternet = viaInternet)
 
     /** Auftrag an Nova am PC (dort mit allen PC-Werkzeugen). */
+    /** Freie KIs des PCs (FreeLLMAPI) im Claude-Format, damit das Handy nicht die bezahlte API braucht. */
+    fun ki(body: JSONObject): JSONObject = call("POST", "/ki", body, timeoutMs = 60_000)
+
     fun task(text: String): String =
         call("POST", "/auftrag", JSONObject().put("text", text), timeoutMs = 180_000).optString("antwort")
 
