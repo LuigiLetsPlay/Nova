@@ -69,6 +69,10 @@ pub struct Settings {
     /// Wie Nova an Claude kommt, wenn die freien KIs es nicht schaffen: "abo" = sein Claude-Abo über Claude Code am PC
     /// (kostet nichts extra; die bezahlte API nur, wenn er vorher „ja“ sagt), "api" = bezahlte API mit Guthaben.
     pub claude_zugang: String,
+    /// Kostenlose KI-Schlüssel für das Handy, wenn der PC aus ist (Google AI Studio, Groq, OpenRouter)
+    pub frei_google_key: String,
+    pub frei_groq_key: String,
+    pub frei_openrouter_key: String,
 
     /// Fertige MCP-Server, die Nova (über Claude) mitbenutzt
     pub mcp_servers: Vec<McpServer>,
@@ -206,6 +210,9 @@ impl Default for Settings {
             freellm_key: String::new(),
             freellm_mode: "zuerst".into(),
             claude_zugang: "abo".into(),
+            frei_google_key: String::new(),
+            frei_groq_key: String::new(),
+            frei_openrouter_key: String::new(),
             mcp_servers: vec![],
             video_ordner: String::new(),
             corner: true,
@@ -264,6 +271,9 @@ impl Settings {
             &mut self.handy_token,
             &mut self.freellm_key,
             &mut self.email_app_passwort,
+            &mut self.frei_google_key,
+            &mut self.frei_groq_key,
+            &mut self.frei_openrouter_key,
         ];
         v.extend(self.mcp_servers.iter_mut().map(|m| &mut m.token));
         v.extend(self.obs.secrets());
@@ -299,8 +309,10 @@ impl Settings {
         s.discord_bot_token.clear();
         s.handy_token.clear();
         s.freellm_key.clear();
-        if !s.email_app_passwort.is_empty() {
-            s.email_app_passwort = MASK.into();
+        for v in [&mut s.email_app_passwort, &mut s.frei_google_key, &mut s.frei_groq_key, &mut s.frei_openrouter_key] {
+            if !v.is_empty() {
+                *v = MASK.into();
+            }
         }
         for m in &mut s.mcp_servers {
             if !m.token.is_empty() {
@@ -344,6 +356,16 @@ impl Settings {
         }
         if incoming.email_app_passwort.trim().is_empty() || incoming.email_app_passwort == MASK {
             incoming.email_app_passwort = self.email_app_passwort.clone();
+        }
+        for (new, old) in [
+            (&mut incoming.frei_google_key, &self.frei_google_key),
+            (&mut incoming.frei_groq_key, &self.frei_groq_key),
+            (&mut incoming.frei_openrouter_key, &self.frei_openrouter_key),
+        ] {
+            *new = new.trim().to_string();
+            if new.is_empty() || new == MASK {
+                *new = old.clone();
+            }
         }
         incoming.email_adresse = incoming.email_adresse.trim().to_string();
         if !matches!(incoming.claude_zugang.as_str(), "abo" | "api") {

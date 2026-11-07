@@ -474,6 +474,9 @@ impl Link {
             "name": s.user_name,
             "anthropic_api_key": s.anthropic_api_key,
             "claude_zugang": s.claude_zugang,
+            "frei_google_key": s.frei_google_key,
+            "frei_groq_key": s.frei_groq_key,
+            "frei_openrouter_key": s.frei_openrouter_key,
             "model": s.model,
             "elevenlabs_api_key": s.elevenlabs_api_key,
             "elevenlabs_voice_id": s.elevenlabs_voice_id,
@@ -565,6 +568,10 @@ impl Link {
                 "model": s.model,
                 "elevenlabs_api_key": s.elevenlabs_api_key,
                 "azure_speech_key": s.azure_speech_key,
+                // freie KIs direkt vom Handy, wenn der PC aus ist
+                "frei_google_key": s.frei_google_key,
+                "frei_groq_key": s.frei_groq_key,
+                "frei_openrouter_key": s.frei_openrouter_key,
                 "azure_speech_region": s.azure_speech_region,
             },
         }))

@@ -132,6 +132,16 @@ class Prefs(context: Context) {
     /** Deine Stimme und die Stimmen anderer Leute (Abdruck, Proben, Personen) */
     fun voices() = Voices({ str(it) }, { k, v -> put(k, v) })
 
+    /** Kostenlose KI-Schlüssel (vom PC), damit Nova auch ohne PC denken kann */
+    var freiGoogle: String
+        get() = secret("frei_google_key")
+        set(v) = putSecret("frei_google_key", v.trim())
+    var freiGroq: String
+        get() = secret("frei_groq_key")
+        set(v) = putSecret("frei_groq_key", v.trim())
+    var freiOpenrouter: String
+        get() = secret("frei_openrouter_key")
+        set(v) = putSecret("frei_openrouter_key", v.trim())
     var azureKey: String
         get() = secret("azure_speech_key")
         set(v) = putSecret("azure_speech_key", v)

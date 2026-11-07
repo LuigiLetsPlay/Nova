@@ -100,7 +100,8 @@ class NovaService : Service() {
         })
         ear = Ear(onLevel = { bubble.level(it) }, onSpeech = { bubble.hearing(it) })
         brain = Brain(prefs, ::tools)
-        brain.free = { body -> if (prefs.paired) link.ki(body) else throw IllegalStateException("nicht gekoppelt") }
+        // Unterwegs mit eigenen freien Schlüsseln: nicht lange über das Internet auf den PC warten
+        brain.free = { body -> if (prefs.paired) link.ki(body, viaInternet = !FreeDirect.available(prefs)) else throw IllegalStateException("nicht gekoppelt") }
         voice.viaPc = { wav -> if (prefs.paired) link.transcribe(wav) else "" to "nicht gekoppelt" }
         reloadSettings()
         getSystemService(NotificationManager::class.java).apply {
@@ -687,6 +688,11 @@ class NovaService : Service() {
         val first = withContext(Dispatchers.IO) { runCatching { link.task(text) } }
         first.getOrNull()?.takeIf { it.isNotBlank() }?.let { return it }
         if (first.isSuccess) return "Am PC hat das gerade nicht geklappt."
+        // PC aus: Mit den freien KIs direkt vom Handy helfen (ändern am PC geht erst, wenn er an ist)
+        if (FreeDirect.available(prefs)) {
+            val r = withFiller(text) { brain.askDirect(text) { rolle, t -> shared.logTurn(rolle, t) } }
+            if (r != Brain.TO_PC) return r
+        }
         speak("Der PC ist aus. Ich wecke ihn kurz, ohne ihn komme ich nicht an die KIs.")
         if (wakePcAndWait() != null) {
             withContext(Dispatchers.IO) { runCatching { link.task(text) } }.getOrNull()?.takeIf { it.isNotBlank() }?.let { return it }

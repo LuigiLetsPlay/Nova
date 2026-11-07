@@ -1128,7 +1128,7 @@ function fillSettings(s) {
     else if (f.type === "checkbox") f.checked = !!s[f.name];
     else if (f.type === "password") {
       f.value = "";
-      const has = { anthropic_api_key: s.has_anthropic_key, elevenlabs_api_key: s.has_elevenlabs_key, discord_bot_token: s.has_discord_token, freellm_key: s.has_freellm_key, azure_speech_key: s.has_azure_key, email_app_passwort: s.email_app_passwort === "gespeichert" }[f.name];
+      const has = { anthropic_api_key: s.has_anthropic_key, elevenlabs_api_key: s.has_elevenlabs_key, discord_bot_token: s.has_discord_token, freellm_key: s.has_freellm_key, azure_speech_key: s.has_azure_key, email_app_passwort: s.email_app_passwort === "gespeichert", frei_google_key: s.frei_google_key === "gespeichert", frei_groq_key: s.frei_groq_key === "gespeichert", frei_openrouter_key: s.frei_openrouter_key === "gespeichert" }[f.name];
       f.placeholder = has ? "gespeichert – leer lassen zum Behalten" : "noch nicht eingetragen";
     } else if (s[f.name] !== undefined) f.value = s[f.name];
   }
@@ -1154,6 +1154,9 @@ $("#settings-form").addEventListener("submit", async (e) => {
     user_name: f.user_name.value.trim() || "Varo",
     anthropic_api_key: f.anthropic_api_key.value,
     claude_zugang: f.claude_zugang.value,
+    frei_google_key: f.frei_google_key.value.trim(),
+    frei_groq_key: f.frei_groq_key.value.trim(),
+    frei_openrouter_key: f.frei_openrouter_key.value.trim(),
     model: f.model.value.trim() || "claude-opus-5-5",
     effort: f.effort.value,
     fallbacks: f.fallbacks.checked,
