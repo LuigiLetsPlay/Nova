@@ -176,6 +176,81 @@ pub fn matches(profile: Option<&Profile>, pcm: &[i16]) -> (bool, f64) {
     (d <= p.threshold, d)
 }
 
+/// Werkzeug und Wissen für Nova: Er erkennt seine Stimme (Stimmabdruck) und kann das Einlernen starten.
+pub struct StimmePlugin {
+    pub memory: crate::memory::Memory,
+    pub settings: std::sync::Arc<std::sync::RwLock<crate::settings::Settings>>,
+    pub settings_path: std::path::PathBuf,
+    /// Startet das Einlernen in der Oberfläche (fünf Sätze sprechen)
+    pub start_enroll: std::sync::Arc<dyn Fn() + Send + Sync>,
+}
+
+impl StimmePlugin {
+    fn enrolled(&self) -> bool {
+        self.memory.get_profile(PROFILE_KEY).is_some_and(|s| serde_json::from_str::<Profile>(&s).is_ok())
+    }
+    fn lock_on(&self) -> bool {
+        self.settings.read().map(|s| s.voice_lock).unwrap_or(false)
+    }
+}
+
+#[async_trait::async_trait]
+impl crate::tools::Plugin for StimmePlugin {
+    fn name(&self) -> &str {
+        "stimme"
+    }
+
+    fn tools(&self) -> Vec<serde_json::Value> {
+        vec![crate::tools::tool(
+            "stimmerkennung",
+            "Deine Stimmerkennung am PC (Stimmabdruck seiner Stimme, bleibt auf dem PC). aktion: einlernen (startet \
+             das Einlernen: er spricht fünf Sätze, die am Bildschirm stehen), an (nur noch auf ihn hören), aus, \
+             status. Am Handy gibt es das auch (dort in der Nova-App „Stimme einlernen“).",
+            serde_json::json!({"aktion": {"type": "string", "enum": ["einlernen", "an", "aus", "status"]}}),
+            &["aktion"],
+        )]
+    }
+
+    fn handle(&self, _name: &str, args: &serde_json::Value) -> Result<String, crate::tools::ToolError> {
+        let set = |on: bool| -> Result<(), crate::tools::ToolError> {
+            let mut s = self.settings.write().unwrap_or_else(|e| e.into_inner());
+            s.voice_lock = on;
+            s.save(&self.settings_path).map_err(|e| crate::tools::ToolError::new(e.to_string()))
+        };
+        Ok(match args["aktion"].as_str().unwrap_or("status") {
+            "einlernen" => {
+                (self.start_enroll)();
+                "Einlernen läuft: Sag ihm, er soll die fünf Sätze vorlesen, die am Bildschirm erscheinen. Danach hörst \
+                 du nur noch auf ihn."
+                    .into()
+            }
+            "an" if !self.enrolled() => "Noch kein Stimmabdruck. Erst einlernen (aktion einlernen).".into(),
+            "an" => {
+                set(true)?;
+                "Stimmerkennung an: Befehle von fremden Stimmen ignorierst du.".into()
+            }
+            "aus" => {
+                set(false)?;
+                "Stimmerkennung aus: du reagierst auf jede Stimme.".into()
+            }
+            _ => self.context(),
+        })
+    }
+
+    fn context(&self) -> String {
+        match (self.enrolled(), self.lock_on()) {
+            (true, true) => "Stimmerkennung: Du kennst seine Stimme (Stimmabdruck) und reagierst am PC nur auf ihn. \
+                             Fremde Stimmen ignorierst du."
+                .into(),
+            (true, false) => "Stimmerkennung: Sein Stimmabdruck ist eingelernt, aber ausgeschaltet (stimmerkennung an)."
+                .into(),
+            _ => "Stimmerkennung: Du kannst seine Stimme erkennen, sobald er sie einmal eingelernt hat. Fragt er danach, \
+                  biete es an und starte es mit stimmerkennung einlernen."
+                .into(),
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -216,5 +291,23 @@ mod tests {
         let back: Profile = serde_json::from_str(&json).unwrap();
         assert!((back.threshold - p.threshold).abs() < 1e-9 && back.mean.len() == p.mean.len());
         assert!(enroll(&samples[..2]).is_none());
+
+        use crate::tools::Plugin;
+        let dir = tempfile::tempdir().unwrap();
+        let started = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let st = started.clone();
+        let plug = StimmePlugin {
+            memory: crate::memory::Memory::new(crate::db::Db::in_memory().unwrap()),
+            settings: Default::default(),
+            settings_path: dir.path().join("s.json"),
+            start_enroll: std::sync::Arc::new(move || st.store(true, std::sync::atomic::Ordering::SeqCst)),
+        };
+        assert!(plug.context().contains("einlernen"));
+        assert!(plug.handle("stimmerkennung", &serde_json::json!({"aktion": "an"})).unwrap().contains("Noch kein"));
+        plug.handle("stimmerkennung", &serde_json::json!({"aktion": "einlernen"})).unwrap();
+        assert!(started.load(std::sync::atomic::Ordering::SeqCst));
+        plug.memory.set_profile(PROFILE_KEY, &json).unwrap();
+        plug.handle("stimmerkennung", &serde_json::json!({"aktion": "an"})).unwrap();
+        assert!(plug.context().contains("nur auf ihn"));
     }
 }

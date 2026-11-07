@@ -726,6 +726,15 @@ fn main() {
                 Arc::new(skills::PowerShell),
             )))?;
             registry.register(Arc::new(nova_core::tools::beobachter::BeobachterPlugin { memory: memory.clone() }))?;
+            let enroll_handle = app.handle().clone();
+            registry.register(Arc::new(voiceprint::StimmePlugin {
+                memory: memory.clone(),
+                settings: settings.clone(),
+                settings_path: settings_path.clone(),
+                start_enroll: Arc::new(move || {
+                    let _ = enroll_handle.emit("nova-enroll", ());
+                }),
+            }))?;
             registry.register(Arc::new(nova_core::tools::video::VideoPlugin::new(
                 settings.clone(),
                 settings_path.clone(),

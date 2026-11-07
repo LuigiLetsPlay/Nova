@@ -18,8 +18,19 @@ object Words {
                 return words.drop(i + 1).joinToString(" ").trimStart(' ', ',', '.', '!', '?', ':', ';', '-')
             }
         }
+        // Name am Ende: „Mach das Licht aus, Nova.“ (aber nicht „Wir reden über Nova“)
+        if (words.size >= 2) {
+            val last = norm(words.last())
+            val before = norm(words[words.size - 2])
+            if ((last == w0 || last in VARIANTS) && before !in NOT_VOCATIVE) {
+                return words.dropLast(1).joinToString(" ").trimEnd(' ', ',', '.', '!', '?', ':', ';', '-')
+            }
+        }
         return null
     }
+
+    private val NOT_VOCATIVE = setOf("uber", "von", "mit", "die", "der", "den", "dem", "zu", "zur", "bei", "an", "fur",
+        "frag", "sag", "meine", "mein", "deine", "dein", "ohne")
 
     enum class Verdict { JA, NEIN, UNSICHER }
 
@@ -37,6 +48,7 @@ object Words {
         val w0 = norm(wake)
         val pos = words.indexOfFirst { it == w0 || it in VARIANTS }
         if (pos < 0) return Verdict.UNSICHER
+        if (pos > 0 && pos == words.size - 1) return Verdict.JA // Name am Ende als Anrede
         if (pos > 0 && !words.take(pos).all { it in GREET }) return Verdict.UNSICHER
         val next = words.getOrNull(pos + 1) ?: return Verdict.JA
         return if (next in ABOUT) Verdict.UNSICHER else Verdict.JA

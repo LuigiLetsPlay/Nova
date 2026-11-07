@@ -463,6 +463,9 @@ class NovaService : Service() {
     private fun mayListen() = living && mood == Mood.IDLE && !pttActive && prefs.listenMode == "immer" && !turn.isLocked &&
         (prefs.listenScreenOff || power.isInteractive)
 
+    private var earlier: String? = null
+    private var earlierAt = 0L
+
     private suspend fun listenLoop() {
         while (scope.isActive) {
             if (!mayListen()) {
@@ -473,7 +476,16 @@ class NovaService : Service() {
                 val u = ear.record(Long.MAX_VALUE) { !mayListen() } ?: continue
                 if (!isOwner(u)) continue // fremde Stimme: still ignorieren
                 val heard = voice.transcribe(u)
-                var command = Words.splitWake(heard, prefs.wakeWord) ?: continue
+                val woken = Words.splitWake(heard, prefs.wakeWord)
+                if (woken == null) {
+                    // Ohne Namen merken: sagt er gleich danach nur „Nova“, war das hier sein Auftrag
+                    if (heard.isNotBlank()) { earlier = heard; earlierAt = System.currentTimeMillis() }
+                    continue
+                }
+                val before = earlier
+                var command: String =
+                    if (woken.isBlank() && before != null && System.currentTimeMillis() - earlierAt < 20_000) before else woken
+                earlier = null
                 // „Nova ist cool“ zu einem Freund: nicht reagieren
                 if (command.isNotBlank() && !isForNova(heard, followup = false, lastReply = "")) continue
                 turn.withLock {

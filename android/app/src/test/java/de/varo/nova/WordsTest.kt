@@ -10,6 +10,8 @@ class WordsTest {
         assertEquals("wie spät ist es?", Words.splitWake("Nova, wie spät ist es?", "nova"))
         assertEquals("", Words.splitWake("Hey Nova", "nova"))
         assertNull(Words.splitWake("Ich mag Supernova", "nova"))
+        assertEquals("Mach das Licht aus", Words.splitWake("Mach das Licht aus, Nova.", "nova"))
+        assertNull(Words.splitWake("Wir reden später über Nova", "nova"))
     }
 
     @Test

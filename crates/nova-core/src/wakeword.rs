@@ -27,8 +27,23 @@ pub fn split_wake_word(text: &str, wake_word: &str) -> Option<String> {
             );
         }
     }
+    // Name am Ende: „Mach mal das Licht aus, Nova.“ (aber nicht „Wir reden später über Nova“)
+    if words.len() >= 2 {
+        let last = norm(words[words.len() - 1]);
+        let before = norm(words[words.len() - 2]);
+        if (last == wake || VARIANTS.contains(&last.as_str())) && !NOT_VOCATIVE.contains(&before.as_str()) {
+            let rest = words[..words.len() - 1].join(" ");
+            return Some(rest.trim_end_matches([' ', ',', '.', '!', '?', ':', ';', '-']).to_string());
+        }
+    }
     None
 }
+
+/// Wörter, nach denen der Name keine Anrede ist („über Nova“, „frag Nova“).
+const NOT_VOCATIVE: [&str; 19] = [
+    "uber", "von", "mit", "die", "der", "den", "dem", "zu", "zur", "bei", "an", "fur", "frag", "sag", "meine", "mein",
+    "deine", "dein", "ohne",
+];
 
 #[cfg(test)]
 mod tests {
@@ -52,6 +67,7 @@ mod tests {
         );
         assert_eq!(w("Ich mag Supernova"), None);
         assert_eq!(w("Wir reden später über Nova"), None);
+        assert_eq!(w("Mach mal das Licht im Flur aus, Nova.").as_deref(), Some("Mach mal das Licht im Flur aus"));
         assert_eq!(w(""), None);
         assert_eq!(
             split_wake_word("Jarvis, Licht an", "jarvis").as_deref(),

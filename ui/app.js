@@ -745,7 +745,7 @@ function micLevel() {
   return Math.sqrt(sum / micBuf.length);
 }
 
-async function recordUtterance({ waitForSpeech = 6000, maxMs = 15000, cancel = () => false } = {}) {
+async function recordUtterance({ waitForSpeech = 6000, maxMs = 60000, silenceMs = 1300, cancel = () => false } = {}) {
   const threshold = () => Math.max(0.025, noiseFloor * 3);
   const startWait = performance.now();
   while (true) {
@@ -769,7 +769,7 @@ async function recordUtterance({ waitForSpeech = 6000, maxMs = 15000, cancel = (
     const l = micLevel();
     level = Math.min(1, l * 6);
     if (l > threshold() * 0.7) lastLoud = performance.now();
-    if (performance.now() - lastLoud > 900) break;
+    if (performance.now() - lastLoud > silenceMs) break;
     await sleep(40);
   }
   rec.stop();
@@ -824,6 +824,7 @@ async function pushToTalk() {
 }
 
 let alwaysLoop = false;
+let earlier = null; // letzter Satz ohne Namen (falls er danach nur „Nova“ sagt)
 const notMe = () => { statusEl.textContent = "das war nicht deine Stimme"; setTimeout(() => setState(state), 2500); };
 
 /** Nach einer Antwort kurz weiter zuhören: Redet er weiter mit Nova (ohne Weckwort), geht das Gespräch weiter. */
@@ -856,11 +857,24 @@ async function runAlwaysListening() {
       });
       if (!blob) continue;
       const heard = await blobToText(blob);
-      if ((await invoke("check_wake", { text: heard || "" })) == null) continue;
+      if (!heard) continue;
+      if ((await invoke("check_wake", { text: heard })) == null) {
+        // Ohne Namen: merken. Sagt er gleich danach nur „Nova“, war das hier sein Auftrag (nichts geht verloren).
+        if (await ownerVoice(blob)) earlier = { text: heard, at: Date.now() };
+        continue;
+      }
       if (!(await ownerVoice(blob))) { notMe(); continue; }
       // Redet er mit Nova oder nur über ihn / mit jemand anderem?
-      let command = await invoke("hear", { text: heard || "", followup: false, lastReply: "" });
-      if (command === null || command === undefined) continue;
+      let command = await invoke("hear", { text: heard, followup: false, lastReply: "" });
+      if (command === null || command === undefined) {
+        statusEl.textContent = "klang nicht nach mir – sag „Nova“ vorne dran";
+        setTimeout(() => setState(state), 3000);
+        continue;
+      }
+      if (!command && earlier && Date.now() - earlier.at < 20000) {
+        command = earlier.text; // erst geredet, dann „Nova“ gesagt
+      }
+      earlier = null;
       if (!command) {
         await say("Ja, Sir?");
         setState("listening");
@@ -1126,6 +1140,12 @@ const ENROLL = [
   "Nova, erinnere mich in zehn Minuten an die Wäsche.",
 ];
 let enrolling = false;
+listen("nova-enroll", () => {
+  $("#settings").classList.add("open");
+  waitIdle().then(() => $("#btn-enroll").click());
+});
+async function waitIdle() { while (state !== "idle") await sleep(200); }
+
 $("#btn-enroll").addEventListener("click", async () => {
   if (enrolling || state !== "idle") return;
   const hint = $("#enroll-hint");

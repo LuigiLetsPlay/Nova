@@ -43,6 +43,9 @@ pub fn quick(text: &str, wake_word: &str, followup: bool) -> Verdict {
     let wake = norm(wake_word);
     let pos = words.iter().position(|w| *w == wake || ["nova", "nowa", "novah", "nover", "noa"].contains(&w.as_str()));
     let Some(pos) = pos else { return Verdict::Unsicher };
+    if pos + 1 == words.len() && pos > 0 {
+        return Verdict::Ja; // Name am Ende als Anrede: „… aus, Nova“
+    }
     if pos > 0 && !words[..pos].iter().all(|w| GREET.contains(&w.as_str())) {
         return Verdict::Unsicher; // „Frag mal Nova …“, „Die Nova …“
     }
@@ -141,6 +144,7 @@ mod tests {
         assert_eq!(quick("Nova", "nova", false), Verdict::Ja);
         assert_eq!(quick("Nova ist echt cool, oder?", "nova", false), Verdict::Unsicher);
         assert_eq!(quick("Frag mal Nova danach", "nova", false), Verdict::Unsicher);
+        assert_eq!(quick("Mach das Licht aus, Nova", "nova", false), Verdict::Ja);
         assert_eq!(quick("Was machst du heute Abend?", "nova", false), Verdict::Nein);
         assert_eq!(quick("Und morgen?", "nova", true), Verdict::Unsicher);
         assert_eq!(quick("", "nova", true), Verdict::Nein);
