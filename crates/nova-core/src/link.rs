@@ -779,7 +779,10 @@ impl Link {
                     "[Auftrag von {name} über die Nova-App auf seinem Handy. Er sieht den PC gerade nicht; erledige \
                      es und antworte in einem kurzen Satz, was du getan hast.]\n{text}"
                 );
-                ok(json!({"antwort": host.ask(&framed).await}))
+                crate::handyfern::PHONE_ASKING.store(true, std::sync::atomic::Ordering::SeqCst);
+                let antwort = host.ask(&framed).await;
+                crate::handyfern::PHONE_ASKING.store(false, std::sync::atomic::Ordering::SeqCst);
+                ok(json!({"antwort": antwort}))
             }
             _ => fail(404, "Unbekannt"),
         }

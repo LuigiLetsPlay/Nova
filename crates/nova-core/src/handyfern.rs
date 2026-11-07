@@ -34,6 +34,10 @@ const JOB_TTL: Duration = Duration::from_secs(600);
 
 static REMOTE: OnceLock<Remote> = OnceLock::new();
 
+/// Gerade arbeitet Nova am PC einen Auftrag vom Handy ab: dann nichts zurück ans Handy schicken (sonst schieben sich
+/// Handy und PC dieselbe Aufgabe endlos hin und her).
+pub static PHONE_ASKING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
 pub fn remote() -> &'static Remote {
     REMOTE.get_or_init(Remote::default)
 }
@@ -214,6 +218,11 @@ impl Plugin for HandyfernPlugin {
             "handy_nachrichten" => Ok(remote().list(10)),
             "handy_steuern" => {
                 let text = arg_str(args, "auftrag").ok_or_else(|| ToolError::new("auftrag fehlt"))?;
+                if PHONE_ASKING.load(std::sync::atomic::Ordering::SeqCst) {
+                    return Err(ToolError::new(
+                        "Der Auftrag kommt gerade vom Handy selbst. Handy-Sachen macht Nova am Handy; sag ihm das kurz.",
+                    ));
+                }
                 let job = remote().add_job(text);
                 let sends = job["senden"] == true;
                 // Ist das Handy nicht im WLAN (fragt nicht nach), über die Fernverbindung schicken

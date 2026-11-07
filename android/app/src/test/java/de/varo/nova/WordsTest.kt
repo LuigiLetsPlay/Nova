@@ -46,4 +46,10 @@ class WordsTest {
         listOf("ja", "Ja, mach", "okay", "Jo nimm die API").forEach { assertTrue(it, Words.isYes(it)) }
         listOf("nein", "lass mal", "ja nicht", "Wie spät ist es?").forEach { assertFalse(it, Words.isYes(it)) }
     }
+
+    @Test
+    fun phoneTasksStayOnThePhone() {
+        listOf("Geh mal in mein Insta", "Schau in WhatsApp nach", "Schreib Luigi eine Nachricht").forEach { assertTrue(it, Words.isPhoneTask(it)) }
+        listOf("Öffne Spotify am PC", "Programmier mir ein Skript").forEach { assertFalse(it, Words.isPhoneTask(it)) }
+    }
 }

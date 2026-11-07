@@ -722,6 +722,11 @@ class NovaService : Service() {
             log("Er erlaubt einmal die bezahlte API")
             withFiller(paidTask) { brain.askPaid(paidTask) { rolle, t -> shared.logTurn(rolle, t) } }
         } else withFiller(text) { brain.ask(text) { rolle, t -> shared.logTurn(rolle, t) } }
+        // Handy-Sachen (Apps, Nachrichten) macht Nova immer am Handy selbst, nie über den PC
+        if (reply == Brain.TO_PC && Words.isPhoneTask(text)) {
+            log("Handy-Aufgabe bleibt am Handy")
+            reply = withFiller(text) { brain.askHere(text) { rolle, t -> shared.logTurn(rolle, t) } }
+        }
         if (reply == Brain.TO_PC) reply = viaPc(text)
         if (reply == Brain.KEY_PROBLEM && prefs.paired) {
             // Alter Schlüssel auf dem Handy (z. B. ohne Guthaben)? Den aktuellen vom PC holen und nochmal versuchen,
