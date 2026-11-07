@@ -438,7 +438,11 @@ fn voice_check(state: State<'_, AppState>, pcm_b64: String) -> CmdResult<serde_j
     Ok(match who {
         voiceprint::Who::Owner => serde_json::json!({"wer": "ich"}),
         voiceprint::Who::Guest(n) => serde_json::json!({"wer": "gast", "name": n}),
-        voiceprint::Who::Unknown => serde_json::json!({"wer": "fremd"}),
+        // nah: knapp daneben (kurzer Satz, Nebengeräusch) – im laufenden Gespräch ist das wohl doch er
+        voiceprint::Who::Unknown => {
+            let near = state.voices.profile().is_some_and(|p| d <= p.threshold * 2.0);
+            serde_json::json!({"wer": "fremd", "nah": near})
+        }
     })
 }
 
@@ -699,6 +703,12 @@ fn main() {
     env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("warn")).init();
 
     tauri::Builder::default()
+        // Nova gibt es nur einmal: Ein zweiter Start (Autostart + Doppelklick) zeigt nur das laufende Fenster
+        .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
+            if let Some(w) = app.get_webview_window("main") {
+                let _ = w.show();
+            }
+        }))
         .register_uri_scheme_protocol("nova", |ctx, request| {
             let app = ctx.app_handle();
             let file = request.uri().path().trim_start_matches('/');
@@ -728,6 +738,8 @@ fn main() {
             .unwrap_or_default()
         })
         .setup(|app| {
+            // Ältere Nova-Versionen (ohne diese Sperre) laufen evtl. noch daneben: beenden, sonst reden zwei Novas
+            pcsetup::end_other_instances();
             let data_dir = app.path().app_data_dir()?;
             std::fs::create_dir_all(&data_dir)?;
             // Kostenlose Stimme und Spracherkennung als Ersatz für ElevenLabs bereitlegen (einmalig im Hintergrund)

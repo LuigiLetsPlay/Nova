@@ -55,8 +55,11 @@ object Words {
     }
 
     /** Ersatzregel ohne PC: mit Weckwort reagieren, ohne nur bei klarer Anrede. */
-    fun fallback(text: String, followup: Boolean): Boolean =
-        !followup || text.trim().split(Regex("\\s+")).map(::norm).any { it in YOU }
+    fun fallback(text: String, followup: Boolean): Boolean {
+        if (!followup) return true
+        val words = text.trim().split(Regex("\\s+")).map(::norm).filter { it.isNotEmpty() }
+        return words.any { it in YOU } || words.size >= 3 || text.trim().endsWith("?")
+    }
 
     enum class Target { PC, HANDY }
 

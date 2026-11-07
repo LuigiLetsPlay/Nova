@@ -428,6 +428,14 @@ impl crate::tools::Plugin for StimmePlugin {
             &["name"],
         ),
         crate::tools::tool(
+            "sprechstimme",
+            "Wechselt, womit du sprichst: elevenlabs (die gute ElevenLabs-Stimme, solange Credits da sind) oder \
+             kostenlos (nur die freie Stimme, spart Credits). Wenn er sagt „nimm die kostenlose Stimme“ oder „wieder \
+             ElevenLabs“. Gilt sofort.",
+            serde_json::json!({"stimme": {"type": "string", "enum": ["elevenlabs", "kostenlos"]}}),
+            &["stimme"],
+        ),
+        crate::tools::tool(
             "person_merken",
             "Merkt sich etwas Harmloses über eine Person, deren Stimme du kennst (z. B. „Freund von ihm, spielt \
              Fußball“). Nichts sehr Privates.",
@@ -448,6 +456,17 @@ impl crate::tools::Plugin for StimmePlugin {
             }
             "person_merken" => {
                 return self.voices.note(&arg("name"), &arg("notiz")).map_err(crate::tools::ToolError::new)
+            }
+            "sprechstimme" => {
+                let free = arg("stimme").to_lowercase().contains("kosten") || arg("stimme").to_lowercase().contains("frei");
+                let mut s = self.settings.write().unwrap_or_else(|e| e.into_inner());
+                s.voice_engine = if free { "kostenlos" } else { "elevenlabs" }.into();
+                s.save(&self.settings_path).map_err(|e| crate::tools::ToolError::new(e.to_string()))?;
+                return Ok(if free {
+                    "Ab jetzt sprichst du am PC mit der kostenlosen Stimme.".into()
+                } else {
+                    "Ab jetzt wieder ElevenLabs (solange Credits da sind).".into()
+                });
             }
             _ => {}
         }

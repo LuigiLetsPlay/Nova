@@ -73,6 +73,23 @@ pub fn ensure_autostart() {
 #[cfg(not(windows))]
 pub fn ensure_autostart() {}
 
+/// Beendet andere laufende Nova-Prozesse (gleicher Programmname, nicht dieser hier).
+#[cfg(windows)]
+pub fn end_other_instances() {
+    let Some(name) = std::env::current_exe().ok().and_then(|e| e.file_name().map(|n| n.to_string_lossy().to_string()))
+    else {
+        return;
+    };
+    let me = std::process::id();
+    let mut cmd = std::process::Command::new("taskkill.exe");
+    cmd.args(["/F", "/IM", &name, "/FI", &format!("PID ne {me}")]);
+    hidden(&mut cmd);
+    let _ = cmd.status();
+}
+
+#[cfg(not(windows))]
+pub fn end_other_instances() {}
+
 /// Startet das Einrichtungs-Skript mit Admin-Rechten (Windows fragt einmal nach).
 #[cfg(windows)]
 pub fn run_setup(data_dir: &Path) -> Result<(), String> {

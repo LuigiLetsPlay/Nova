@@ -67,9 +67,9 @@ fn prompt(text: &str, wake_word: &str, followup: bool, last_reply: &str) -> Stri
         ));
     }
     p.push_str(
-        "Ist der Satz an den Assistenten gerichtet (eine Frage, Bitte oder ein Befehl an ihn, oder eine Antwort auf \
-         seine Frage)? Oder redet die Person mit einem anderen Menschen, telefoniert, oder spricht nur über den \
-         Assistenten? Antworte nur mit JA oder NEIN.",
+        "Ist der Satz an den Assistenten gerichtet (eine Frage, Bitte oder ein Befehl an ihn, eine Antwort auf \
+         seine Frage, oder das Gespräch geht einfach weiter)? Oder redet die Person erkennbar mit einem anderen \
+         Menschen, telefoniert, oder spricht nur über den Assistenten? Im Zweifel JA. Antworte nur mit JA oder NEIN.",
     );
     p
 }
@@ -124,10 +124,11 @@ pub async fn check(client: &reqwest::Client, s: &Settings, text: &str, followup:
             }
         }
     }
-    // Ohne Urteil der KI: mit Weckwort lieber reagieren, ohne nur bei klarer Anrede.
+    // Ohne Urteil der KI: lieber reagieren. Er hat gerade mit Nova geredet, also geht das Gespräch meist weiter.
+    // Nur sehr kurze Füllsätze („ja“, „okay“, „hm“) ohne Anrede nicht als neuen Auftrag nehmen.
     if followup {
-        let words: Vec<String> = text.split_whitespace().map(norm).collect();
-        words.iter().any(|w| YOU.contains(&w.as_str()))
+        let words: Vec<String> = text.split_whitespace().map(norm).filter(|w| !w.is_empty()).collect();
+        words.iter().any(|w| YOU.contains(&w.as_str())) || words.len() >= 3 || text.trim().ends_with('?')
     } else {
         true
     }
@@ -159,12 +160,13 @@ mod tests {
         let s = Settings::default();
         let c = reqwest::Client::new();
         assert!(check(&c, &s, "Nova ist cool", false, "").await, "mit Weckwort lieber reagieren");
-        assert!(!check(&c, &s, "Ja, ich komm gleich runter", true, "").await, "ohne Anrede kein Folgesatz");
+        assert!(!check(&c, &s, "Ja okay", true, "").await, "Füllsatz ist kein Auftrag");
+        assert!(check(&c, &s, "Und wie wird es morgen?", true, "").await, "Gespräch geht weiter");
         assert!(check(&c, &s, "Kannst du das lauter machen?", true, "").await);
         assert!(!check(&c, &s, "Hast du Hunger?", false, "").await, "ohne Weckwort und kein Folgesatz");
         assert_eq!(hear(&s, "Nova, mach Musik an", false, "").await.as_deref(), Some("mach Musik an"));
         assert_eq!(hear(&s, "Hey Nova", false, "").await.as_deref(), Some(""));
         assert_eq!(hear(&s, "Komm mal runter", false, "").await, None);
-        assert_eq!(hear(&s, "Ja, ich komm gleich", true, "Soll ich?").await, None);
+        assert_eq!(hear(&s, "Hm okay", true, "Soll ich?").await, None);
     }
 }

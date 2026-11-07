@@ -887,11 +887,13 @@ let earlier = null; // letzter Satz ohne Namen (falls er danach nur „Nova“ s
 async function followUp(lastReply, who = ME) {
   while (lastReply && settings && settings.listen_mode === "immer" && settings.follow_up !== false && novaWhere !== "handy") {
     const blob = await recordUtterance({
-      waitForSpeech: 6000,
+      waitForSpeech: 9000,
       cancel: () => state !== "idle" || novaWhere === "handy",
     });
     if (!blob) return;
-    const [heard, now] = await Promise.all([blobToText(blob), whoSpeaks(blob)]);
+    let [heard, now] = await Promise.all([blobToText(blob), whoSpeaks(blob)]);
+    // Gerade mit ihm geredet und die Stimme liegt nur knapp daneben: das ist er (kurze Sätze klingen anders)
+    if (who.wer === "ich" && now.wer === "fremd" && now.nah) now = ME;
     // Jemand anderes mischt sich ein: nur mit Weckwort weiter (sonst redet er wohl mit ihm, nicht mit Nova)
     const sameVoice = now.wer === who.wer && (now.name || "") === (who.name || "");
     const command = sameVoice
@@ -1007,7 +1009,13 @@ async function drainNotices() {
 // Einstellungen
 // ---------------------------------------------------------------------------
 const settingsPanel = $("#settings");
-$("#btn-settings").onclick = () => settingsPanel.classList.toggle("open");
+$("#btn-settings").onclick = async () => {
+  // Frisch laden: Nova kann Einstellungen selbst ändern (z. B. „nimm die kostenlose Stimme“)
+  if (!settingsPanel.classList.contains("open")) {
+    try { settings = await invoke("get_settings"); fillSettings(settings); } catch {}
+  }
+  settingsPanel.classList.toggle("open");
+};
 $("#btn-close-settings").onclick = () => settingsPanel.classList.remove("open");
 $("#btn-new").onclick = async () => {
   await invoke("new_conversation");

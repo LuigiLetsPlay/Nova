@@ -36,6 +36,6 @@ class WordsTest {
         assertEquals(Words.Verdict.NEIN, Words.addressed("Was machst du heute?", "nova", false))
         assertEquals(Words.Verdict.UNSICHER, Words.addressed("Und morgen?", "nova", true))
         assertEquals(true, Words.fallback("Kannst du das lauter machen?", true))
-        assertEquals(false, Words.fallback("Ja, ich komm gleich runter", true))
+        assertEquals(false, Words.fallback("Ja okay", true))
     }
 }

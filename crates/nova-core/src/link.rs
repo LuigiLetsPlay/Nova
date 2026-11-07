@@ -763,7 +763,7 @@ mod tests {
         assert!(link.arrived_since(t0));
         let r = link.handle(&host, "POST", "/angesprochen", Some(&auth), &json!({"text": "Nova, mach Musik an"})).await;
         assert_eq!(r.body["ja"], true);
-        let r = link.handle(&host, "POST", "/angesprochen", Some(&auth), &json!({"text": "Ich komm gleich", "folgesatz": true})).await;
+        let r = link.handle(&host, "POST", "/angesprochen", Some(&auth), &json!({"text": "Ja okay", "folgesatz": true})).await;
         assert_eq!(r.body["ja"], false);
         link.push_notice("Trink was.");
         let r = link.handle(&host, "GET", "/status", Some(&auth), &Value::Null).await;
