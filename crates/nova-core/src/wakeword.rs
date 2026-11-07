@@ -2,7 +2,7 @@
 
 use unicode_normalization::UnicodeNormalization;
 
-const VARIANTS: [&str; 5] = ["nova", "nowa", "novah", "nover", "noa"];
+const VARIANTS: [&str; 7] = ["nova", "nowa", "novah", "nover", "noa", "noah", "novo"];
 
 fn norm(word: &str) -> String {
     word.to_lowercase()

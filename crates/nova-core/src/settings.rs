@@ -103,7 +103,7 @@ impl Default for Settings {
             azure_voice: "de-DE-ConradNeural".into(),
             // "Adam" – eine Standardstimme, die auch im Gratis-Tarif über die API geht
             elevenlabs_voice_id: "pNInz6obpgDQGcFmaJgB".into(),
-            elevenlabs_model: "eleven_multilingual_v2".into(),
+            elevenlabs_model: "eleven_flash_v2_5".into(),
             stt_model: "scribe_v1".into(),
             language: "de".into(),
             wake_word: "nova".into(),

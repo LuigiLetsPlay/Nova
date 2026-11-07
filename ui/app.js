@@ -32,6 +32,10 @@ const BANDS = 6;
 const bandLv = new Float32Array(BANDS);
 const BAND_PHASE = [0.3, 1.9, 4.1, 2.7, 5.2, 0.9];
 let waveGlow = 0;                 // 0 = unsichtbar, 1 = voll leuchtend
+let hearing = false;              // er spricht gerade (auch beim Dauerzuhören, wenn der Zustand noch „idle“ ist)
+let thinkF = 0;                   // 0..1 wie nachdenklich Nova gerade schaut
+let waveT = 0, lastT = 0;         // Zeit für den Ring (läuft beim Nachdenken in Zeitlupe)
+let thinkSide = 1;                // wohin er beim Nachdenken schaut
 
 const gaze = { x: 0, y: 0, tx: 0, ty: 0, until: 0 };
 let blinkQueue = [];              // geplante Blinzel-Zeitpunkte
@@ -42,7 +46,7 @@ const look = { open: 1, color: [127, 232, 255] };
 const STATE_LOOK = {
   idle:      { open: 1.0,  color: [127, 232, 255] },
   listening: { open: 1.1,  color: [120, 255, 205] },
-  thinking:  { open: 0.55, color: [170, 160, 255] },
+  thinking:  { open: 0.8,  color: [170, 160, 255] },
   speaking:  { open: 1.0,  color: [150, 238, 255] },
 };
 
@@ -70,7 +74,13 @@ const boardOpen = () => document.querySelectorAll("#cards .card").length > 0;
 function idleBehaviour(t) {
   if (t < nextIdle) return;
   nextIdle = t + 2500 + Math.random() * 4500;
-  if (state === "thinking") { lookAt(0.55, -0.55, 2200); return; }
+  if (state === "thinking") {
+    // nachdenklich zur Seite schauen, nur ganz langsam ein wenig wandern
+    if (Math.random() < 0.2) thinkSide = -thinkSide;
+    lookAt(thinkSide * (0.6 + Math.random() * 0.2), -0.3 - Math.random() * 0.25, 6000);
+    nextIdle = t + 4000 + Math.random() * 3000;
+    return;
+  }
   if (state !== "idle") return;
   const r = Math.random();
   if (r < 0.35) lookAt((Math.random() - 0.5) * 1.2, (Math.random() - 0.5) * 0.6, 900 + Math.random() * 1400);
@@ -91,12 +101,18 @@ function drawEyes(t) {
   const target = STATE_LOOK[state] || STATE_LOOK.idle;
 
   lvl += (level - lvl) * 0.25;
+  const thinking = state === "thinking";
+  thinkF += ((thinking ? 1 : 0) - thinkF) * 0.03;
+  const dt = lastT ? Math.min(100, t - lastT) : 16;
+  lastT = t;
+  waveT += dt * (1 - thinkF * 0.8); // Nachdenken: Ring bewegt sich in Zeitlupe
   look.open += (target.open - look.open) * 0.12;
   look.color = look.color.map((c, i) => c + (target.color[i] - c) * 0.08);
   idleBehaviour(t);
   if (gaze.until && t > gaze.until) lookAtUser();
-  gaze.x += (gaze.tx - gaze.x) * 0.09;
-  gaze.y += (gaze.ty - gaze.y) * 0.09;
+  const gazeEase = 0.09 - thinkF * 0.065; // nachdenklich: keine schnellen Augenbewegungen
+  gaze.x += (gaze.tx - gaze.x) * gazeEase;
+  gaze.y += (gaze.ty - gaze.y) * gazeEase;
   if (mood.until && t > mood.until) { mood.target = 0; mood.until = 0; }
   mood.squint += (mood.target - mood.squint) * 0.1;
 
@@ -115,7 +131,7 @@ function drawEyes(t) {
   // --- Schallwelle ---
   const rcx = cxBase + gaze.x * U * 3, rcy = cyBase + gaze.y * U * 3;
   const inner = 33 * U;
-  const active = state === "speaking" || state === "listening";
+  const active = state === "speaking" || state === "listening" || hearing;
   for (let j = 0; j < BANDS; j++) {
     let want = 0;
     if (active && spectrum) {
@@ -127,12 +143,17 @@ function drawEyes(t) {
       want = sum / Math.max(1, to - from + 1) / 255;
     } else if (active) {
       want = lvl * (0.9 - j * 0.1);
+    } else if (thinking) {
+      // Nachdenken: der Ring verformt sich langsam, als würde er etwas laden
+      want = 0.12 + 0.12 * (0.5 + 0.5 * Math.sin(waveT / 1500 + BAND_PHASE[j] * 2));
     }
     bandLv[j] += (want - bandLv[j]) * (want > bandLv[j] ? 0.35 : 0.12);
   }
   const energy = bandLv.reduce((x, y) => x + y, 0) / BANDS;
   // Ruhe: kaum sichtbar. Zuhören: leuchtet erst auf, wenn er dich wirklich hört.
-  const wantGlow = state === "thinking" ? 0.45 : active ? Math.min(1, 0.08 + energy * 2.2) : 0.06;
+  const wantGlow = thinking ? 0.55 : active ? Math.min(1, 0.08 + energy * 2.2) : 0.06;
+  // Er spricht: der äußere Ring vibriert ganz leicht
+  const vib = (state === "listening" || hearing) ? Math.min(1, energy * 3) : 0;
   waveGlow += (wantGlow - waveGlow) * 0.08;
   const N = 160;
   for (let layer = 2; layer >= 0; layer--) {
@@ -142,9 +163,10 @@ function drawEyes(t) {
       const a = (k / N) * Math.PI * 2;
       let d = 0;
       for (let j = 0; j < BANDS; j++) {
-        d += bandLv[j] * Math.sin(a * (j + 2) + dir * t / (700 + j * 180) + BAND_PHASE[j] + layer);
+        d += bandLv[j] * Math.sin(a * (j + 2) + dir * waveT / (700 + j * 180) + BAND_PHASE[j] + layer);
       }
-      const r = inner + layer * 1.8 * U + d * U * (5.5 - layer * 1.4) + Math.sin(t / 1800 + a * 2) * 0.25 * U;
+      const jitter = layer === 2 ? vib * 0.6 * Math.sin(a * 23 + t / 28) : 0;
+      const r = inner + layer * 1.8 * U + d * U * (5.5 - layer * 1.4) + Math.sin(waveT / 1800 + a * 2) * 0.25 * U + jitter * U;
       const x = rcx + Math.cos(a) * r, y = rcy + Math.sin(a) * r;
       if (k === 0) ctx.moveTo(x, y); else ctx.lineTo(x, y);
     }
@@ -156,18 +178,6 @@ function drawEyes(t) {
     ctx.stroke();
   }
   ctx.shadowBlur = 0;
-  if (state === "thinking") {
-    // Nachdenken: ein Lichtpunkt läuft sanft um den Ring
-    const a0 = (t / 520) % (Math.PI * 2);
-    for (let i = 0; i < 18; i++) {
-      ctx.beginPath();
-      ctx.arc(rcx, rcy, inner, a0 - i * 0.05, a0 - i * 0.05 + 0.05);
-      ctx.lineWidth = 0.9 * U;
-      ctx.strokeStyle = rgba(0.85 * (1 - i / 18));
-      ctx.stroke();
-    }
-  }
-
   // --- Augen ---
   const eyeW = 13 * U, baseH = 21 * U, gap = 6 * U;
   const ex = cxBase + gaze.x * 8 * U, ey = cyBase + gaze.y * 6 * U;
@@ -176,8 +186,11 @@ function drawEyes(t) {
   for (const side of [-1, 1]) {
     // Perspektive: das Auge in Blickrichtung wird minimal größer
     const persp = 1 + side * gaze.x * 0.07;
-    const wE = eyeW * persp;
-    const hE = Math.max(1.2 * U, baseH * look.open * blinkF * speak * listen * persp * (1 - mood.squint * 0.45));
+    // Nachdenklich: das Auge zur Blickseite größer, das andere etwas kleiner und leicht zusammengekniffen
+    const towards = Math.sign(gaze.x || 1) === side ? 1 : -1;
+    const ponder = 1 + towards * 0.1 * thinkF;
+    const wE = eyeW * persp * (1 + towards * 0.04 * thinkF);
+    const hE = Math.max(1.2 * U, baseH * look.open * blinkF * speak * listen * persp * ponder * (1 - mood.squint * 0.45));
     const x = ex + side * (gap / 2 + eyeW / 2) - wE / 2;
     const yMid = ey + mood.squint * baseH * 0.12;
     const y = yMid - hE / 2;
@@ -217,9 +230,9 @@ let edgeTimer = null;
 const EDGE_HINT = { erkennt: "erkennt …", verstanden: "verstanden", nicht: "nicht verstanden – bitte nochmal" };
 function setPhase(p, ms = 0) {
   clearTimeout(edgeTimer);
-  if (!edgeEl) return;
-  edgeEl.classList.toggle("on", !!p);
-  if (p) edgeEl.dataset.phase = p;
+  hearing = p === "hoert";
+  if (!p) spectrum = state === "listening" || state === "speaking" ? spectrum : null;
+  if (edgeEl) edgeEl.classList.remove("on"); // kein leuchtender Fensterrand mehr: der Ring um die Augen zeigt alles
   if (p && EDGE_HINT[p]) statusEl.textContent = EDGE_HINT[p];
   edgeTimer = null;
   if (ms) edgeTimer = setTimeout(() => { edgeTimer = null; setPhase(phaseFor(state)); if (state === "idle") statusEl.textContent = STATUS.idle(); }, ms);
@@ -267,13 +280,16 @@ async function send(text) {
   caption("user", text);
   caption("nova", "");
   setPhase("verstanden");
-  await sleep(450);
   setState("thinking");
   try {
     const reply = await invoke("ask", { text });
-    if (reply) {
+    if (reply && reply.trim()) {
       caption("nova", reply);
       await say(reply);
+    } else {
+      const sorry = "Da kam gerade keine Antwort an. Sag es bitte nochmal.";
+      caption("nova", sorry);
+      await say(sorry);
     }
     return reply || "";
   } catch (e) {
@@ -598,18 +614,29 @@ try { localStorage.removeItem("nova-eleven-pause"); } catch {}
 async function say(text) {
   if (novaWhere === "handy") return; // auf dem Handy: der PC schweigt ganz
   setState("speaking");
-  try {
-    const a = await invoke("speak", { text });
-    await playMp3(a.b64, a.mime);
-    showVoiceProblem();
-  } catch (e) {
-    if (!warnedVoice) {
-      toast(`Stimme: ${e}`, 10000);
-      warnedVoice = true;
+  // Schneller anfangen: der erste Satz wird zuerst vertont, der Rest gleichzeitig im Hintergrund
+  const parts = splitFirstSentence(text);
+  const jobs = parts.map((p) => invoke("speak", { text: p }).then((a) => ({ a }), (e) => ({ e, p })));
+  for (const job of jobs) {
+    const r = await job;
+    if (r.a) {
+      await playMp3(r.a.b64, r.a.mime);
+    } else {
+      if (!warnedVoice) {
+        toast(`Stimme: ${r.e}`, 10000);
+        warnedVoice = true;
+      }
+      await speakWindows(r.p);
     }
-    await speakWindows(text);
   }
+  showVoiceProblem();
   setState("idle");
+}
+
+function splitFirstSentence(text) {
+  if (text.length < 140) return [text];
+  const m = text.match(/^(.{20,220}?[.!?…])\s+(.+)$/s);
+  return m ? [m[1], m[2]] : [text];
 }
 
 function fakeLevel() {
@@ -758,20 +785,20 @@ async function ownerVoice(blob) {
 let micFreq = null;
 function micLevel() {
   if (!micFreq) micFreq = new Uint8Array(micAnalyser.frequencyBinCount);
-  if (state === "listening") { micAnalyser.getByteFrequencyData(micFreq); spectrum = micFreq; }
+  if (state === "listening" || hearing) { micAnalyser.getByteFrequencyData(micFreq); spectrum = micFreq; }
   micAnalyser.getByteTimeDomainData(micBuf);
   let sum = 0;
   for (const v of micBuf) sum += ((v - 128) / 128) ** 2;
   return Math.sqrt(sum / micBuf.length);
 }
 
-async function recordUtterance({ waitForSpeech = 6000, maxMs = 60000, silenceMs = 1300, cancel = () => false } = {}) {
+async function recordUtterance({ waitForSpeech = 6000, maxMs = 60000, silenceMs = 1100, cancel = () => false } = {}) {
   const threshold = () => Math.max(0.025, noiseFloor * 3);
   const startWait = performance.now();
   while (true) {
     if (cancel()) return null;
     const l = micLevel();
-    if (state === "listening") level = Math.min(1, l * 6);
+    if (state === "listening" || hearing) level = Math.min(1, l * 6);
     if (l > threshold()) break;
     noiseFloor = noiseFloor * 0.98 + l * 0.02;
     if (performance.now() - startWait > waitForSpeech) return null;
@@ -882,15 +909,19 @@ async function runAlwaysListening() {
         cancel: () => state !== "idle" || settings.listen_mode !== "immer" || novaWhere === "handy",
       });
       if (!blob) continue;
-      const heard = await blobToText(blob).catch((e) => { toast(`Spracherkennung: ${e}`, 8000); return ""; });
+      // Erkennen und Stimme prüfen gleichzeitig (spart Zeit)
+      const [heard, mine] = await Promise.all([
+        blobToText(blob).catch((e) => { toast(`Spracherkennung: ${e}`, 8000); return ""; }),
+        ownerVoice(blob),
+      ]);
       if (!heard) { setPhase(null); continue; }
       if ((await invoke("check_wake", { text: heard })) == null) {
         // Ohne Namen: merken. Sagt er gleich danach nur „Nova“, war das hier sein Auftrag (nichts geht verloren).
-        if (await ownerVoice(blob)) earlier = { text: heard, at: Date.now() };
+        if (mine) earlier = { text: heard, at: Date.now() };
         setPhase(null);
         continue;
       }
-      if (!(await ownerVoice(blob))) { notMe(); continue; }
+      if (!mine) { notMe(); continue; }
       // Redet er mit Nova oder nur über ihn / mit jemand anderem?
       let command = await invoke("hear", { text: heard, followup: false, lastReply: "" });
       if (command === null || command === undefined) {

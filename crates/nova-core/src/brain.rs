@@ -312,6 +312,8 @@ pub struct Brain {
     /// FreeLLMAPI (freie KIs), falls eingerichtet
     free: Option<Arc<dyn Transport>>,
     session: Mutex<Session>,
+    /// Alte Gespräche, die noch gesichert werden müssen (passiert im Hintergrund, nicht vor einer Antwort)
+    pending: std::sync::Mutex<Vec<(Vec<Value>, Vec<Value>)>>,
     computer: Option<Arc<dyn ComputerDriver>>,
     stop: Arc<AtomicBool>,
 }
@@ -320,6 +322,7 @@ const MAX_TOOL_ROUNDS: usize = 12;
 /// Eine Aufgabe am Bildschirm braucht viele kleine Schritte.
 const MAX_COMPUTER_ROUNDS: usize = 60;
 const SESSION_IDLE: Duration = Duration::from_secs(15 * 60);
+const FREE_TIMEOUT: Duration = Duration::from_secs(15);
 const SESSION_MAX_MESSAGES: usize = 60;
 
 impl Brain {
@@ -335,6 +338,7 @@ impl Brain {
             registry,
             transport,
             free: None,
+            pending: Default::default(),
             session: Mutex::new(Session {
                 messages: vec![],
                 system: vec![],
@@ -421,46 +425,50 @@ impl Brain {
     }
 
     pub async fn reset(&self) {
-        let mut session = self.session.lock().await;
-        self.consolidate_locked(&mut session).await;
+        self.consolidate().await;
     }
 
     /// Sichert Gelerntes aus dem laufenden Gespräch dauerhaft (vor dem Beenden oder nach langer Pause) und beginnt
-    /// danach ein neues Gespräch.
+    /// danach ein neues Gespräch. Das Gespräch ist sofort frei; das Sichern läuft ohne Sperre.
     pub async fn consolidate(&self) {
-        let mut session = self.session.lock().await;
-        self.consolidate_locked(&mut session).await;
-    }
-
-    /// Wie `consolidate`, aber nur nach `idle` ohne Aktivität. Für den Hintergrund-Takt.
-    pub async fn consolidate_if_idle(&self, idle: Duration) {
-        let Ok(mut session) = self.session.try_lock() else {
-            return;
+        let taken = {
+            let mut session = self.session.lock().await;
+            Self::take_session(&mut session)
         };
-        if session.messages.is_empty() || session.last_activity.is_some_and(|t| t.elapsed() < idle)
-        {
-            return;
+        if let Some(t) = taken {
+            self.pending.lock().unwrap_or_else(|e| e.into_inner()).push(t);
         }
-        self.consolidate_locked(&mut session).await;
+        self.run_pending().await;
     }
 
-    async fn consolidate_locked(&self, session: &mut Session) {
-        if session.messages.len() >= 2
-            && session
-                .messages
-                .last()
-                .is_some_and(|m| m["role"] == "assistant")
-        {
+    /// Wie `consolidate`, aber nur nach `idle` ohne Aktivität. Für den Hintergrund-Takt. Sichert auch Gespräche,
+    /// die eine neue Frage beiseitegelegt hat.
+    pub async fn consolidate_if_idle(&self, idle: Duration) {
+        if let Ok(mut session) = self.session.try_lock() {
+            if !session.messages.is_empty() && session.last_activity.is_none_or(|t| t.elapsed() >= idle) {
+                if let Some(t) = Self::take_session(&mut session) {
+                    self.pending.lock().unwrap_or_else(|e| e.into_inner()).push(t);
+                }
+            }
+        }
+        self.run_pending().await;
+    }
+
+    /// Nimmt das Gespräch aus der Sitzung (die ist danach leer). Some, wenn es etwas zu sichern gibt.
+    fn take_session(session: &mut Session) -> Option<(Vec<Value>, Vec<Value>)> {
+        let messages = std::mem::take(&mut session.messages);
+        (messages.len() >= 2 && messages.last().is_some_and(|m| m["role"] == "assistant"))
+            .then(|| (messages, session.system.clone()))
+    }
+
+    async fn run_pending(&self) {
+        loop {
+            let next = self.pending.lock().unwrap_or_else(|e| e.into_inner()).pop();
+            let Some((mut messages, system)) = next else { break };
             let s = self.settings();
-            let mut messages = std::mem::take(&mut session.messages);
-            messages.push(
-                json!({"role": "user", "content": CONSOLIDATE.replace("{name}", &s.user_name)}),
-            );
-            let system = session.system.clone();
-            self.stop.store(false, Ordering::SeqCst);
+            messages.push(json!({"role": "user", "content": CONSOLIDATE.replace("{name}", &s.user_name)}));
             let _ = self.run_loop(&s, &mut messages, &system).await;
         }
-        session.messages.clear();
     }
 
     /// Fasst ein abgeschlossenes Gespräch aus dem Protokoll (PC und Handy) knapp zusammen und legt es
@@ -554,7 +562,10 @@ impl Brain {
             .is_none_or(|t| t.elapsed() > SESSION_IDLE);
         if !session.messages.is_empty() && (stale || session.messages.len() > SESSION_MAX_MESSAGES)
         {
-            self.consolidate_locked(&mut session).await;
+            // Nicht jetzt sichern (das würde die Antwort aufhalten), sondern gleich im Hintergrund
+            if let Some(t) = Self::take_session(&mut session) {
+                self.pending.lock().unwrap_or_else(|e| e.into_inner()).push(t);
+            }
         }
         if session.messages.is_empty() {
             // Neues Gespräch statt alten Verlauf zu kürzen: der Verlauf wird nur angehängt, nie verändert.
@@ -734,7 +745,14 @@ impl Brain {
             }
             if use_free {
                 let free = self.free.as_ref().expect("free");
-                match free.send(&s.freellm_key, None, &self.free_body(messages, system)).await {
+                // Freie KIs dürfen nicht lange warten lassen: nach 15 s übernimmt Claude
+                let sent = tokio::time::timeout(
+                    FREE_TIMEOUT,
+                    free.send(&s.freellm_key, None, &self.free_body(messages, system)),
+                )
+                .await
+                .unwrap_or_else(|_| Err(ApiError::Connection("zu langsam".into())));
+                match sent {
                     Ok(r) => {
                         let blocks: Vec<Value> = r["content"]
                             .as_array()

@@ -42,6 +42,15 @@ fn explain(status: u16, body: &str) -> String {
     }
 }
 
+/// Schnellstes ElevenLabs-Modell: Flash v2.5 antwortet in einem Bruchteil der Zeit und kostet nur halb so viele
+/// Credits. Das alte Standardmodell wird deshalb automatisch ersetzt.
+fn tts_model(m: &str) -> &str {
+    match m {
+        "" | "eleven_multilingual_v2" => "eleven_flash_v2_5",
+        other => other,
+    }
+}
+
 /// Gibt MP3-Bytes zurück.
 pub async fn speak(settings: &Settings, text: &str) -> anyhow::Result<Vec<u8>> {
     anyhow::ensure!(
@@ -52,7 +61,7 @@ pub async fn speak(settings: &Settings, text: &str) -> anyhow::Result<Vec<u8>> {
         .post(format!("{TTS_URL}/{}", settings.elevenlabs_voice_id))
         .query(&[("output_format", "mp3_44100_128")])
         .header("xi-api-key", &settings.elevenlabs_api_key)
-        .json(&serde_json::json!({"text": text, "model_id": settings.elevenlabs_model}))
+        .json(&serde_json::json!({"text": text, "model_id": tts_model(&settings.elevenlabs_model)}))
         .send()
         .await?;
     let status = resp.status().as_u16();
