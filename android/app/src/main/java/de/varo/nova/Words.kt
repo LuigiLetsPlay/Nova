@@ -4,6 +4,23 @@ import java.text.Normalizer
 
 /** Weckwort und „Nova switch PC/Handy“ – erkannt ohne Claude, kostet nichts. (Wie am PC.) */
 object Words {
+    private val APPS = mapOf(
+        "insta" to "instagram", "instagram" to "instagram", "whatsapp" to "whatsapp", "whats app" to "whatsapp",
+        "tiktok" to "tiktok", "tik tok" to "tiktok", "youtube" to "youtube", "spotify" to "spotify",
+        "snapchat" to "snapchat", "snap" to "snapchat", "telegram" to "telegram", "discord" to "discord",
+        "chrome" to "chrome", "kamera" to "kamera", "galerie" to "galerie", "netflix" to "netflix",
+        "twitch" to "twitch", "maps" to "maps", "google maps" to "maps", "chatgpt" to "chatgpt",
+    )
+
+    /** „Öffne Insta“, „Geh in mein WhatsApp“: Name der App, sonst null (dann denkt die KI). */
+    fun openApp(text: String): String? {
+        val l = text.lowercase().replace(Regex("[^\\p{L}\\p{N} ]"), " ").replace(Regex("\\s+"), " ").trim()
+        val m = Regex("^(?:bitte )?(?:öffne|öffnen|starte|start|mach|geh|gehe|geh mal|gehe mal|öffne mal|mach mal|zeig mir)" +
+            "(?: mal)?(?: bitte)?(?: in| auf)?(?: mein| meine| meinen| das| die| den)? (.+?)(?: auf| an| bitte| mal)*$").find(l) ?: return null
+        if (Regex("\\b(pc|computer|rechner)\\b").containsMatchIn(l)) return null
+        return APPS[m.groupValues[1].removeSuffix(" app").trim()]
+    }
+
     /** Geht es um etwas am Handy (Apps, Nachrichten)? Das macht Nova am Handy selbst. */
     fun isPhoneTask(text: String): Boolean {
         val l = text.lowercase()

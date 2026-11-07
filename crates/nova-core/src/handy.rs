@@ -310,6 +310,10 @@ impl Plugin for HandyPlugin {
                 (self.on_switch)(Device::Handy);
                 Ok(r)
             }
+            // Ein Auftrag vom Handy zieht Nova nie von dort weg: nur er selbst sagt „switch PC“.
+            ("geraet_wechseln", _) if crate::handyfern::PHONE_ASKING.load(std::sync::atomic::Ordering::SeqCst) => Err(
+                ToolError::new("Nova bleibt auf dem Handy, bis er selbst „switch PC“ sagt. Erledige es ohne Wechsel."),
+            ),
             ("geraet_wechseln", Some(_)) => {
                 self.handy.go_pc().await;
                 (self.on_switch)(Device::Pc);

@@ -52,4 +52,13 @@ class WordsTest {
         listOf("Geh mal in mein Insta", "Schau in WhatsApp nach", "Schreib Luigi eine Nachricht").forEach { assertTrue(it, Words.isPhoneTask(it)) }
         listOf("Öffne Spotify am PC", "Programmier mir ein Skript").forEach { assertFalse(it, Words.isPhoneTask(it)) }
     }
+
+    @Test
+    fun opensAppsDirectly() {
+        assertEquals("instagram", Words.openApp("Geh mal in mein Insta"))
+        assertEquals("whatsapp", Words.openApp("Öffne WhatsApp"))
+        assertEquals("instagram", Words.openApp("öffne bitte Instagram."))
+        assertNull(Words.openApp("Öffne Spotify am PC"))
+        assertNull(Words.openApp("Geh in Insta und schreib Luigi"))
+    }
 }

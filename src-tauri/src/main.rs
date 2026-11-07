@@ -301,12 +301,12 @@ async fn switch_to(app: &tauri::AppHandle, device: Device) -> String {
     }
 }
 
-/// Nach „switch Handy“: Meldet die App nicht innerhalb einer Minute, dass Nova dort angekommen ist, kommt er an
+/// Nach „switch Handy“: Meldet die App nicht innerhalb von drei Minuten, dass Nova dort angekommen ist, kommt er an
 /// den PC zurück und sagt, woran es liegen kann. So ist Nova nie „nirgends“.
 fn watch_arrival(app: tauri::AppHandle) {
     let started = std::time::Instant::now();
     tauri::async_runtime::spawn(async move {
-        for _ in 0..60 {
+        for _ in 0..180 {
             tokio::time::sleep(std::time::Duration::from_secs(1)).await;
             let state = app.state::<AppState>();
             if state.handy.device() != Device::Handy || state.link.arrived_since(started) {

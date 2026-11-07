@@ -281,7 +281,7 @@ class PcLink(private val context: Context, private val prefs: Prefs, private val
 
     /** Auftrag an Nova am PC (dort mit allen PC-Werkzeugen). */
     /** Freie KIs des PCs (FreeLLMAPI) im Claude-Format, damit das Handy nicht die bezahlte API braucht. */
-    fun ki(body: JSONObject, viaInternet: Boolean = true): JSONObject = call("POST", "/ki", body, timeoutMs = 60_000, viaInternet = viaInternet)
+    fun ki(body: JSONObject, viaInternet: Boolean = true): JSONObject = call("POST", "/ki", body, timeoutMs = 40_000, viaInternet = viaInternet)
 
     fun task(text: String): String =
         call("POST", "/auftrag", JSONObject().put("text", text), timeoutMs = 180_000).optString("antwort")

@@ -675,6 +675,9 @@ class NovaService : Service() {
         }
     }
 
+    /** Sein letzter Satz (nur er darf Nova auf den PC schicken) */
+    @Volatile private var lastOwnerText = ""
+
     /** Auftrag, für den Nova gefragt hat, ob die bezahlte API okay ist */
     @Volatile private var pendingPaid: String? = null
 
@@ -712,6 +715,14 @@ class NovaService : Service() {
             Words.Target.PC -> return goToPc()
             Words.Target.HANDY -> return speak("Ich bin doch schon hier.")
             null -> {}
+        }
+        lastOwnerText = text
+        // „Öffne Insta“: sofort selbst erledigen, ohne KI (geht immer, auch ohne Internet)
+        Words.openApp(text)?.let { app ->
+            log("Öffne App direkt: $app")
+            val r = tools().first { it.name == "app_oeffnen" }.run(JSONObject().put("name", app))
+            speak(if (r.startsWith("Geöffnet: ")) "Okay, ${r.removePrefix("Geöffnet: ")} ist offen." else r)
+            return
         }
         bubble.say("„$text“", 3000)
         setMood(Mood.THINKING)
@@ -903,7 +914,10 @@ class NovaService : Service() {
                 }
             }
         },
-        Tool("zum_pc_wechseln", "Zieht nach dieser Antwort auf den PC um (wie „Nova switch PC“).", JSONObject(), emptyList()) {
+        Tool("zum_pc_wechseln", "Zieht nach dieser Antwort auf den PC um – NUR wenn er selbst gerade gesagt hat, dass du auf den PC sollst.", JSONObject(), emptyList()) {
+            // Einmal Handy, immer Handy: nur wenn er es selbst gerade gesagt hat
+            if (!Regex("\\b(pc|computer|rechner)\\b").containsMatchIn(lastOwnerText.lowercase()))
+                return@Tool "Nicht erlaubt: Du bleibst auf dem Handy, bis er selbst „switch PC“ sagt. Erledige es hier."
             switchAfterReply = true
             "Wechsel passiert direkt nach deiner Antwort. Sag nur kurz Tschüss."
         },

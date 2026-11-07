@@ -653,6 +653,10 @@ impl Link {
             return fail(401, "Nicht gekoppelt. Verbinde das Handy neu.");
         }
         *self.last_seen.lock().unwrap_or_else(|e| e.into_inner()) = Some(Instant::now());
+        // Nur ein Handy, auf dem Nova lebt, denkt und arbeitet: dann ist er dort angekommen (nicht zurückholen)
+        if matches!(path, "/ki" | "/auftrag" | "/werkzeug" | "/sync") {
+            *self.arrived.lock().unwrap_or_else(|e| e.into_inner()) = Some(Instant::now());
+        }
         let ort = |d: Device| if d == Device::Handy { "handy" } else { "pc" };
         match (method, path) {
             ("GET", "/status") => {
