@@ -112,7 +112,7 @@ impl Plugin for PcPlugin {
                  diesem Gespräch.",
                 json!({
                     "bestaetigt": {"type": "boolean", "description": "true nur, wenn der Nutzer es eben bestätigt hat"},
-                    "verzoegerung_sekunden": {"type": "integer"},
+                    "verzoegerung_sekunden": {"type": "integer", "description": "Standard 30; nur auf seinen Wunsch länger"},
                     "abbrechen": {"type": "boolean"}
                 }),
                 &["bestaetigt"],
@@ -177,7 +177,7 @@ impl Plugin for PcPlugin {
                     ));
                 }
                 let delay = arg_i64(args, "verzoegerung_sekunden")
-                    .unwrap_or(60)
+                    .unwrap_or(30)
                     .clamp(0, 86_400);
                 if windows {
                     self.system

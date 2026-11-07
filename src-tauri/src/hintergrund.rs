@@ -15,8 +15,8 @@ use std::sync::atomic::{AtomicI64, Ordering};
 static MOUSE_OK_UNTIL: AtomicI64 = AtomicI64::new(0);
 
 pub const BLOCKED: &str = "Gesperrt: Er zockt gerade (Spiel im Vollbild vorne), Maus und Tastatur gehören ihm. \
-    Nimm die Hintergrund-Werkzeuge (fenster_elemente + element_bedienen, fenster_tippen), gib Handy-Sachen ans Handy \
-    (handy_steuern) oder frag ihn, ob du kurz die Maus haben darfst (dann maus_erlauben).";
+    Nimm die Hintergrund-Werkzeuge (fenster_elemente + element_bedienen, fenster_tippen), schreib in den Stream-Chat mit \
+    stream_chat_schreiben, gib Handy-Sachen ans Handy (handy_steuern) oder frag ihn, ob du kurz die Maus haben darfst (dann maus_erlauben).";
 
 fn now() -> i64 {
     chrono::Utc::now().timestamp()
@@ -105,7 +105,10 @@ impl Plugin for HintergrundPlugin {
         match imp::gaming() {
             Some(game) if now() >= MOUSE_OK_UNTIL.load(Ordering::SeqCst) => format!(
                 "Er zockt gerade ({game} im Vollbild). Maus und Tastatur NICHT nehmen (computer ist gesperrt). Am PC: \
-                 fenster_elemente/element_bedienen/fenster_tippen (im Hintergrund), Nachrichten/Handy-Sachen: handy_steuern."
+                 fenster_elemente/element_bedienen/fenster_tippen (im Hintergrund). Schreiben ohne Maus: Stream-Chat \
+                 (Twitch/YouTube, auch Citrus-Bot-Befehle) mit stream_chat_schreiben; Discord-Server-Kanal mit dem Nova-Bot; \
+                 Discord als er: erst fenster_tippen an Discord (Text, dann taste enter) und mit fenster_elemente prüfen, \
+                 klappt das nicht, handy_steuern (Discord-App am Handy). Erst wenn beides nicht geht, nach der Maus fragen."
             ),
             _ => String::new(),
         }

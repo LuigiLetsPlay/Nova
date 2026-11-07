@@ -583,12 +583,12 @@ impl ObsPlugin {
             .ok_or_else(|| ToolError::new("YouTube-Anmeldung abgelaufen. Nochmal stream_konto_verbinden."))
     }
 
-    async fn youtube_set(&self, title: &str, description: Option<&str>) -> Result<String, ToolError> {
-        let token = self.youtube_token().await?;
+    /// Der laufende oder als Nächstes geplante Livestream auf YouTube.
+    async fn youtube_broadcast(&self, token: &str) -> Result<Value, ToolError> {
         let list: Value = self
             .client
             .get("https://www.googleapis.com/youtube/v3/liveBroadcasts?part=snippet,status&mine=true&broadcastType=all&maxResults=20")
-            .bearer_auth(&token)
+            .bearer_auth(token)
             .send()
             .await
             .map_err(|e| ToolError::new(e.to_string()))?
@@ -605,6 +605,12 @@ impl ObsPlugin {
             .ok_or_else(|| {
                 ToolError::new("Auf YouTube ist kein Livestream angelegt oder geplant. In YouTube Studio einmal „Live gehen“ öffnen, dann nochmal.")
             })?;
+        Ok(pick.clone())
+    }
+
+    async fn youtube_set(&self, title: &str, description: Option<&str>) -> Result<String, ToolError> {
+        let token = self.youtube_token().await?;
+        let pick = self.youtube_broadcast(&token).await?;
         let mut snippet = json!({
             "title": cut(title, 100),
             "description": description.map(|d| cut(d, 5000)).unwrap_or_else(|| pick["snippet"]["description"].as_str().unwrap_or_default().to_string()),
@@ -628,6 +634,54 @@ impl ObsPlugin {
         Ok(format!("YouTube: Titel{} gesetzt.", if description.is_some() { " und Beschreibung" } else { "" }))
     }
 
+    // ---------- Chat (als er, ohne Maus) ----------
+
+    async fn twitch_chat(&self, text: &str) -> Result<String, ToolError> {
+        if self.cfg().twitch_token.is_empty() {
+            return Err(ToolError::new("Twitch ist nicht verbunden. Erst stream_konto_verbinden mit plattform twitch."));
+        }
+        let me = self.twitch(reqwest::Method::GET, "users", None).await?;
+        let id = me["data"][0]["id"].as_str().ok_or_else(|| ToolError::new("Twitch-Konto nicht gefunden"))?.to_string();
+        let body = json!({"broadcaster_id": id, "sender_id": id, "message": cut(text, 500)});
+        let r = self.twitch(reqwest::Method::POST, "chat/messages", Some(body)).await.map_err(|e| {
+            if e.0.contains("401") || e.0.contains("403") {
+                ToolError::new(format!(
+                    "{} Vermutlich fehlt das Recht zum Schreiben (ältere Anmeldung): einmal neu stream_konto_verbinden mit plattform twitch.",
+                    e.0
+                ))
+            } else {
+                e
+            }
+        })?;
+        let d = &r["data"][0];
+        if d["is_sent"] == false {
+            return Err(ToolError::new(format!(
+                "Twitch hat die Nachricht nicht angenommen: {}",
+                d["drop_reason"]["message"].as_str().unwrap_or("unbekannt")
+            )));
+        }
+        Ok("Im Twitch-Chat gepostet.".into())
+    }
+
+    async fn youtube_chat(&self, text: &str) -> Result<String, ToolError> {
+        let token = self.youtube_token().await?;
+        let b = self.youtube_broadcast(&token).await?;
+        let chat = b["snippet"]["liveChatId"].as_str().ok_or_else(|| ToolError::new("Dieser YouTube-Stream hat keinen Live-Chat."))?;
+        let resp = self
+            .client
+            .post("https://www.googleapis.com/youtube/v3/liveChat/messages?part=snippet")
+            .bearer_auth(&token)
+            .json(&json!({"snippet": {"liveChatId": chat, "type": "textMessageEvent", "textMessageDetails": {"messageText": cut(text, 200)}}}))
+            .send()
+            .await
+            .map_err(|e| ToolError::new(e.to_string()))?;
+        if !resp.status().is_success() {
+            let t = resp.text().await.unwrap_or_default();
+            return Err(ToolError::new(format!("YouTube-Chat: {}", cut(&t, 300))));
+        }
+        Ok("Im YouTube-Chat gepostet.".into())
+    }
+
     // ---------- Anmelden per Code (Device Flow) ----------
 
     async fn connect_account(&self, platform: &str) -> Result<String, ToolError> {
@@ -644,7 +698,7 @@ impl ObsPlugin {
                 (
                     "https://id.twitch.tv/oauth2/device",
                     "https://id.twitch.tv/oauth2/token",
-                    vec![("client_id", c.twitch_client_id.clone()), ("scopes", "channel:manage:broadcast".into())],
+                    vec![("client_id", c.twitch_client_id.clone()), ("scopes", "channel:manage:broadcast user:write:chat".into())],
                     None,
                 )
             }
@@ -813,6 +867,19 @@ impl Plugin for ObsPlugin {
                 &["plattform"],
             ),
             tool(
+                "stream_chat_schreiben",
+                "Schreibt in seinem Namen in den Stream-Chat (Twitch und/oder YouTube) – über die Schnittstelle, ohne Maus \
+                 und ohne sein Spiel zu stören. Z. B. „schreib den Discord-Link in den Chat“. Nur auf seinen Wunsch. \
+                 Auch für seinen Citrus Bot (CitrusTools, Pro): der reagiert auf Chat-Befehle von ihm (Giveaways, Umfragen, \
+                 Timer, eigene Befehle) – Befehl einfach als text schicken. Welche Befehle es gibt, steht in seinem \
+                 CitrusTools-Dashboard; frag ihn und merk sie dir.",
+                json!({
+                    "text": {"type": "string"},
+                    "plattform": {"type": "string", "enum": ["twitch", "youtube", "beide"], "description": "Standard: wo er streamt"}
+                }),
+                &["text"],
+            ),
+            tool(
                 "hype_spiele",
                 "Was auf Twitch gerade am meisten geschaut wird (Top-Spiele mit Zuschauerzahlen). Für „was ist gerade im Hype?“; \
                  für News dazu internet_suchen.",
@@ -908,6 +975,28 @@ impl Plugin for ObsPlugin {
                 Ok(out.join(" "))
             }
             "stream_konto_verbinden" => self.connect_account(arg_str(args, "plattform").unwrap_or_default()).await,
+            "stream_chat_schreiben" => {
+                let text = arg_str(args, "text").ok_or_else(|| ToolError::new("text fehlt"))?;
+                let p = arg_str(args, "plattform").map(str::to_lowercase).unwrap_or_else(|| self.cfg().plattform.to_lowercase());
+                let (mut ok, mut errors) = (vec![], vec![]);
+                if p.contains("twitch") || p == "beide" {
+                    match self.twitch_chat(text).await {
+                        Ok(m) => ok.push(m),
+                        Err(e) => errors.push(e.0),
+                    }
+                }
+                if p.contains("youtube") || p == "beide" {
+                    match self.youtube_chat(text).await {
+                        Ok(m) => ok.push(m),
+                        Err(e) => errors.push(e.0),
+                    }
+                }
+                if ok.is_empty() {
+                    return Err(ToolError::new(errors.join(" ")));
+                }
+                ok.extend(errors);
+                Ok(ok.join(" "))
+            }
             "hype_spiele" => {
                 if self.cfg().twitch_refresh.is_empty() {
                     return Err(ToolError::new(
@@ -1081,5 +1170,7 @@ mod tests {
         let e = p.handle_async("stream_info_setzen", &json!({"titel": "Test"})).await.unwrap_err().0;
         assert!(e.contains("Twitch ist nicht verbunden") && e.contains("YouTube ist nicht verbunden") && e.contains("anzeigen"), "{e}");
         assert!(p.handle_async("stream_konto_verbinden", &json!({"plattform": "twitch"})).await.unwrap_err().0.contains("Client-ID"));
+        let e = p.handle_async("stream_chat_schreiben", &json!({"text": "discord.gg/x"})).await.unwrap_err().0;
+        assert!(e.contains("Twitch ist nicht verbunden") && e.contains("YouTube ist nicht verbunden"), "{e}");
     }
 }
