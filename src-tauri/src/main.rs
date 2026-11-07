@@ -113,8 +113,8 @@ impl LinkHost for PhoneHost {
         let _ = self.app.emit("nova-notice", Notice { kind: "handy".into(), text: text.to_string() });
     }
 
-    fn pair_request(&self, device: &str) {
-        let _ = self.app.emit("nova-pair-request", device.to_string());
+    fn pair_request(&self, device: &str, pruefzahl: &str) {
+        let _ = self.app.emit("nova-pair-request", serde_json::json!({"geraet": device, "zahl": pruefzahl}));
     }
 }
 
@@ -175,6 +175,26 @@ fn pc_setup(state: State<'_, AppState>) -> CmdResult<()> {
 #[tauri::command]
 fn pair_phone(state: State<'_, AppState>) -> String {
     state.link.start_pairing()
+}
+
+/// Novas Wache: letzte Warnungen, gesperrte IPs, Sicherheitssperre (für die Einstellungen).
+#[tauri::command]
+fn security_status() -> serde_json::Value {
+    nova_core::wache::wache().status(30)
+}
+
+/// Sicherheitssperre aufheben – geht absichtlich nur hier, mit einem Klick in der PC-Oberfläche.
+#[tauri::command]
+fn security_unlock() -> serde_json::Value {
+    nova_core::wache::wache().unlock();
+    nova_core::wache::wache().status(30)
+}
+
+/// Sicherheitssperre per Knopf einschalten.
+#[tauri::command]
+fn security_lock() -> serde_json::Value {
+    nova_core::wache::wache().lockdown("am PC eingeschaltet");
+    nova_core::wache::wache().status(30)
 }
 
 /// Er erlaubt (oder nicht), dass sich das Handy ohne Code koppelt.
@@ -771,6 +791,23 @@ fn main() {
             pcsetup::end_other_instances();
             let data_dir = app.path().app_data_dir()?;
             std::fs::create_dir_all(&data_dir)?;
+            // Die Wache zuerst: Sie läuft immer und lässt sich nicht abschalten. Zweiter Anker in einem anderen
+            // Ordner (Local statt Roaming), damit ein gelöschtes Protokoll auffällt.
+            let wache = nova_core::wache::wache();
+            let anchor2 = app.path().app_local_data_dir().ok().map(|d| d.join("wache-anker.json"));
+            wache.init(&data_dir.join("wache"), anchor2.as_deref());
+            let alarm_app = app.handle().clone();
+            wache.set_alarm(Arc::new(move |text: &str| {
+                let _ = alarm_app.emit("nova-notice", Notice { kind: "sicherheit".into(), text: text.to_string() });
+                // Auch aufs Handy (über WLAN oder die Fernverbindung)
+                let (app, text) = (alarm_app.clone(), text.to_string());
+                tauri::async_runtime::spawn(async move {
+                    if let Some(state) = app.try_state::<AppState>() {
+                        state.link.push_notice(&text);
+                    }
+                });
+            }));
+            wache.start_watch();
             // Kostenlose Stimme und Spracherkennung als Ersatz für ElevenLabs bereitlegen (einmalig im Hintergrund)
             nova_core::freistimme::set_dir(&data_dir);
             nova_core::freistimme::ensure_installed();
@@ -882,6 +919,7 @@ fn main() {
             registry.register(Arc::new(desktop::DesktopPlugin { monitor: monitor.clone() }))?;
             // Im Hintergrund steuern, ohne ihm beim Zocken die Maus wegzunehmen
             registry.register(Arc::new(hintergrund::HintergrundPlugin))?;
+            registry.register(Arc::new(nova_core::wache::SicherheitPlugin))?;
             // Stream-Assistent: OBS, VTube Studio, Stream-Titel (ohne Maus)
             registry.register(Arc::new(nova_core::tools::obs::ObsPlugin::new(
                 settings.clone(),
@@ -982,6 +1020,9 @@ fn main() {
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
+            security_status,
+            security_unlock,
+            security_lock,
             ask,
             greet,
             new_conversation,

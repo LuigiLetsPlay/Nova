@@ -13,10 +13,12 @@ pub mod link;
 pub mod memory;
 pub mod relay;
 pub mod scheduler;
+pub mod schutz;
 pub mod settings;
 pub mod tools;
 pub mod voice;
 pub mod voiceprint;
+pub mod wache;
 pub mod wakeword;
 
 pub use brain::Brain;

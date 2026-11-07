@@ -451,7 +451,30 @@ impl crate::tools::Plugin for StimmePlugin {
                 let user = self.settings.read().map(|s| s.user_name.clone()).unwrap_or_default();
                 let n = arg("name");
                 let me = n.trim().eq_ignore_ascii_case(user.trim()) || ["ich", "er selbst", "chef"].contains(&n.trim().to_lowercase().as_str());
-                let r = if me { self.voices.claim_owner() } else { self.voices.assign(&n) };
+                if !me {
+                    return self.voices.assign(&n).map_err(crate::tools::ToolError::new);
+                }
+                // Eine fremde Stimme sagt „ich bin er“: das ist der klassische Trick, um an Nova zu kommen.
+                // Darum begrenzt, protokolliert und bei zu anderer Stimme Alarm.
+                use crate::wache::{wache, Stufe};
+                static CLAIMS: std::sync::Mutex<Vec<std::time::Instant>> = std::sync::Mutex::new(Vec::new());
+                let recent = {
+                    let mut c = CLAIMS.lock().unwrap_or_else(|e| e.into_inner());
+                    c.retain(|t| t.elapsed() < std::time::Duration::from_secs(3600));
+                    c.push(std::time::Instant::now());
+                    c.len()
+                };
+                if recent > 3 {
+                    wache().melden(Stufe::Hoch, "stimme_ausgegeben", "fremde Stimme am Mikrofon", &format!("Eine fremde Stimme hat in einer Stunde {recent}-mal behauptet, {user} zu sein. Ich glaube es nicht mehr."));
+                    return Err(crate::tools::ToolError::new(
+                        "Zu viele Versuche. Ich übernehme keine Stimme mehr als seine; er soll sie in den Einstellungen neu einlernen.",
+                    ));
+                }
+                let r = self.voices.claim_owner();
+                match &r {
+                    Ok(_) => wache().melden(Stufe::Mittel, "stimme_dazugelernt", "Mikrofon", &format!("Eine zunächst fremde Stimme hat gesagt, {user} zu sein, und klang ähnlich genug – als seine Stimme dazugelernt. Falls du das nicht warst: Stimme neu einlernen.")),
+                    Err(_) => wache().melden(Stufe::Hoch, "stimme_ausgegeben", "fremde Stimme am Mikrofon", &format!("Jemand mit fremder Stimme hat behauptet, {user} zu sein. Abgelehnt.")),
+                }
                 return r.map_err(crate::tools::ToolError::new);
             }
             "person_merken" => {

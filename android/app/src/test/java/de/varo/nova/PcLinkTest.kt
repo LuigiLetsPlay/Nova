@@ -22,4 +22,10 @@ class PcLinkTest {
         val key = RelayCrypto.pairingKey(RelayCrypto.sharedSecret(own, pcPub), "123456")
         assertEquals("ae0c02dd377ce98d21bd520d8929e0e79850e1871ec71a41b4dfacbe6ae3652f", hex(key))
     }
+
+    /** Prüfzahl beim Koppeln ohne Code: gleich wie am PC (link.rs pruefzahl_same_as_app). */
+    @Test fun sameCheckNumberAsPc() {
+        val pcPub = unhex("04d65a93977caa3d1b081852ff57a79e465f1660577304baead505dd3a48589cf350185e895372df6221ea3a137557e473fddb6755f05bd507c3c533fce9c91285")
+        assertEquals("0091", RelayCrypto.pruefzahl(byteArrayOf(1, 2, 3), pcPub))
+    }
 }

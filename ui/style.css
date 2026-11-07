@@ -209,3 +209,5 @@ body.compact .settings { width: 100%; }
 .pair-ask p { margin: 0 0 8px; }
 .pair-ask button { margin-right: 8px; padding: 6px 12px; border-radius: 8px; border: 0; cursor: pointer; }
 .pair-ask button:first-of-type { background: #2f81f7; color: #fff; }
+.security-status { margin: 6px 0 12px; max-height: 180px; overflow-y: auto; }
+.security-status p { margin: 0 0 4px; }

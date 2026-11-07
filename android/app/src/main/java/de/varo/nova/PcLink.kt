@@ -134,21 +134,45 @@ class PcLink(private val context: Context, private val prefs: Prefs, private val
 
     /**
      * Ohne Code koppeln: Den PC im WLAN fragen; er klickt dort auf „Erlauben“ (oder sagt „ja“). Wartet bis zu zwei
-     * Minuten, dann normales Koppeln mit dem Code, den der PC zurückgibt. [status] meldet den Zwischenstand.
+     * Minuten. Sicher gegen Mithören und gegen jemanden, der sich dazwischenschaltet (genauso am PC, `link.rs`):
+     * erst eine Zusage sha256(eigener Schlüssel), dann kommt der PC-Schlüssel, dann wird der eigene aufgedeckt.
+     * Beide zeigen dieselbe Prüfzahl; er vergleicht sie. Die Schlüssel kommen nur verschlüsselt an dieses Handy.
      */
     fun pairAutomatically(host: String, status: (String) -> Unit) {
         val id = java.util.UUID.randomUUID().toString().replace("-", "")
         val device = "${android.os.Build.MANUFACTURER} ${android.os.Build.MODEL}".trim()
+        val own = RelayCrypto.newKeyPair()
+        val der = own.public.encoded
+        val commit = RelayCrypto.b64(RelayCrypto.sha256(der))
         val start = System.currentTimeMillis()
-        var told = false
+        var pcPub: String? = null
+        var shown = false
         while (System.currentTimeMillis() - start < 125_000) {
-            val r = Http.json("http://$host:$PORT/koppeln-anfrage", "POST",
-                body = JSONObject().put("id", id).put("geraet", device), timeoutMs = 8000)
+            val body = JSONObject().put("id", id).put("geraet", device).put("zusage", commit)
+            if (pcPub != null) body.put("pub", RelayCrypto.b64(der))
+            val r = Http.json("http://$host:$PORT/koppeln-anfrage", "POST", body = body, timeoutMs = 8000)
             when (r.optString("status")) {
-                "ok" -> return pair(host, r.getString("code"))
+                "ok" -> {
+                    val pc = pcPub ?: throw HttpException(500, "Antwort vom PC nicht lesbar")
+                    val key = RelayCrypto.pairingKey(RelayCrypto.sharedSecret(own, RelayCrypto.unb64(pc)), "ohne-code")
+                    val plain = RelayCrypto.open(key, r.optString("zu")) ?: throw HttpException(500, "Antwort vom PC nicht lesbar")
+                    return applyPairing(host, JSONObject(String(plain)))
+                }
                 "abgelehnt" -> throw HttpException(403, "Am PC abgelehnt.")
                 "abgelaufen" -> throw HttpException(408, "Am PC kam keine Antwort. Nochmal versuchen.")
-                else -> if (!told) { told = true; status("Am PC fragt Nova jetzt, ob er dein Handy verbinden darf: dort auf „Erlauben“ klicken oder „ja“ sagen.") }
+                else -> {
+                    val got = r.optString("pub")
+                    if (got.isNotEmpty()) {
+                        // Der PC darf seinen Schlüssel nicht mittendrin wechseln (sonst schaltet sich jemand dazwischen)
+                        if (pcPub != null && pcPub != got) throw HttpException(409, "Unterwegs hat sich etwas verändert. Bitte nochmal koppeln.")
+                        if (pcPub == null) { pcPub = got; continue }
+                    }
+                    if (!shown && pcPub != null) {
+                        shown = true
+                        val zahl = RelayCrypto.pruefzahl(der, RelayCrypto.unb64(pcPub!!))
+                        status("Prüfzahl: $zahl\n\nAm PC muss dieselbe Zahl stehen. Nur dann dort auf „Erlauben“ klicken. Steht da eine andere Zahl: ablehnen – dann versucht sich jemand dazwischenzuschalten.")
+                    }
+                }
             }
             Thread.sleep(2000)
         }
@@ -165,6 +189,11 @@ class PcLink(private val context: Context, private val prefs: Prefs, private val
         )
         val key = RelayCrypto.pairingKey(RelayCrypto.sharedSecret(own, RelayCrypto.unb64(outer.getString("pub"))), code.trim())
         val r = JSONObject(String(RelayCrypto.open(key, outer.getString("zu")) ?: throw HttpException(500, "Antwort vom PC nicht lesbar")))
+        applyPairing(host, r)
+    }
+
+    /** Übernimmt Schlüssel und Einstellungen aus der (entschlüsselten) Kopplungs-Antwort. */
+    private fun applyPairing(host: String, r: JSONObject) {
         prefs.pcHost = host
         prefs.pcToken = r.getString("token")
         prefs.pcName = r.optString("pc", "PC")

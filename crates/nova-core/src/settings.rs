@@ -233,17 +233,50 @@ const MASK: &str = "gespeichert";
 
 impl Settings {
     pub fn load(path: &Path) -> Self {
-        std::fs::read_to_string(path)
-            .ok()
-            .and_then(|s| serde_json::from_str(&s).ok())
-            .unwrap_or_default()
+        let raw = std::fs::read_to_string(path).ok();
+        if let Some(r) = &raw {
+            crate::wache::wache().datei_bekannt(path, r.as_bytes());
+        }
+        let mut s: Settings = raw.and_then(|s| serde_json::from_str(&s).ok()).unwrap_or_default();
+        for v in s.all_secrets() {
+            *v = crate::schutz::open_str(v);
+        }
+        s
+    }
+
+    /// Alle Schlüssel und Passwörter (werden auf der Platte verschlüsselt, siehe `schutz`).
+    pub fn all_secrets(&mut self) -> Vec<&mut String> {
+        let mut v: Vec<&mut String> = vec![
+            &mut self.anthropic_api_key,
+            &mut self.elevenlabs_api_key,
+            &mut self.azure_speech_key,
+            &mut self.discord_bot_token,
+            &mut self.handy_token,
+            &mut self.freellm_key,
+        ];
+        v.extend(self.mcp_servers.iter_mut().map(|m| &mut m.token));
+        v.extend(self.obs.secrets());
+        v
+    }
+
+    /// Alle Geheimnisse im Klartext (für die Wache: dürfen nie nach draußen gehen).
+    pub fn secret_values(&self) -> Vec<String> {
+        let mut c = self.clone();
+        c.all_secrets().into_iter().map(|v| v.trim().to_string()).filter(|v| v.len() >= 12).collect()
     }
 
     pub fn save(&self, path: &Path) -> anyhow::Result<()> {
         if let Some(parent) = path.parent() {
             std::fs::create_dir_all(parent)?;
         }
-        std::fs::write(path, serde_json::to_string_pretty(self)?)?;
+        let mut disk = self.clone();
+        for v in disk.all_secrets() {
+            *v = crate::schutz::seal_str(v);
+        }
+        let text = serde_json::to_string_pretty(&disk)?;
+        // Erst der Wache sagen, dass diese Änderung von Nova selbst kommt
+        crate::wache::wache().datei_bekannt(path, text.as_bytes());
+        std::fs::write(path, text)?;
         Ok(())
     }
 

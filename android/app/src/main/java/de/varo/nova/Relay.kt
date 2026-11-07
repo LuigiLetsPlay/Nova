@@ -48,6 +48,15 @@ object RelayCrypto {
             update("nova-koppeln:".toByteArray()); update(sharedX); update(code.toByteArray()); digest()
         }
 
+    /** Prüfzahl beim Koppeln ohne Code (genauso am PC, `link.rs` pruefzahl): vier Ziffern aus beiden Schlüsseln. */
+    fun pruefzahl(appPubDer: ByteArray, pcPoint: ByteArray): String {
+        val h = MessageDigest.getInstance("SHA-256").run { update("nova-pruefzahl:".toByteArray()); update(appPubDer); update(pcPoint); digest() }
+        val n = ((h[0].toLong() and 0xff) shl 24) or ((h[1].toLong() and 0xff) shl 16) or ((h[2].toLong() and 0xff) shl 8) or (h[3].toLong() and 0xff)
+        return "%04d".format(n % 10_000)
+    }
+
+    fun sha256(b: ByteArray): ByteArray = MessageDigest.getInstance("SHA-256").digest(b)
+
     /** Eigenes Schlüsselpaar für den Schlüsseltausch beim Koppeln (P-256). */
     fun newKeyPair(): java.security.KeyPair = java.security.KeyPairGenerator.getInstance("EC").run {
         initialize(java.security.spec.ECGenParameterSpec("secp256r1")); generateKeyPair()

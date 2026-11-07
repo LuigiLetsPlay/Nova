@@ -10,18 +10,31 @@ class Prefs(context: Context) {
     private fun str(key: String, def: String = "") = p.getString(key, def) ?: def
     private fun put(key: String, value: String) = p.edit().putString(key, value).apply()
 
+    /** Schlüssel und Kopplungs-Token liegen verschlüsselt (Android-Keystore, Schlüssel verlässt das Handy nie). */
+    private fun secret(key: String): String {
+        val raw = str(key)
+        if (raw.isEmpty()) return raw
+        if (!raw.startsWith(SecretBox.PREFIX)) {
+            // alter Klartext-Wert: gleich verschlüsselt neu ablegen
+            putSecret(key, raw)
+            return raw
+        }
+        return SecretBox.open(raw) ?: ""
+    }
+    private fun putSecret(key: String, value: String) = put(key, if (value.isEmpty()) "" else SecretBox.seal(value) ?: value)
+
     var userName: String
         get() = str("user_name", "Varo")
         set(v) = put("user_name", v)
     var anthropicKey: String
-        get() = str("anthropic_api_key")
-        set(v) = put("anthropic_api_key", v.trim())
+        get() = secret("anthropic_api_key")
+        set(v) = putSecret("anthropic_api_key", v.trim())
     var model: String
         get() = str("model", "claude-opus-5-5")
         set(v) = put("model", v)
     var elevenKey: String
-        get() = str("elevenlabs_api_key")
-        set(v) = put("elevenlabs_api_key", v.trim())
+        get() = secret("elevenlabs_api_key")
+        set(v) = putSecret("elevenlabs_api_key", v.trim())
     var voiceId: String
         get() = str("elevenlabs_voice_id", "pNInz6obpgDQGcFmaJgB")
         set(v) = put("elevenlabs_voice_id", v)
@@ -51,8 +64,8 @@ class Prefs(context: Context) {
         get() = str("pc_name", "PC")
         set(v) = put("pc_name", v)
     var pcToken: String
-        get() = str("pc_token")
-        set(v) = put("pc_token", v)
+        get() = secret("pc_token")
+        set(v) = putSecret("pc_token", v)
     var pcMac: String
         get() = str("pc_mac")
         set(v) = put("pc_mac", v.trim())
@@ -116,8 +129,8 @@ class Prefs(context: Context) {
     fun voices() = Voices({ str(it) }, { k, v -> put(k, v) })
 
     var azureKey: String
-        get() = str("azure_speech_key")
-        set(v) = put("azure_speech_key", v)
+        get() = secret("azure_speech_key")
+        set(v) = putSecret("azure_speech_key", v)
     var azureRegion: String
         get() = str("azure_speech_region", "westeurope")
         set(v) = put("azure_speech_region", v)
@@ -164,4 +177,40 @@ class Prefs(context: Context) {
     var pcKnowledge: String
         get() = str("pc_knowledge")
         set(v) = put("pc_knowledge", v)
+}
+
+/** AES-256-GCM mit einem Schlüssel im Android-Keystore (kann nicht ausgelesen oder kopiert werden). */
+object SecretBox {
+    const val PREFIX = "ks:"
+    private const val ALIAS = "nova-geheimnisse"
+
+    private fun key(): javax.crypto.SecretKey {
+        val ks = java.security.KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
+        (ks.getKey(ALIAS, null) as? javax.crypto.SecretKey)?.let { return it }
+        val gen = javax.crypto.KeyGenerator.getInstance(android.security.keystore.KeyProperties.KEY_ALGORITHM_AES, "AndroidKeyStore")
+        gen.init(
+            android.security.keystore.KeyGenParameterSpec.Builder(
+                ALIAS,
+                android.security.keystore.KeyProperties.PURPOSE_ENCRYPT or android.security.keystore.KeyProperties.PURPOSE_DECRYPT,
+            )
+                .setBlockModes(android.security.keystore.KeyProperties.BLOCK_MODE_GCM)
+                .setEncryptionPaddings(android.security.keystore.KeyProperties.ENCRYPTION_PADDING_NONE)
+                .setKeySize(256)
+                .build(),
+        )
+        return gen.generateKey()
+    }
+
+    fun seal(plain: String): String? = runCatching {
+        val c = javax.crypto.Cipher.getInstance("AES/GCM/NoPadding")
+        c.init(javax.crypto.Cipher.ENCRYPT_MODE, key())
+        PREFIX + android.util.Base64.encodeToString(c.iv + c.doFinal(plain.toByteArray()), android.util.Base64.NO_WRAP)
+    }.getOrNull()
+
+    fun open(stored: String): String? = runCatching {
+        val raw = android.util.Base64.decode(stored.removePrefix(PREFIX), android.util.Base64.NO_WRAP)
+        val c = javax.crypto.Cipher.getInstance("AES/GCM/NoPadding")
+        c.init(javax.crypto.Cipher.DECRYPT_MODE, key(), javax.crypto.spec.GCMParameterSpec(128, raw, 0, 12))
+        String(c.doFinal(raw, 12, raw.size - 12))
+    }.getOrNull()
 }

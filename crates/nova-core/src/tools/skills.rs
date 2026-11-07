@@ -134,6 +134,8 @@ impl SkillsPlugin {
             .read()
             .map(|s| s.skills_auto_approve)
             .unwrap_or(false)
+            // Ist gerade ein verdächtiger Text im Gespräch (oder die Sicherheitssperre an), muss er selbst freigeben
+            && !crate::wache::wache().strict()
     }
 
     fn create(&self, args: &Value) -> Result<String, ToolError> {

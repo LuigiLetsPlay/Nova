@@ -277,20 +277,21 @@ function toast(text, ms = 5000) {
 // Ein Handy im WLAN möchte sich koppeln (ohne Code): fragen, er sagt „ja“ oder klickt
 let pairAsk = null;
 listen("nova-pair-request", (e) => {
-  const device = e.payload || "Handy";
+  const device = (e.payload && e.payload.geraet) || "Handy";
+  const zahl = (e.payload && e.payload.zahl) || "";
   pairAsk = device;
   const card = $("#pair-ask") || Object.assign(document.createElement("div"), { id: "pair-ask" });
   card.className = "pair-ask";
   card.innerHTML = "";
   const p = document.createElement("p");
-  p.textContent = `Dein Handy „${device}“ möchte sich mit mir verbinden. Erlauben?`;
+  p.textContent = `Dein Handy „${device}“ möchte sich mit mir verbinden. Auf dem Handy muss die Prüfzahl ${zahl} stehen. Nur erlauben, wenn sie gleich ist!`;
   const yes = Object.assign(document.createElement("button"), { textContent: "Erlauben" });
   const no = Object.assign(document.createElement("button"), { textContent: "Nein" });
   yes.onclick = () => answerPair(true);
   no.onclick = () => answerPair(false);
   card.append(p, yes, no);
   document.body.append(card);
-  say(`Dein Handy möchte sich mit mir verbinden. Soll ich es erlauben?`);
+  say(`Ein Handy möchte sich mit mir verbinden. Auf dem Handy muss die Zahl ${zahl.split("").join(" ")} stehen. Stimmt das?`);
   setTimeout(() => { if (pairAsk === device) answerPair(null); }, 120000);
 });
 async function answerPair(allow) {
@@ -1057,7 +1058,7 @@ $("#composer").addEventListener("submit", (e) => {
 // Erinnerungen & eigene Gedanken -> Hinweis-Karte + Stimme
 // ---------------------------------------------------------------------------
 const noticeQueue = [];
-const NOTICE_TITLE = { termin: "Erinnerung", geburtstag: "Geburtstag", trinken: "Trinken", gedanke: "Idee", handy: "Handy" };
+const NOTICE_TITLE = { termin: "Erinnerung", geburtstag: "Geburtstag", trinken: "Trinken", gedanke: "Idee", handy: "Handy", sicherheit: "Sicherheit" };
 listen("nova-notice", (e) => { noticeQueue.push(e.payload); drainNotices(); });
 async function drainNotices() {
   if (drainNotices.running) return;
@@ -1358,6 +1359,33 @@ $("#btn-pair-phone").addEventListener("click", async () => {
   } catch (e) {
     toast(String(e));
   }
+});
+
+// Wache: Status zeigen, Sicherheitssperre an/aus (aufheben geht nur hier am PC)
+function showSecurity(st) {
+  const box = $("#security-status");
+  if (!box || !st) return;
+  box.innerHTML = "";
+  const head = document.createElement("p");
+  head.textContent = st.sperre ? "Sicherheitssperre ist AN: Handy, Fernverbindung und Koppeln sind zu." : "Alles normal. Wache aktiv.";
+  box.append(head);
+  for (const b of st.gesperrte_ips || []) {
+    const p = document.createElement("small");
+    p.textContent = `Gesperrt: ${b.ip} bis ${b.bis} – ${b.grund}`;
+    box.append(p, document.createElement("br"));
+  }
+  for (const ev of (st.ereignisse || []).slice(0, 12)) {
+    const p = document.createElement("small");
+    p.textContent = `${ev.zeit} · ${ev.stufe} · ${ev.text} (${ev.quelle})`;
+    box.append(p, document.createElement("br"));
+  }
+}
+async function loadSecurity() { try { showSecurity(await invoke("security_status")); } catch {} }
+$("#btn-settings").addEventListener("click", loadSecurity);
+$("#btn-security-lock").addEventListener("click", async () => { try { showSecurity(await invoke("security_lock")); } catch (e) { toast(String(e)); } });
+$("#btn-security-unlock").addEventListener("click", async () => {
+  if (!confirm("Sicherheitssperre wirklich aufheben?")) return;
+  try { showSecurity(await invoke("security_unlock")); toast("Sperre aufgehoben.", 4000); } catch (e) { toast(String(e)); }
 });
 
 $("#btn-pc-setup").addEventListener("click", async () => {

@@ -51,8 +51,9 @@ pub trait LinkHost: Send + Sync {
     fn calendar(&self, days: i64) -> Value;
     /// Handy-Steuerung: Etwas vom Handy ansagen (neue Nachricht, Ergebnis eines Handy-Auftrags).
     fn phone_notice(&self, _text: &str) {}
-    /// Ein Handy im WLAN möchte sich koppeln (er soll am PC erlauben oder ablehnen).
-    fn pair_request(&self, _device: &str) {}
+    /// Ein Handy im WLAN möchte sich koppeln (er soll am PC erlauben oder ablehnen). `pruefzahl` steht
+    /// gleichzeitig auf dem Handy – nur wenn beide gleich sind, ist es wirklich sein Handy.
+    fn pair_request(&self, _device: &str, _pruefzahl: &str) {}
 }
 
 /// Werkzeuge, die Nova auf dem Handy genauso benutzt wie am PC. Sie arbeiten auf demselben Gedächtnis,
@@ -84,12 +85,32 @@ struct Pairing {
 }
 
 /// Ein Handy im WLAN möchte sich ohne Code koppeln; er erlaubt es am PC mit einem Klick.
+///
+/// Ablauf (gegen Mithören und gegen einen Angreifer, der sich dazwischenschaltet):
+/// 1. Handy schickt eine *Zusage* `sha256(pubA)`, ohne den Schlüssel selbst zu zeigen.
+/// 2. PC antwortet mit seinem Schlüssel `pubB`.
+/// 3. Handy zeigt erst jetzt `pubA`; der PC prüft die Zusage.
+/// 4. Beide zeigen dieselbe Prüfzahl aus `pubA‖pubB`. Ein Angreifer dazwischen müsste seinen Schlüssel festlegen,
+///    bevor er den anderen kennt – er kann die Zahl nicht passend machen. Er vergleicht und klickt „Erlauben“.
+/// 5. Die Schlüssel gehen nur verschlüsselt an `pubA` – wer mithört oder die Anfrage-Kennung nachmacht, bekommt nichts.
 struct PairRequest {
     id: String,
     device: String,
     created: Instant,
-    /// Some(code) = erlaubt, Some("") = abgelehnt
-    answer: Option<String>,
+    /// Some(true) = erlaubt, Some(false) = abgelehnt
+    answer: Option<bool>,
+    commit: String,
+    pc_key: p256::SecretKey,
+    app_pub: Option<(p256::PublicKey, Vec<u8>)>,
+    pruefzahl: String,
+    from: Option<std::net::IpAddr>,
+}
+
+/// Prüfzahl, die PC und Handy beim Koppeln ohne Code zeigen (genauso in der App, `Relay.kt`).
+pub fn pruefzahl(app_pub_der: &[u8], pc_pub_sec1: &[u8]) -> String {
+    use sha2::{Digest, Sha256};
+    let h = Sha256::new().chain_update(b"nova-pruefzahl:").chain_update(app_pub_der).chain_update(pc_pub_sec1).finalize();
+    format!("{:04}", u32::from_be_bytes([h[0], h[1], h[2], h[3]]) % 10_000)
 }
 
 /// So lange wartet eine Kopplungs-Anfrage auf sein „Erlauben“.
@@ -250,16 +271,21 @@ impl Link {
     /// Wartende Kopplungs-Anfrage (Gerätename), falls eine da ist.
     pub fn pending_request(&self) -> Option<String> {
         let g = self.request.lock().unwrap_or_else(|e| e.into_inner());
-        g.as_ref().filter(|r| r.answer.is_none() && r.created.elapsed() < REQUEST_TTL).map(|r| r.device.clone())
+        g.as_ref()
+            .filter(|r| r.answer.is_none() && r.app_pub.is_some() && r.created.elapsed() < REQUEST_TTL)
+            .map(|r| r.device.clone())
     }
 
     /// Er hat am PC „Erlauben“ oder „Nein“ gesagt.
     pub fn answer_request(&self, allow: bool) -> bool {
-        let code = if allow { self.start_pairing() } else { String::new() };
         let mut g = self.request.lock().unwrap_or_else(|e| e.into_inner());
-        match g.as_mut().filter(|r| r.created.elapsed() < REQUEST_TTL) {
+        match g.as_mut().filter(|r| r.created.elapsed() < REQUEST_TTL && r.app_pub.is_some()) {
             Some(r) => {
-                r.answer = Some(code);
+                r.answer = Some(allow);
+                let who = r.from.map(crate::wache::wer).unwrap_or_default();
+                let text = format!("Kopplung von „{}“ {} (Prüfzahl {}).", r.device, if allow { "erlaubt" } else { "abgelehnt" }, r.pruefzahl);
+                drop(g);
+                crate::wache::wache().melden(crate::wache::Stufe::Info, "kopplung_antwort", &who, &text);
                 true
             }
             None => false,
@@ -267,29 +293,73 @@ impl Link {
     }
 
     /// Das Handy fragt (immer wieder), ob es sich koppeln darf. Beim ersten Mal fragt der PC ihn.
-    fn pair_request(&self, host: &dyn LinkHost, body: &Value) -> Response {
+    fn pair_request(&self, host: &dyn LinkHost, body: &Value, from: Option<std::net::IpAddr>) -> Response {
+        use base64::Engine;
+        use p256::pkcs8::DecodePublicKey;
+        let b64 = base64::engine::general_purpose::STANDARD;
         let id: String = body["id"].as_str().unwrap_or("").chars().filter(|c| c.is_ascii_alphanumeric()).take(40).collect();
         let device: String = body["geraet"].as_str().unwrap_or("Handy").chars().filter(|c| !c.is_control()).take(60).collect();
+        let commit = body["zusage"].as_str().unwrap_or("").trim().to_string();
         if id.len() < 8 {
             return fail(400, "Anfrage ohne Kennung");
         }
+        if commit.is_empty() {
+            return fail(400, "Bitte die neue Nova-App installieren (sicheres Koppeln mit Prüfzahl).");
+        }
         let mut g = self.request.lock().unwrap_or_else(|e| e.into_inner());
-        if let Some(r) = g.as_ref() {
-            if r.id == id {
+        if let Some(r) = g.as_mut() {
+            if r.id == id && r.commit == commit {
                 if r.created.elapsed() > REQUEST_TTL {
                     *g = None;
                     return ok(json!({"status": "abgelaufen"}));
                 }
-                return match &r.answer {
-                    None => ok(json!({"status": "wartet"})),
-                    Some(c) if c.is_empty() => {
+                let pc_pub = p256::EncodedPoint::from(r.pc_key.public_key());
+                // Schritt 3: Das Handy zeigt seinen Schlüssel – passt er zur Zusage?
+                if r.app_pub.is_none() {
+                    if let Some(der) = body["pub"].as_str().and_then(|p| b64.decode(p.trim()).ok()) {
+                        use sha2::{Digest, Sha256};
+                        let matches = b64.encode(Sha256::digest(&der)) == commit;
+                        let Some(key) = matches.then(|| p256::PublicKey::from_public_key_der(&der).ok()).flatten() else {
+                            *g = None;
+                            drop(g);
+                            if let Some(ip) = from {
+                                crate::wache::wache().fehlversuch(ip, "kopplung_manipuliert", "Beim Koppeln passte der Schlüssel nicht zur Zusage (jemand hat sich dazwischengeschaltet?).");
+                            }
+                            return fail(403, "Schlüssel passt nicht zur Zusage.");
+                        };
+                        r.pruefzahl = pruefzahl(&der, pc_pub.as_bytes());
+                        r.app_pub = Some((key, der));
+                        let (dev, zahl) = (r.device.clone(), r.pruefzahl.clone());
+                        drop(g);
+                        let who = from.map(crate::wache::wer).unwrap_or_else(|| "unbekannt".into());
+                        crate::wache::wache().melden(
+                            crate::wache::Stufe::Info,
+                            "kopplung_anfrage",
+                            &who,
+                            &format!("Gerät „{dev}“ möchte sich koppeln (Prüfzahl {zahl})."),
+                        );
+                        host.pair_request(&dev, &zahl);
+                        return ok(json!({"status": "wartet", "pub": b64.encode(pc_pub.as_bytes())}));
+                    }
+                    return ok(json!({"status": "wartet", "pub": b64.encode(pc_pub.as_bytes())}));
+                }
+                return match r.answer {
+                    None => ok(json!({"status": "wartet", "pub": b64.encode(pc_pub.as_bytes())})),
+                    Some(false) => {
                         *g = None;
                         ok(json!({"status": "abgelehnt"}))
                     }
-                    Some(c) => {
-                        let c = c.clone();
+                    Some(true) => {
+                        let (app_pub, _) = r.app_pub.clone().expect("oben geprüft");
+                        let shared = p256::ecdh::diffie_hellman(r.pc_key.to_nonzero_scalar(), app_pub.as_affine());
+                        let key = pairing_key(shared.raw_secret_bytes(), "ohne-code");
+                        let device = r.device.clone();
                         *g = None;
-                        ok(json!({"status": "ok", "code": c}))
+                        drop(g);
+                        match self.pair_payload(&device, from) {
+                            Ok(payload) => ok(json!({"status": "ok", "zu": crate::relay::seal(&key, payload.to_string().as_bytes())})),
+                            Err(e) => e,
+                        }
                     }
                 };
             }
@@ -297,10 +367,20 @@ impl Link {
                 return fail(429, "Es wartet schon eine andere Kopplungs-Anfrage.");
             }
         }
-        *g = Some(PairRequest { id, device: device.clone(), created: Instant::now(), answer: None });
-        drop(g);
-        host.pair_request(&device);
-        ok(json!({"status": "wartet"}))
+        let pc_key = p256::SecretKey::random(&mut p256::elliptic_curve::rand_core::OsRng);
+        let pc_pub = p256::EncodedPoint::from(pc_key.public_key());
+        *g = Some(PairRequest {
+            id,
+            device,
+            created: Instant::now(),
+            answer: None,
+            commit,
+            pc_key,
+            app_pub: None,
+            pruefzahl: String::new(),
+            from,
+        });
+        ok(json!({"status": "wartet", "pub": b64.encode(pc_pub.as_bytes())}))
     }
 
     /// Was Nova am Handy zuletzt besprochen hat (kommt beim „switch PC“ mit), solange es frisch ist.
@@ -321,7 +401,7 @@ impl Link {
         !token.is_empty() && same(given, &token)
     }
 
-    fn pair(&self, body: &Value) -> Response {
+    fn pair(&self, body: &Value, from: Option<std::net::IpAddr>) -> Response {
         let code = body["code"].as_str().unwrap_or("").trim().to_string();
         // Öffentlicher Schlüssel der App (für den Schlüsseltausch). Alte Apps schicken keinen.
         use base64::Engine;
@@ -345,6 +425,9 @@ impl Link {
             }
             if !same(&code, &p.code) {
                 p.tries += 1;
+                if let Some(ip) = from {
+                    crate::wache::wache().fehlversuch(ip, "falscher_code", "Falscher Kopplungscode (jemand rät?).");
+                }
                 if p.tries >= MAX_TRIES {
                     *guard = None;
                     return fail(403, "Zu viele falsche Versuche. Lass dir am PC einen neuen Code geben.");
@@ -353,15 +436,39 @@ impl Link {
             }
             *guard = None;
         }
+        let payload = match self.pair_payload("Handy (mit Code)", from) {
+            Ok(p) => p,
+            Err(e) => return e,
+        };
+        // Schlüsseltausch: Nur PC und App kennen das gemeinsame Geheimnis; wer mithört, sieht nichts davon.
+        let mine = p256::ecdh::EphemeralSecret::random(&mut p256::elliptic_curve::rand_core::OsRng);
+        let shared = mine.diffie_hellman(&app_pub);
+        let key = pairing_key(shared.raw_secret_bytes(), &code);
+        let my_pub = p256::EncodedPoint::from(mine.public_key());
+        ok(json!({
+            "pub": b64.encode(my_pub.as_bytes()),
+            "zu": crate::relay::seal(&key, payload.to_string().as_bytes()),
+        }))
+    }
+
+    /// Neuer Handy-Schlüssel (der alte gilt ab jetzt nicht mehr) und alles, was die App zum Start braucht.
+    fn pair_payload(&self, device: &str, from: Option<std::net::IpAddr>) -> Result<Value, Response> {
         let mut s = self.settings();
         s.handy_token = random_token();
         if let Err(e) = s.save(&self.settings_path) {
-            return fail(500, &format!("Konnte nicht speichern: {e}"));
+            return Err(fail(500, &format!("Konnte nicht speichern: {e}")));
         }
         *self.settings.write().unwrap_or_else(|e| e.into_inner()) = s.clone();
         *self.last_seen.lock().unwrap_or_else(|e| e.into_inner()) = Some(Instant::now());
+        // Ein neues Gerät hat jetzt vollen Zugriff: das muss er immer erfahren (falls er es nicht selbst war)
+        crate::wache::wache().melden(
+            crate::wache::Stufe::Mittel,
+            "neues_geraet",
+            &from.map(crate::wache::wer).unwrap_or_else(|| "unbekannt".into()),
+            &format!("Ein Gerät wurde neu gekoppelt: {device}. Das alte Handy ist damit abgemeldet. Warst du das nicht, sag „Sicherheitssperre“."),
+        );
         let (mac, broadcast) = wake_info(*self.local_ip.lock().unwrap_or_else(|e| e.into_inner()));
-        let payload = json!({
+        Ok(json!({
             "token": s.handy_token,
             "pc": pc_name(),
             "name": s.user_name,
@@ -376,15 +483,6 @@ impl Link {
             "mac": mac,
             "broadcast": broadcast,
             "relay_url": s.relay_url,
-        });
-        // Schlüsseltausch: Nur PC und App kennen das gemeinsame Geheimnis; wer mithört, sieht nichts davon.
-        let mine = p256::ecdh::EphemeralSecret::random(&mut p256::elliptic_curve::rand_core::OsRng);
-        let shared = mine.diffie_hellman(&app_pub);
-        let key = pairing_key(shared.raw_secret_bytes(), &code);
-        let my_pub = p256::EncodedPoint::from(mine.public_key());
-        ok(json!({
-            "pub": b64.encode(my_pub.as_bytes()),
-            "zu": crate::relay::seal(&key, payload.to_string().as_bytes()),
         }))
     }
 
@@ -395,7 +493,7 @@ impl Link {
     }
 
     /// Verschlüsselte Anfrage aus dem Heimnetz: auspacken, prüfen, bearbeiten, Antwort verschlüsselt zurück.
-    async fn sealed(&self, host: &dyn LinkHost, body: &Value) -> Response {
+    async fn sealed(&self, host: &dyn LinkHost, body: &Value, from: Option<std::net::IpAddr>) -> Response {
         let token = self.settings().handy_token;
         if token.is_empty() {
             return fail(401, "Nicht gekoppelt. Verbinde das Handy neu.");
@@ -406,11 +504,22 @@ impl Link {
             .and_then(|z| crate::relay::open(&key, z))
             .and_then(|p| serde_json::from_slice::<Value>(&p).ok())
         else {
+            // Jemand ohne den richtigen Schlüssel klopft an (altes Handy nach Neu-Koppeln – oder ein Angreifer)
+            if let Some(ip) = from {
+                crate::wache::wache().fehlversuch(ip, "falscher_schluessel", "Verschlüsselte Anfrage mit falschem Schlüssel.");
+            }
             return fail(401, "Nicht gekoppelt. Verbinde das Handy neu.");
         };
         let id = req["id"].as_str().unwrap_or("");
         let age = chrono::Utc::now().timestamp() - req["zeit"].as_i64().unwrap_or(0);
-        if id.is_empty() || age.abs() > MAX_AGE_SECS || !self.first_time(id) {
+        if id.is_empty() || age.abs() > MAX_AGE_SECS {
+            return fail(401, "Anfrage zu alt oder doppelt (Uhrzeit am Handy prüfen).");
+        }
+        if !self.first_time(id) {
+            // Dieselbe Anfrage nochmal: jemand hat sie mitgeschnitten und spielt sie erneut ab
+            if let Some(ip) = from {
+                crate::wache::wache().fehlversuch(ip, "wiederholte_anfrage", "Eine mitgeschnittene Anfrage wurde nochmal abgespielt (abgelehnt).");
+            }
             return fail(401, "Anfrage zu alt oder doppelt (Uhrzeit am Handy prüfen).");
         }
         let method = req["method"].as_str().unwrap_or("GET").to_string();
@@ -419,7 +528,7 @@ impl Link {
             return fail(400, "Ungültig");
         }
         let auth = format!("Bearer {token}");
-        let inner = Box::pin(self.handle(host, &method, &path, Some(&auth), &req["body"])).await;
+        let inner = Box::pin(self.handle_from(host, from, &method, &path, Some(&auth), &req["body"])).await;
         let answer = json!({"id": id, "status": inner.status, "body": inner.body});
         ok(json!({"zu": crate::relay::seal(&key, answer.to_string().as_bytes())}))
     }
@@ -498,17 +607,34 @@ impl Link {
 
     /// Bearbeitet eine Anfrage der App.
     pub async fn handle(&self, host: &dyn LinkHost, method: &str, path: &str, auth: Option<&str>, body: &Value) -> Response {
-        if method == "POST" && path == "/koppeln" {
-            return self.pair(body);
-        }
-        if method == "POST" && path == "/koppeln-anfrage" {
-            return self.pair_request(host, body);
-        }
-        if method == "POST" && path == "/sicher" {
-            return Box::pin(self.sealed(host, body)).await;
-        }
+        self.handle_from(host, None, method, path, auth, body).await
+    }
+
+    /// Wie [`Self::handle`], mit der Adresse, von der die Anfrage kommt (für die Wache).
+    pub async fn handle_from(
+        &self,
+        host: &dyn LinkHost,
+        from: Option<std::net::IpAddr>,
+        method: &str,
+        path: &str,
+        auth: Option<&str>,
+        body: &Value,
+    ) -> Response {
         if method == "GET" && path == "/hallo" {
             return ok(json!({"nova": "pc", "pc": pc_name(), "gekoppelt": self.paired()}));
+        }
+        // Sicherheitssperre: Von außen geht nichts mehr, bis er sie am PC aufhebt
+        if crate::wache::wache().is_lockdown() {
+            return fail(423, "Sicherheitssperre am PC ist an. Aufheben nur am PC.");
+        }
+        if method == "POST" && path == "/koppeln" {
+            return self.pair(body, from);
+        }
+        if method == "POST" && path == "/koppeln-anfrage" {
+            return self.pair_request(host, body, from);
+        }
+        if method == "POST" && path == "/sicher" {
+            return Box::pin(self.sealed(host, body, from)).await;
         }
         if !self.authorized(auth) {
             return fail(401, "Nicht gekoppelt. Verbinde das Handy neu.");
@@ -653,7 +779,7 @@ fn parse_request(raw: &[u8]) -> Option<(String, String, Option<String>, usize, u
     Some((method, path, auth, end + 4, len))
 }
 
-async fn serve_conn(link: Arc<Link>, host: Arc<dyn LinkHost>, mut sock: tokio::net::TcpStream) {
+async fn serve_conn(link: Arc<Link>, host: Arc<dyn LinkHost>, mut sock: tokio::net::TcpStream, peer: std::net::IpAddr) {
     let mut raw = Vec::with_capacity(2048);
     let mut buf = [0u8; 4096];
     let parsed = loop {
@@ -678,8 +804,11 @@ async fn serve_conn(link: Arc<Link>, host: Arc<dyn LinkHost>, mut sock: tokio::n
     let body: Value = serde_json::from_slice(&raw[start..start + len]).unwrap_or(Value::Null);
     // Übers Netz nur Koppeln, Hallo und verschlüsselte Anfragen – nie ein Schlüssel im Klartext.
     let resp = if matches!(path.as_str(), "/koppeln" | "/koppeln-anfrage" | "/hallo" | "/sicher") {
-        link.handle(host.as_ref(), &method, &path, auth.as_deref(), &body).await
+        link.handle_from(host.as_ref(), Some(peer), &method, &path, auth.as_deref(), &body).await
     } else {
+        // Niemand Echtes fragt hier nach anderen Adressen: das sind Scanner oder Angreifer
+        let what: String = format!("{method} {path}").chars().filter(|c| !c.is_control()).take(80).collect();
+        crate::wache::wache().fehlversuch(peer, "unbekannte_anfrage", &format!("Fremde Anfrage an Novas Port: {what}"));
         fail(426, "Bitte die neue Nova-App (ab 0.9.1) installieren.")
     };
     let text = resp.body.to_string();
@@ -689,6 +818,9 @@ async fn serve_conn(link: Arc<Link>, host: Arc<dyn LinkHost>, mut sock: tokio::n
         401 => "Unauthorized",
         403 => "Forbidden",
         404 => "Not Found",
+        423 => "Locked",
+        426 => "Upgrade Required",
+        429 => "Too Many Requests",
         _ => "Error",
     };
     let out = format!(
@@ -707,7 +839,7 @@ pub async fn serve(link: Arc<Link>, host: Arc<dyn LinkHost>) -> std::io::Result<
         let mut buf = [0u8; 64];
         loop {
             if let Ok((n, from)) = udp.recv_from(&mut buf).await {
-                if &buf[..n] == DISCOVER {
+                if &buf[..n] == DISCOVER && !crate::wache::wache().gesperrt(from.ip()) && !crate::wache::wache().is_lockdown() {
                     let answer = json!({"nova": "pc", "port": PORT, "pc": pc_name()}).to_string();
                     let _ = udp.send_to(answer.as_bytes(), from).await;
                 }
@@ -716,13 +848,18 @@ pub async fn serve(link: Arc<Link>, host: Arc<dyn LinkHost>) -> std::io::Result<
     });
     let listener = tokio::net::TcpListener::bind(("0.0.0.0", PORT)).await?;
     loop {
-        let (sock, _) = listener.accept().await?;
-        tokio::spawn(serve_conn(link.clone(), host.clone(), sock));
+        let (sock, peer) = listener.accept().await?;
+        // Gesperrte Angreifer bekommen gar keine Antwort mehr
+        if crate::wache::wache().gesperrt(peer.ip()) {
+            drop(sock);
+            continue;
+        }
+        tokio::spawn(serve_conn(link.clone(), host.clone(), sock, peer.ip()));
     }
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
 
     /// Koppeln wie die App: Schlüsseltausch, Antwort entschlüsseln.
@@ -798,6 +935,9 @@ mod tests {
         }
     }
 
+    /// Die Sicherheitssperre gilt für ganz Nova: Tests, die Anfragen schicken, laufen darum nacheinander.
+    pub(crate) static SERIAL: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
     fn setup() -> (Link, tempfile::TempDir) {
         let dir = tempfile::tempdir().unwrap();
         let s = Settings { anthropic_api_key: "sk-test".into(), ..Default::default() };
@@ -805,31 +945,160 @@ mod tests {
         (link, dir)
     }
 
+    /// Handy-Seite des Koppelns ohne Code (wie `PcLink.kt`): Zusage, PC-Schlüssel, Aufdecken, Prüfzahl.
+    struct AppSide {
+        secret: p256::SecretKey,
+        der: Vec<u8>,
+        id: String,
+    }
+
+    impl AppSide {
+        fn new(id: &str) -> Self {
+            use p256::pkcs8::EncodePublicKey;
+            let secret = p256::SecretKey::random(&mut p256::elliptic_curve::rand_core::OsRng);
+            let der = secret.public_key().to_public_key_der().unwrap().as_bytes().to_vec();
+            Self { secret, der, id: id.into() }
+        }
+        fn commit(&self) -> String {
+            use base64::Engine;
+            use sha2::{Digest, Sha256};
+            base64::engine::general_purpose::STANDARD.encode(Sha256::digest(&self.der))
+        }
+        fn ask(&self, reveal: bool) -> Value {
+            use base64::Engine;
+            let mut v = json!({"id": self.id, "geraet": "HONOR 400 Lite", "zusage": self.commit()});
+            if reveal {
+                v["pub"] = json!(base64::engine::general_purpose::STANDARD.encode(&self.der));
+            }
+            v
+        }
+        fn zahl(&self, pc_pub_b64: &str) -> String {
+            use base64::Engine;
+            pruefzahl(&self.der, &base64::engine::general_purpose::STANDARD.decode(pc_pub_b64).unwrap())
+        }
+        fn open(&self, pc_pub_b64: &str, zu: &str) -> Option<Value> {
+            use base64::Engine;
+            let pc = p256::PublicKey::from_sec1_bytes(&base64::engine::general_purpose::STANDARD.decode(pc_pub_b64).unwrap()).unwrap();
+            let shared = p256::ecdh::diffie_hellman(self.secret.to_nonzero_scalar(), pc.as_affine());
+            let key = pairing_key(shared.raw_secret_bytes(), "ohne-code");
+            serde_json::from_slice(&crate::relay::open(&key, zu)?).ok()
+        }
+    }
+
+    #[derive(Default)]
+    struct PairHost {
+        asked: Mutex<Vec<(String, String)>>,
+    }
+
+    #[async_trait]
+    impl LinkHost for PairHost {
+        fn location(&self) -> Device {
+            Device::Pc
+        }
+        fn since(&self) -> i64 {
+            0
+        }
+        async fn switch(&self, _: Device) -> String {
+            String::new()
+        }
+        async fn ask(&self, _: &str) -> String {
+            String::new()
+        }
+        fn tool_definitions(&self) -> Vec<Value> {
+            vec![]
+        }
+        async fn tool(&self, _: &str, _: &Value) -> (String, bool) {
+            (String::new(), false)
+        }
+        fn calendar(&self, _: i64) -> Value {
+            json!([])
+        }
+        fn pair_request(&self, device: &str, zahl: &str) {
+            self.asked.lock().unwrap().push((device.into(), zahl.into()));
+        }
+    }
+
     #[tokio::test]
     async fn pairing_without_code_needs_his_ok() {
+        let _serial = SERIAL.lock().await;
         let (link, _dir) = setup();
-        let host = Host::default();
-        let ask = |id: &str| json!({"id": id, "geraet": "HONOR 400 Lite"});
-        let r = link.handle(&host, "POST", "/koppeln-anfrage", None, &ask("abcdef123")).await;
+        let host = PairHost::default();
+        let app = AppSide::new("abcdef123");
+        // 1. Zusage → PC-Schlüssel, noch keine Frage am PC
+        let r = link.handle(&host, "POST", "/koppeln-anfrage", None, &app.ask(false)).await;
+        assert_eq!(r.body["status"], "wartet");
+        let pc_pub = r.body["pub"].as_str().unwrap().to_string();
+        assert!(link.pending_request().is_none() && host.asked.lock().unwrap().is_empty());
+        assert!(!link.answer_request(true), "erst nach dem Aufdecken");
+        // 2. Aufdecken → PC fragt ihn mit derselben Prüfzahl, die das Handy zeigt
+        let r = link.handle(&host, "POST", "/koppeln-anfrage", None, &app.ask(true)).await;
         assert_eq!(r.body["status"], "wartet");
         assert_eq!(link.pending_request().as_deref(), Some("HONOR 400 Lite"));
+        let (dev, zahl) = host.asked.lock().unwrap()[0].clone();
+        assert_eq!(dev, "HONOR 400 Lite");
+        assert_eq!(zahl, app.zahl(&pc_pub));
+        assert_eq!(zahl.len(), 4);
         // ein zweites Gerät muss warten
-        let r = link.handle(&host, "POST", "/koppeln-anfrage", None, &ask("zzzzzzzz9")).await;
+        let other = AppSide::new("zzzzzzzz9");
+        let r = link.handle(&host, "POST", "/koppeln-anfrage", None, &other.ask(false)).await;
         assert_eq!(r.status, 429);
         assert!(link.answer_request(true));
-        let r = link.handle(&host, "POST", "/koppeln-anfrage", None, &ask("abcdef123")).await;
+        // Ein Angreifer, der die Kennung und Zusage mitgehört hat, fragt zuerst ab: er bekommt nur Datenmüll
+        let r = link.handle(&host, "POST", "/koppeln-anfrage", None, &app.ask(false)).await;
         assert_eq!(r.body["status"], "ok");
-        let code = r.body["code"].as_str().unwrap().to_string();
-        assert_eq!(koppeln(&link, &host, &code).await.status, 200);
+        assert!(r.body.get("code").is_none() && r.body.get("token").is_none(), "nichts im Klartext");
+        assert!(other.open(&pc_pub, r.body["zu"].as_str().unwrap()).is_none(), "fremder Schlüssel kann es nicht öffnen");
+        let plain = app.open(&pc_pub, r.body["zu"].as_str().unwrap()).unwrap();
+        assert_eq!(plain["anthropic_api_key"], "sk-test");
+        assert!(link.paired());
         // abgelehnt
-        link.handle(&host, "POST", "/koppeln-anfrage", None, &ask("zzzzzzzz9")).await;
+        let r = link.handle(&host, "POST", "/koppeln-anfrage", None, &other.ask(false)).await;
+        let pc2 = r.body["pub"].as_str().unwrap().to_string();
+        link.handle(&host, "POST", "/koppeln-anfrage", None, &other.ask(true)).await;
+        assert_ne!(other.zahl(&pc2), "");
         assert!(link.answer_request(false));
-        let r = link.handle(&host, "POST", "/koppeln-anfrage", None, &ask("zzzzzzzz9")).await;
+        let r = link.handle(&host, "POST", "/koppeln-anfrage", None, &other.ask(false)).await;
         assert_eq!(r.body["status"], "abgelehnt");
+    }
+
+    /// Wer sich dazwischenschaltet und einen anderen Schlüssel aufdeckt als zugesagt, fliegt raus.
+    #[tokio::test]
+    async fn pairing_rejects_swapped_key() {
+        let _serial = SERIAL.lock().await;
+        let (link, _dir) = setup();
+        let host = PairHost::default();
+        let app = AppSide::new("abcdef999");
+        link.handle(&host, "POST", "/koppeln-anfrage", None, &app.ask(false)).await;
+        let evil = AppSide::new("abcdef999");
+        let mut swapped = app.ask(false);
+        swapped["pub"] = evil.ask(true)["pub"].clone();
+        let r = link.handle(&host, "POST", "/koppeln-anfrage", None, &swapped).await;
+        assert_eq!(r.status, 403);
+        assert!(link.pending_request().is_none() && host.asked.lock().unwrap().is_empty());
+        // ohne Zusage (alte App) geht es gar nicht
+        let r = link.handle(&host, "POST", "/koppeln-anfrage", None, &json!({"id": "abcdefgh1", "geraet": "x"})).await;
+        assert_eq!(r.status, 400);
+    }
+
+    #[tokio::test]
+    async fn lockdown_closes_everything() {
+        let _serial = SERIAL.lock().await;
+        let (link, _dir) = setup();
+        let host = Host::default();
+        let code = link.start_pairing();
+        let w = crate::wache::wache();
+        w.lockdown("Test");
+        let r = koppeln(&link, &host, &code).await;
+        assert_eq!(r.status, 423);
+        let r = link.handle(&host, "GET", "/hallo", None, &Value::Null).await;
+        assert_eq!(r.status, 200, "Hallo bleibt, damit die App die Sperre anzeigen kann");
+        w.unlock();
+        assert_eq!(koppeln(&link, &host, &code).await.status, 200);
     }
 
     #[tokio::test]
     async fn pairing_then_switching() {
+        let _serial = SERIAL.lock().await;
         let (link, _dir) = setup();
         let host = Host::default();
         let r = link.handle(&host, "GET", "/status", None, &Value::Null).await;
@@ -909,6 +1178,7 @@ mod tests {
 
     #[tokio::test]
     async fn too_many_wrong_codes() {
+        let _serial = SERIAL.lock().await;
         let (link, _dir) = setup();
         let host = Host::default();
         let code = link.start_pairing();
@@ -923,6 +1193,7 @@ mod tests {
     /// Echter Netzwerk-Test: Suchruf per UDP, dann Koppeln und Status über HTTP – wie die App es macht.
     #[tokio::test]
     async fn real_sockets() {
+        let _serial = SERIAL.lock().await;
         let (link, _dir) = setup();
         let link = Arc::new(link);
         let code = link.start_pairing();
@@ -980,6 +1251,15 @@ mod tests {
             "04d65a93977caa3d1b081852ff57a79e465f1660577304baead505dd3a48589cf350185e895372df6221ea3a137557e473fddb6755f05bd507c3c533fce9c91285"
         );
         assert_eq!(hex(&key), "ae0c02dd377ce98d21bd520d8929e0e79850e1871ec71a41b4dfacbe6ae3652f");
+    }
+
+    /// Gleicher Wert wie `PcLinkTest.sameCheckNumberAsPc`.
+    #[test]
+    fn pruefzahl_same_as_app() {
+        let pc = (0..65)
+            .map(|i| u8::from_str_radix(&"04d65a93977caa3d1b081852ff57a79e465f1660577304baead505dd3a48589cf350185e895372df6221ea3a137557e473fddb6755f05bd507c3c533fce9c91285"[i * 2..i * 2 + 2], 16).unwrap())
+            .collect::<Vec<u8>>();
+        assert_eq!(pruefzahl(&[1, 2, 3], &pc), "0091");
     }
 
     #[test]

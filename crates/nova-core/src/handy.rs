@@ -136,31 +136,14 @@ impl Handy {
         if let Some(id) = self.memory.get_profile(USER_KEY) {
             return Ok(id);
         }
-        let mut found: Vec<String> = vec![];
-        let guilds = self.api.get(token, "/users/@me/guilds").await?;
-        for g in guilds.as_array().cloned().unwrap_or_default() {
-            let gid = g["id"].as_str().unwrap_or_default();
-            let path = format!("/guilds/{gid}/members/search?query={}&limit=5", s.user_name.to_lowercase());
-            if let Ok(members) = self.api.get(token, &path).await {
-                for m in members.as_array().cloned().unwrap_or_default() {
-                    if let Some(id) = m["user"]["id"].as_str() {
-                        if !found.contains(&id.to_string()) {
-                            found.push(id.to_string());
-                        }
-                    }
-                }
-            }
-        }
-        match found.as_slice() {
-            [one] => {
-                let _ = self.memory.set_profile(USER_KEY, one);
-                Ok(one.clone())
-            }
-            _ => Err(ToolError::new(
-                "Ich weiß nicht sicher, wer du auf Discord bist. Trag deine Discord-ID in den Einstellungen ein \
-                 (Discord: Einstellungen → Erweitert → Entwicklermodus, dann Rechtsklick auf dich → ID kopieren).",
-            )),
-        }
+        // Früher hat Nova per Namenssuche auf den Discord-Servern geraten, wer er ist. Das ist unsicher: Jemand
+        // mit demselben Anzeigenamen könnte so Novas Befehlsempfänger werden. Darum nur noch die echte ID.
+        let _ = token;
+        Err(ToolError::new(
+            "Damit niemand anderes sich auf Discord als du ausgeben kann, brauche ich deine echte Discord-ID. Trag sie \
+             in den Einstellungen ein (Discord: Einstellungen → Erweitert → Entwicklermodus, dann Rechtsklick auf \
+             dich → ID kopieren).",
+        ))
     }
 
     async fn dm_channel(&self, token: &str) -> Result<String, ToolError> {
@@ -403,7 +386,14 @@ mod tests {
     async fn moves_to_phone_and_back() {
         let fake = Arc::new(Fake::default());
         let memory = Memory::new(Db::in_memory().unwrap());
-        let settings = Settings { discord_bot_token: "t".into(), ..Default::default() };
+        // Ohne echte Discord-ID wird nicht geraten (sonst könnte sich jemand mit gleichem Namen ausgeben)
+        let unknown = Handy::new(
+            Arc::new(RwLock::new(Settings { discord_bot_token: "t".into(), ..Default::default() })),
+            Memory::new(Db::in_memory().unwrap()),
+            fake.clone(),
+        );
+        assert!(unknown.go_handy().await.is_err());
+        let settings = Settings { discord_bot_token: "t".into(), discord_user_id: "u1".into(), ..Default::default() };
         let handy = Handy::new(Arc::new(RwLock::new(settings.clone())), memory.clone(), fake.clone());
         handy.go_handy().await.unwrap();
         assert_eq!(handy.device(), Device::Handy);

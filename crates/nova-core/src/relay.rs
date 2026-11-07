@@ -145,11 +145,20 @@ impl Relay {
     }
 
     async fn on_request(self: &Arc<Self>, host: &Arc<dyn LinkHost>, key: &[u8; 32], token: &str, sealed: &str) {
-        let Some(plain) = open(key, sealed) else { return };
+        use crate::wache::{wache, Stufe};
+        let Some(plain) = open(key, sealed) else {
+            // Der Briefkasten-Name ist geheim; wer hier etwas Unlesbares einwirft, probiert etwas aus
+            wache().melden(Stufe::Mittel, "fremde_nachricht", "Fernverbindung (ntfy.sh, Absender unbekannt)", "Im geheimen Briefkasten lag eine Nachricht mit falschem Schlüssel (ignoriert).");
+            return;
+        };
         let Ok(req) = serde_json::from_slice::<Value>(&plain) else { return };
         let id = req["id"].as_str().unwrap_or("").to_string();
         let age = chrono::Utc::now().timestamp() - req["zeit"].as_i64().unwrap_or(0);
-        if id.is_empty() || age.abs() > MAX_AGE_SECS || !self.first_time(&id) {
+        if id.is_empty() || age.abs() > MAX_AGE_SECS {
+            return;
+        }
+        if !self.first_time(&id) {
+            wache().melden(Stufe::Mittel, "wiederholte_anfrage", "Fernverbindung (ntfy.sh)", "Eine mitgeschnittene Anfrage wurde nochmal eingeworfen (ignoriert).");
             return;
         }
         let method = req["method"].as_str().unwrap_or("GET").to_string();
@@ -302,6 +311,7 @@ mod tests {
 
     #[tokio::test]
     async fn roundtrip_over_relay() {
+        let _serial = crate::link::tests::SERIAL.lock().await;
         use crate::db::Db;
         use crate::handy::Device;
         use crate::memory::Memory;

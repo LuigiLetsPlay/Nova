@@ -277,7 +277,8 @@ impl SelfEditPlugin {
             .settings
             .read()
             .map(|s| s.skills_auto_approve)
-            .unwrap_or(false);
+            .unwrap_or(false)
+            && !crate::wache::wache().strict();
         if auto {
             approve(&self.ui_dir).map_err(|e| ToolError::new(e.to_string()))?;
             (self.reload)();
