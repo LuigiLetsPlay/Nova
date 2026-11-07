@@ -109,6 +109,44 @@ pub fn run_setup(data_dir: &Path) -> Result<(), String> {
     Ok(())
 }
 
+/// Automatisch anmelden nach dem Einschalten (für „PC per Handy einschalten“). Nova sieht das Passwort nie:
+/// Windows-eigenes Werkzeug „Autologon“ von Microsoft (Sysinternals) öffnet sich, er tippt das Passwort dort
+/// selbst ein, es wird verschlüsselt als LSA-Geheimnis abgelegt. Vorher wird „Nur Windows Hello“ abgeschaltet,
+/// sonst ignoriert Windows die automatische Anmeldung. Abschalten geht im selben Fenster mit „Disable“.
+#[cfg(windows)]
+pub fn setup_autologon(data_dir: &Path) -> Result<(), String> {
+    use base64::Engine;
+    let _ = std::fs::create_dir_all(data_dir);
+    let exe = data_dir.join("Autologon64.exe").display().to_string().replace('\'', "''");
+    let script = format!(
+        r#"$ErrorActionPreference = 'Continue'
+$k = 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\PasswordLess\Device'
+if (-not (Test-Path $k)) {{ New-Item -Path $k -Force | Out-Null }}
+New-ItemProperty -Path $k -Name DevicePasswordLessBuildVersion -Value 0 -PropertyType DWord -Force | Out-Null
+$exe = '{exe}'
+if (-not (Test-Path $exe)) {{ Invoke-WebRequest -UseBasicParsing 'https://live.sysinternals.com/Autologon64.exe' -OutFile $exe }}
+$sig = Get-AuthenticodeSignature $exe
+if ($sig.Status -ne 'Valid' -or $sig.SignerCertificate.Subject -notmatch 'Microsoft') {{ Remove-Item $exe -Force; exit 1 }}
+Start-Process $exe -ArgumentList '/accepteula'
+"#
+    );
+    let utf16: Vec<u8> = script.encode_utf16().flat_map(|u| u.to_le_bytes()).collect();
+    let encoded = base64::engine::general_purpose::STANDARD.encode(utf16);
+    let outer = format!(
+        "Start-Process powershell.exe -Verb RunAs -WindowStyle Hidden -ArgumentList '-NoProfile','-ExecutionPolicy','Bypass','-EncodedCommand','{encoded}'"
+    );
+    let mut cmd = std::process::Command::new("powershell.exe");
+    cmd.args(["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-Command", &outer]);
+    hidden(&mut cmd);
+    cmd.spawn().map_err(|e| format!("PowerShell startet nicht: {e}"))?;
+    Ok(())
+}
+
+#[cfg(not(windows))]
+pub fn setup_autologon(_data_dir: &Path) -> Result<(), String> {
+    Err("Nur unter Windows".into())
+}
+
 #[cfg(not(windows))]
 pub fn run_setup(_data_dir: &Path) -> Result<(), String> {
     Err("Nur unter Windows".into())

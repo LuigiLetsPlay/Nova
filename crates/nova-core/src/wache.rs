@@ -558,7 +558,9 @@ pub fn injection_grund(text: &str, nachricht: bool) -> Option<String> {
 }
 
 /// Werkzeuge, deren Ergebnis Text von fremden Leuten enthält (Webseiten, Nachrichten, andere KIs …).
-pub const AUSSEN: [&str; 11] = [
+pub const AUSSEN: [&str; 13] = [
+    "email_lesen",
+    "email_oeffnen",
     "webseite_lesen",
     "internet_suchen",
     "internet_plattform",
@@ -574,7 +576,9 @@ pub const AUSSEN: [&str; 11] = [
 
 /// Werkzeuge, die etwas nach draußen schicken, Geld/Daten kosten oder den PC verändern. Sie sind gesperrt,
 /// solange ein verdächtiger Text im Gespräch ist oder die Sicherheitssperre an ist.
-pub const HEIKEL: [&str; 24] = [
+pub const HEIKEL: [&str; 26] = [
+    "email_senden",
+    "stream_chat_schreiben",
     "handy_steuern",
     "discord_senden",
     "discord_dm",

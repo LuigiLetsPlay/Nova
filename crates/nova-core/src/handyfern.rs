@@ -69,7 +69,7 @@ impl Remote {
         *said = Some((text.to_string(), Instant::now()));
     }
 
-    fn send_allowed(&self) -> bool {
+    pub fn send_allowed(&self) -> bool {
         self.said
             .lock()
             .unwrap_or_else(|e| e.into_inner())

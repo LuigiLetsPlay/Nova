@@ -147,11 +147,21 @@
         <label>Bot-Token <small>(Anleitung in der README)</small> <input name="discord_bot_token" type="password" autocomplete="off" /></label>
         <label>Deine Discord-ID <small>(für „Nova switch Handy“ – Pflicht, damit sich niemand mit deinem Namen als du ausgeben kann)</small> <input name="discord_user_id" /></label>
 
+        <h3>E-Mail (Gmail)</h3>
+        <label>Gmail-Adresse <input name="email_adresse" autocomplete="off" placeholder="name@gmail.com" /></label>
+        <label>App-Passwort <small>(nicht dein normales Passwort: myaccount.google.com/apppasswords → Name „Nova“ → die 16 Zeichen hier rein. Geht nur mit Bestätigung in zwei Schritten. Jederzeit dort widerrufbar.)</small>
+          <input name="email_app_passwort" type="password" autocomplete="off" /></label>
+        <small>Nova liest deine Mails nur, wenn du fragst, und schickt nur, wenn du es selbst sagst.</small>
+
         <h3>Handy</h3>
         <div class="row">
           <button type="button" class="ghost" id="btn-pair-phone">Handy verbinden</button>
           <button type="button" class="ghost" id="btn-pc-setup">Firewall &amp; Einschalten einrichten</button>
           <small id="pair-info">Für die Nova-App auf deinem Android-Handy (gleiches WLAN).</small>
+        </div>
+        <div class="row">
+          <button type="button" class="ghost" id="btn-autologon">Nach dem Einschalten automatisch anmelden</button>
+          <small>Damit „PC einschalten“ vom Handy bis zu Nova durchkommt. Es öffnet sich „Autologon“ von Microsoft: dort dein Windows-Passwort eintippen und „Enable“ klicken. Nova sieht das Passwort nie. Abschalten: dasselbe Fenster, „Disable“. Achtung: Wer an deinen PC kommt, ist dann ohne Passwort drin.</small>
         </div>
 
         <h3>Sicherheit (Wache)</h3>

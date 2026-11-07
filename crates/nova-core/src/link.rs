@@ -557,6 +557,9 @@ impl Link {
             "werkzeuge": tools,
             // Damit das Handy selbst verstehen kann, auch wenn der PC aus ist (gleiche Schlüssel wie beim Koppeln)
             "schluessel": {
+                // derselbe Claude-Schlüssel wie am PC (sonst nutzt das Handy evtl. einen alten ohne Guthaben)
+                "anthropic_api_key": s.anthropic_api_key,
+                "model": s.model,
                 "elevenlabs_api_key": s.elevenlabs_api_key,
                 "azure_speech_key": s.azure_speech_key,
                 "azure_speech_region": s.azure_speech_region,

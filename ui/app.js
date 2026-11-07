@@ -1115,7 +1115,7 @@ function fillSettings(s) {
     else if (f.type === "checkbox") f.checked = !!s[f.name];
     else if (f.type === "password") {
       f.value = "";
-      const has = { anthropic_api_key: s.has_anthropic_key, elevenlabs_api_key: s.has_elevenlabs_key, discord_bot_token: s.has_discord_token, freellm_key: s.has_freellm_key, azure_speech_key: s.has_azure_key }[f.name];
+      const has = { anthropic_api_key: s.has_anthropic_key, elevenlabs_api_key: s.has_elevenlabs_key, discord_bot_token: s.has_discord_token, freellm_key: s.has_freellm_key, azure_speech_key: s.has_azure_key, email_app_passwort: s.email_app_passwort === "gespeichert" }[f.name];
       f.placeholder = has ? "gespeichert – leer lassen zum Behalten" : "noch nicht eingetragen";
     } else if (s[f.name] !== undefined) f.value = s[f.name];
   }
@@ -1152,6 +1152,8 @@ $("#settings-form").addEventListener("submit", async (e) => {
     elevenlabs_voice_id: f.elevenlabs_voice_id.value.trim(),
     voice_engine: f.voice_engine.value,
     home_place: f.home_place.value,
+    email_adresse: f.email_adresse.value.trim(),
+    email_app_passwort: f.email_app_passwort.value.replace(/\s+/g, ""),
     freellm_mode: f.freellm_mode.value,
     freellm_url: f.freellm_url.value.trim(),
     freellm_key: f.freellm_key.value,
@@ -1386,6 +1388,15 @@ $("#btn-security-lock").addEventListener("click", async () => { try { showSecuri
 $("#btn-security-unlock").addEventListener("click", async () => {
   if (!confirm("Sicherheitssperre wirklich aufheben?")) return;
   try { showSecurity(await invoke("security_unlock")); toast("Sperre aufgehoben.", 4000); } catch (e) { toast(String(e)); }
+});
+
+$("#btn-autologon").addEventListener("click", async () => {
+  try {
+    await invoke("autologon_setup");
+    toast("Windows fragt nach Admin-Rechten: Ja. Dann öffnet sich „Autologon“: Passwort eintippen, „Enable“.", 12000);
+  } catch (e) {
+    toast(String(e));
+  }
 });
 
 $("#btn-pc-setup").addEventListener("click", async () => {

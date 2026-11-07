@@ -76,6 +76,10 @@ pub struct Settings {
     pub corner: bool,
     /// Welcher Bildschirm (1 = ganz links)
     pub corner_monitor: u32,
+    /// Gmail-Adresse für Nova (lesen, und senden nur auf seinen Befehl)
+    pub email_adresse: String,
+    /// Google-App-Passwort (nicht das echte Passwort; jederzeit bei Google widerrufbar)
+    pub email_app_passwort: String,
     /// Wo Nova am PC wohnt: "breit_unten" = unten auf dem breitesten Bildschirm (z. B. dem langen dritten),
     /// "ecke" = oben links auf `corner_monitor`
     pub home_place: String,
@@ -203,6 +207,8 @@ impl Default for Settings {
             corner: true,
             corner_monitor: 2,
             home_place: "breit_unten".into(),
+            email_adresse: String::new(),
+            email_app_passwort: String::new(),
             computer_use: true,
             skills_auto_approve: false,
             water_interval_min: 60,
@@ -253,6 +259,7 @@ impl Settings {
             &mut self.discord_bot_token,
             &mut self.handy_token,
             &mut self.freellm_key,
+            &mut self.email_app_passwort,
         ];
         v.extend(self.mcp_servers.iter_mut().map(|m| &mut m.token));
         v.extend(self.obs.secrets());
@@ -288,6 +295,9 @@ impl Settings {
         s.discord_bot_token.clear();
         s.handy_token.clear();
         s.freellm_key.clear();
+        if !s.email_app_passwort.is_empty() {
+            s.email_app_passwort = MASK.into();
+        }
         for m in &mut s.mcp_servers {
             if !m.token.is_empty() {
                 m.token = MASK.into();
@@ -328,6 +338,10 @@ impl Settings {
         if incoming.freellm_key.trim().is_empty() {
             incoming.freellm_key = self.freellm_key.clone();
         }
+        if incoming.email_app_passwort.trim().is_empty() || incoming.email_app_passwort == MASK {
+            incoming.email_app_passwort = self.email_app_passwort.clone();
+        }
+        incoming.email_adresse = incoming.email_adresse.trim().to_string();
         incoming.freellm_key = incoming.freellm_key.trim().to_string();
         incoming.freellm_url = incoming.freellm_url.trim().trim_end_matches('/').to_string();
         // Maskierte MCP-Schlüssel behalten ihren alten Wert

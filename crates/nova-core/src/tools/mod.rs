@@ -10,6 +10,7 @@ pub mod anleitungen;
 pub mod beobachter;
 pub mod calendar;
 pub mod discord;
+pub mod email;
 pub mod display;
 pub mod internet;
 pub mod ki;

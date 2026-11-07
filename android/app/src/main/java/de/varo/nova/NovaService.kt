@@ -685,7 +685,19 @@ class NovaService : Service() {
         bubble.say("„$text“", 3000)
         setMood(Mood.THINKING)
         log("Befehl: „${text.take(80)}“")
-        val reply = withFiller(text) { brain.ask(text) { rolle, t -> shared.logTurn(rolle, t) } }
+        var reply = withFiller(text) { brain.ask(text) { rolle, t -> shared.logTurn(rolle, t) } }
+        if (reply == Brain.KEY_PROBLEM && prefs.paired) {
+            // Alter Schlüssel auf dem Handy (z. B. ohne Guthaben)? Den aktuellen vom PC holen und nochmal versuchen,
+            // sonst beantwortet Nova am PC die Frage.
+            log("Claude-Schlüssel am Handy abgelehnt, hole den vom PC")
+            val keyBefore = prefs.anthropicKey
+            withContext(Dispatchers.IO) { shared.refresh(viaInternet = true) }
+            if (prefs.anthropicKey != keyBefore) reply = withFiller(text) { brain.ask(text) { rolle, t -> shared.logTurn(rolle, t) } }
+            if (reply == Brain.KEY_PROBLEM) {
+                reply = withContext(Dispatchers.IO) { runCatching { link.task(text) }.getOrNull() }?.takeIf { it.isNotBlank() }
+                    ?: "Mein Claude-Schlüssel auf dem Handy klappt nicht, und der PC ist nicht erreichbar. Koppel das Handy bitte einmal neu."
+            }
+        }
         scope.launch(Dispatchers.IO) { shared.flush(viaInternet = false) }
         speak(reply)
         if (switchAfterReply) {

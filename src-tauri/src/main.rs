@@ -171,6 +171,12 @@ fn pc_setup(state: State<'_, AppState>) -> CmdResult<()> {
     pcsetup::run_setup(&state.data_dir)
 }
 
+/// Nach dem Einschalten automatisch anmelden (er tippt sein Passwort im Microsoft-Werkzeug selbst ein).
+#[tauri::command]
+fn autologon_setup(state: State<'_, AppState>) -> CmdResult<()> {
+    pcsetup::setup_autologon(&state.data_dir)
+}
+
 /// Code zum Koppeln der Nova-App (Einstellungen → Handy).
 #[tauri::command]
 fn pair_phone(state: State<'_, AppState>) -> String {
@@ -920,6 +926,7 @@ fn main() {
             // Im Hintergrund steuern, ohne ihm beim Zocken die Maus wegzunehmen
             registry.register(Arc::new(hintergrund::HintergrundPlugin))?;
             registry.register(Arc::new(nova_core::wache::SicherheitPlugin))?;
+            registry.register(Arc::new(nova_core::tools::email::EmailPlugin { settings: settings.clone() }))?;
             // Stream-Assistent: OBS, VTube Studio, Stream-Titel (ohne Maus)
             registry.register(Arc::new(nova_core::tools::obs::ObsPlugin::new(
                 settings.clone(),
@@ -1059,6 +1066,7 @@ fn main() {
             toggle_corner,
             pair_phone,
             pair_answer,
+            autologon_setup,
             switch_target,
             pc_setup,
         ])

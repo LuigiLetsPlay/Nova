@@ -99,6 +99,8 @@ class Shared(private val prefs: Prefs, private val link: PcLink) {
         }
         k.optJSONArray("werkzeuge")?.let { prefs.sharedTools = it.toString() }
         k.optJSONObject("schluessel")?.let { sk ->
+            sk.optString("anthropic_api_key").takeIf { it.isNotBlank() }?.let { prefs.anthropicKey = it }
+            sk.optString("model").takeIf { it.isNotBlank() }?.let { prefs.model = it }
             sk.optString("elevenlabs_api_key").takeIf { it.isNotBlank() }?.let { prefs.elevenKey = it }
             sk.optString("azure_speech_key").takeIf { it.isNotBlank() }?.let { prefs.azureKey = it }
             sk.optString("azure_speech_region").takeIf { it.isNotBlank() }?.let { prefs.azureRegion = it }
