@@ -210,8 +210,26 @@ const STATUS = {
   thinking: () => "denkt",
   speaking: () => "",
 };
+// Leuchtender Rand: hoert (grün-türkis, pulsiert mit der Stimme), erkennt (gelb), denkt (lila),
+// verstanden (grün, kurz), nicht (rot, kurz: bitte nochmal). null = aus.
+const edgeEl = document.getElementById("edge");
+let edgeTimer = null;
+const EDGE_HINT = { erkennt: "erkennt …", verstanden: "verstanden", nicht: "nicht verstanden – bitte nochmal" };
+function setPhase(p, ms = 0) {
+  clearTimeout(edgeTimer);
+  if (!edgeEl) return;
+  edgeEl.classList.toggle("on", !!p);
+  if (p) edgeEl.dataset.phase = p;
+  if (p && EDGE_HINT[p]) statusEl.textContent = EDGE_HINT[p];
+  edgeTimer = null;
+  if (ms) edgeTimer = setTimeout(() => { edgeTimer = null; setPhase(phaseFor(state)); if (state === "idle") statusEl.textContent = STATUS.idle(); }, ms);
+}
+const phaseFor = (s) => (s === "listening" ? "hoert" : s === "thinking" ? "denkt" : null);
+function edgeLevel(l) { if (edgeEl) edgeEl.style.setProperty("--edge-level", Math.min(1, l).toFixed(2)); }
+
 function setState(s) {
   state = s;
+  if (!edgeTimer || s !== "idle") setPhase(phaseFor(s));
   statusEl.textContent = novaWhere === "handy" && s === "idle" ? "auf deinem Handy · „Nova switch PC“" : STATUS[s]();
   micBtn.classList.toggle("active", s === "listening");
   invoke("set_busy", { busy: s !== "idle" }).catch(() => {});
@@ -248,6 +266,8 @@ async function send(text) {
   if (!text) return;
   caption("user", text);
   caption("nova", "");
+  setPhase("verstanden");
+  await sleep(450);
   setState("thinking");
   try {
     const reply = await invoke("ask", { text });
@@ -758,6 +778,7 @@ async function recordUtterance({ waitForSpeech = 6000, maxMs = 60000, silenceMs 
     await sleep(40);
   }
   const mime = MediaRecorder.isTypeSupported("audio/webm;codecs=opus") ? "audio/webm;codecs=opus" : "audio/webm";
+  setPhase("hoert");
   const rec = new MediaRecorder(micStream, { mimeType: mime });
   const chunks = [];
   rec.ondataavailable = (e) => e.data.size && chunks.push(e.data);
@@ -768,6 +789,7 @@ async function recordUtterance({ waitForSpeech = 6000, maxMs = 60000, silenceMs 
   while (performance.now() - t0 < maxMs && !cancel()) {
     const l = micLevel();
     level = Math.min(1, l * 6);
+    edgeLevel(level);
     if (l > threshold() * 0.7) lastLoud = performance.now();
     if (performance.now() - lastLoud > silenceMs) break;
     await sleep(40);
@@ -775,8 +797,10 @@ async function recordUtterance({ waitForSpeech = 6000, maxMs = 60000, silenceMs 
   rec.stop();
   await stopped;
   level = 0;
+  edgeLevel(0);
   spectrum = null;
-  if (cancel() || lastLoud - t0 < 250) return null;
+  if (cancel() || lastLoud - t0 < 250) { setPhase(phaseFor(state)); return null; }
+  setPhase("erkennt");
   return new Blob(chunks, { type: mime });
 }
 
@@ -816,16 +840,18 @@ async function pushToTalk() {
     const text = await blobToText(blob);
     setState("idle");
     if (text) await send(text);
+    else setPhase("nicht", 2500);
   } catch (e) {
     pttActive = false;
     setState("idle");
+    setPhase("nicht", 2500);
     toast(`Spracherkennung: ${e}`, 8000);
   }
 }
 
 let alwaysLoop = false;
 let earlier = null; // letzter Satz ohne Namen (falls er danach nur „Nova“ sagt)
-const notMe = () => { statusEl.textContent = "das war nicht deine Stimme"; setTimeout(() => setState(state), 2500); };
+const notMe = () => { setPhase("nicht", 2500); statusEl.textContent = "das war nicht deine Stimme"; };
 
 /** Nach einer Antwort kurz weiter zuhören: Redet er weiter mit Nova (ohne Weckwort), geht das Gespräch weiter. */
 async function followUp(lastReply) {
@@ -838,7 +864,7 @@ async function followUp(lastReply) {
     if (!(await ownerVoice(blob))) { notMe(); return; }
     const heard = await blobToText(blob);
     const command = await invoke("hear", { text: heard || "", followup: true, lastReply });
-    if (!command) return; // er redet mit jemand anderem
+    if (!command) { setPhase(null); return; } // er redet mit jemand anderem
     lastReply = await send(command);
   }
 }
@@ -856,19 +882,20 @@ async function runAlwaysListening() {
         cancel: () => state !== "idle" || settings.listen_mode !== "immer" || novaWhere === "handy",
       });
       if (!blob) continue;
-      const heard = await blobToText(blob);
-      if (!heard) continue;
+      const heard = await blobToText(blob).catch((e) => { toast(`Spracherkennung: ${e}`, 8000); return ""; });
+      if (!heard) { setPhase(null); continue; }
       if ((await invoke("check_wake", { text: heard })) == null) {
         // Ohne Namen: merken. Sagt er gleich danach nur „Nova“, war das hier sein Auftrag (nichts geht verloren).
         if (await ownerVoice(blob)) earlier = { text: heard, at: Date.now() };
+        setPhase(null);
         continue;
       }
       if (!(await ownerVoice(blob))) { notMe(); continue; }
       // Redet er mit Nova oder nur über ihn / mit jemand anderem?
       let command = await invoke("hear", { text: heard, followup: false, lastReply: "" });
       if (command === null || command === undefined) {
-        statusEl.textContent = "klang nicht nach mir – sag „Nova“ vorne dran";
-        setTimeout(() => setState(state), 3000);
+        setPhase("nicht", 3000);
+        statusEl.textContent = "klang nicht nach mir – sag „Nova“ dazu";
         continue;
       }
       if (!command && earlier && Date.now() - earlier.at < 20000) {
@@ -885,6 +912,7 @@ async function runAlwaysListening() {
         command = await blobToText(b2);
       }
       if (command) await followUp(await send(command));
+      else setPhase("nicht", 2500);
     } catch (e) {
       toast(`Spracherkennung: ${e}`, 8000);
       await sleep(3000);

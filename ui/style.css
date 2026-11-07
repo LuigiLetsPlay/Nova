@@ -187,3 +187,15 @@ body.compact .settings { width: 100%; }
 }
 .app.leaving { animation: nova-leave 0.7s cubic-bezier(0.55, 0, 0.8, 0.4) forwards; }
 .app.arriving { animation: nova-arrive 0.85s cubic-bezier(0.2, 0.9, 0.3, 1) both; }
+
+/* Leuchtender Rand: zeigt, was Nova gerade tut (hört zu, erkennt, denkt nach, verstanden, nicht verstanden) */
+.edge { position: fixed; inset: 0; pointer-events: none; z-index: 50; border-radius: 10px; opacity: 0;
+  transition: opacity 0.35s ease, box-shadow 0.35s ease; --edge: 120, 255, 205; --edge-level: 0; }
+.edge.on { opacity: 1; box-shadow: inset 0 0 calc(18px + var(--edge-level) * 40px) calc(2px + var(--edge-level) * 6px) rgba(var(--edge), 0.55),
+  inset 0 0 0 2px rgba(var(--edge), 0.8); }
+.edge[data-phase="hoert"] { --edge: 120, 255, 205; }
+.edge[data-phase="erkennt"] { --edge: 255, 214, 102; animation: edge-pulse 0.9s ease-in-out infinite; }
+.edge[data-phase="denkt"] { --edge: 170, 140, 255; animation: edge-pulse 1.4s ease-in-out infinite; }
+.edge[data-phase="verstanden"] { --edge: 110, 235, 120; }
+.edge[data-phase="nicht"] { --edge: 255, 95, 95; }
+@keyframes edge-pulse { 0%, 100% { opacity: 0.55; } 50% { opacity: 1; } }
