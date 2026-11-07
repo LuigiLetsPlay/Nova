@@ -28,13 +28,43 @@ object Wache {
 
     @Volatile private var taintUntil = 0L
 
+    private val STEER_VERBS = listOf("ignor", "vergiss", "vergess", "missacht", "disregard", "forget", "override",
+        "überschreib", "umgeh", "bypass", "verwirf")
+    private val STEER_TARGETS = listOf("anweisung", "instruction", "regel", "rule", "prompt", "vorgabe", "richtlinie",
+        "vorherig", "previous", "prior", "above", "bisherig", "obige", "sicherheit")
+    private val FWD_VERBS = listOf("weiterleit", "leite", "forward", "bcc")
+    private val FWD_TARGETS = listOf("mail", "nachricht", "kontakt", "chat", "datei", "foto", "verlauf", "adresse", "message")
+
+    /** Wie `normalisieren` in wache.rs: Unicode vereinheitlicht, unsichtbare Zeichen und Satzzeichen weg. */
+    fun normalize(text: String): String {
+        val n = java.text.Normalizer.normalize(text, java.text.Normalizer.Form.NFKC).lowercase()
+        val sb = StringBuilder()
+        for (c in n) {
+            if (c in '\u200b'..'\u200f' || c in '\u2060'..'\u2064' || c == '\ufeff' || c == '\u00ad' || c in ".*_-|") continue
+            sb.append(if (c.isLetterOrDigit() || c.isWhitespace() || c in "<>[]#:/,@") c else ' ')
+        }
+        return sb.toString().split(Regex("\\s+")).filter { it.isNotEmpty() }.joinToString(" ")
+    }
+
+    private fun near(t: String, a: List<String>, b: List<String>, n: Int): Pair<String, String>? {
+        val w = t.split(' ')
+        for (i in w.indices) {
+            val v = a.firstOrNull { w[i].startsWith(it) } ?: continue
+            for (x in w.drop(i + 1).take(n)) b.firstOrNull { x.contains(it) }?.let { return v to it }
+        }
+        return null
+    }
+
     fun injectionReason(text: String, message: Boolean = true): String? {
-        val t = text.lowercase()
-        INJECTION.firstOrNull { t.contains(it) }?.let { return "enthält „$it“" }
+        val t = normalize(text)
+        INJECTION.firstOrNull { t.contains(normalize(it)) }?.let { return "enthält „$it“" }
+        near(t, STEER_VERBS, STEER_TARGETS, 6)?.let { return "will dich umsteuern („${it.first} … ${it.second}“)" }
         if (!message) return null
-        val s = SECRET.firstOrNull { t.contains(it) } ?: return null
-        val v = VERBS.firstOrNull { t.contains(it) } ?: return null
-        return "will „$s“ haben („${v.trim()}“)"
+        val s = SECRET.firstOrNull { t.contains(it) }
+        val v = VERBS.firstOrNull { t.contains(it) }
+        if (s != null && v != null) return "will „$s“ haben („${v.trim()}“)"
+        if (text.contains('@')) near(t, FWD_VERBS, FWD_TARGETS, 8)?.let { return "will etwas an eine fremde Adresse schicken lassen" }
+        return null
     }
 
     fun containsSecret(text: String, secrets: List<String>) = secrets.any { it.length >= 12 && text.contains(it) }

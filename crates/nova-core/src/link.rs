@@ -835,6 +835,8 @@ async fn serve_conn(link: Arc<Link>, host: Arc<dyn LinkHost>, mut sock: tokio::n
     let _ = sock.shutdown().await;
 }
 
+static SLOTS: std::sync::LazyLock<Arc<tokio::sync::Semaphore>> = std::sync::LazyLock::new(|| Arc::new(tokio::sync::Semaphore::new(32)));
+
 /// Startet den kleinen Server (TCP) und die Antwort auf den Suchruf der App (UDP), beide auf Port 7341.
 pub async fn serve(link: Arc<Link>, host: Arc<dyn LinkHost>) -> std::io::Result<()> {
     let udp = tokio::net::UdpSocket::bind(("0.0.0.0", PORT)).await?;
@@ -857,7 +859,18 @@ pub async fn serve(link: Arc<Link>, host: Arc<dyn LinkHost>) -> std::io::Result<
             drop(sock);
             continue;
         }
-        tokio::spawn(serve_conn(link.clone(), host.clone(), sock, peer.ip()));
+        // Höchstens 32 Verbindungen gleichzeitig: Wer Nova mit langsamen Verbindungen fluten will, blockiert so
+        // nicht den ganzen PC (das echte Handy braucht eine oder zwei).
+        let Ok(permit) = SLOTS.clone().try_acquire_owned() else {
+            crate::wache::wache().fehlversuch(peer.ip(), "verbindungsflut", "Zu viele gleichzeitige Verbindungen an Novas Port.");
+            drop(sock);
+            continue;
+        };
+        let (link, host) = (link.clone(), host.clone());
+        tokio::spawn(async move {
+            serve_conn(link, host, sock, peer.ip()).await;
+            drop(permit);
+        });
     }
 }
 

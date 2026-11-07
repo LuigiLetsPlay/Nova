@@ -123,10 +123,17 @@ pub fn setup_autologon(data_dir: &Path) -> Result<(), String> {
 $k = 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\PasswordLess\Device'
 if (-not (Test-Path $k)) {{ New-Item -Path $k -Force | Out-Null }}
 New-ItemProperty -Path $k -Name DevicePasswordLessBuildVersion -Value 0 -PropertyType DWord -Force | Out-Null
-$exe = '{exe}'
-if (-not (Test-Path $exe)) {{ Invoke-WebRequest -UseBasicParsing 'https://live.sysinternals.com/Autologon64.exe' -OutFile $exe }}
+# Nur in einen Ordner, in den ohne Admin-Rechte niemand schreiben kann: Sonst könnte ein Programm ohne Rechte
+# die Datei zwischen Prüfung und Start austauschen und so Admin-Rechte bekommen.
+$dir = Join-Path $env:ProgramFiles 'Nova\Autologon'
+New-Item -ItemType Directory -Force -Path $dir | Out-Null
+$exe = Join-Path $dir 'Autologon64.exe'
+$cache = '{exe}'
+if (-not (Test-Path $exe)) {{
+  if (Test-Path $cache) {{ Copy-Item $cache $exe -Force }} else {{ Invoke-WebRequest -UseBasicParsing 'https://live.sysinternals.com/Autologon64.exe' -OutFile $exe }}
+}}
 $sig = Get-AuthenticodeSignature $exe
-if ($sig.Status -ne 'Valid' -or $sig.SignerCertificate.Subject -notmatch 'Microsoft') {{ Remove-Item $exe -Force; exit 1 }}
+if ($sig.Status -ne 'Valid' -or $sig.SignerCertificate.Subject -notmatch 'O=Microsoft Corporation') {{ Remove-Item $exe -Force; exit 1 }}
 Start-Process $exe -ArgumentList '/accepteula'
 "#
     );

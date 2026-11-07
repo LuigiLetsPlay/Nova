@@ -69,6 +69,11 @@ impl Remote {
         *said = Some((text.to_string(), Instant::now()));
     }
 
+    /// Sein letzter eigener Satz und wann (für Rückfragen wie „an diese Adresse?“ – „ja“).
+    pub fn last_said(&self) -> Option<(String, Instant)> {
+        self.said.lock().unwrap_or_else(|e| e.into_inner()).clone()
+    }
+
     pub fn send_allowed(&self) -> bool {
         self.said
             .lock()
