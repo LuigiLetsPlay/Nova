@@ -29,6 +29,9 @@ pub struct Card {
     pub days: i64,
     /// Für Fähigkeiten: der Code, den der Nutzer freigeben soll
     pub code: String,
+    /// Knöpfe zum Antippen; ein Klick kommt bei Nova an, als hätte er die Antwort gesagt
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub buttons: Vec<String>,
 }
 
 #[derive(Debug, Clone, Serialize, PartialEq)]
@@ -78,6 +81,7 @@ impl Plugin for DisplayPlugin {
                     "ort": {"type": "string", "description": "Für ort: Adresse oder Name"},
                     "url": {"type": "string", "description": "Für link: https-Adresse"},
                     "tage": {"type": "integer", "description": "Für kalender: wie viele Tage (Standard 7)"},
+                    "knoepfe": {"type": "array", "items": {"type": "string"}, "description": "Optional, max. 4: Antwort-Knöpfe, z. B. [\"Ja, lernen\", \"Nein\"]. Klickt er einen, bekommst du das sofort als seine Antwort. Ideal für Ja/Nein-Fragen (z. B. ob du einen Skill lernen sollst)."},
                     "id": {"type": "string", "description": "Optional. Gleiche ID ersetzt die alte Karte."}
                 }),
                 &["typ", "titel"],
@@ -137,6 +141,11 @@ impl Plugin for DisplayPlugin {
                     url,
                     days: arg_i64(args, "tage").unwrap_or(7).clamp(1, 60),
                     code: String::new(),
+                    buttons: args
+                        .get("knoepfe")
+                        .and_then(Value::as_array)
+                        .map(|a| a.iter().filter_map(|v| v.as_str()).map(|s| s.chars().take(40).collect()).take(4).collect())
+                        .unwrap_or_default(),
                 };
                 (self.emit)(BoardEvent::Show(card));
                 Ok(format!("Karte angezeigt (id {id})."))

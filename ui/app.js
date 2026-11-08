@@ -471,6 +471,20 @@ async function showCard(card) {
   const body = el("div", "content");
   node.append(body);
 
+  // Antwort-Knöpfe: ein Klick kommt bei Nova an, als hätte er die Antwort gesagt
+  if (Array.isArray(card.buttons) && card.buttons.length) {
+    const row = el("div", "actions");
+    card.buttons.forEach((label, i) => {
+      const b = el("button", i === 0 ? "primary" : "ghost", label);
+      b.onclick = () => {
+        removeCard(card.id);
+        send(`${label} (habe ich bei „${card.title || "deiner Frage"}“ angeklickt)`);
+      };
+      row.append(b);
+    });
+    node.append(row);
+  }
+
   node.style.visibility = "hidden";
   cardsEl.append(node);
   await Promise.race([fillCard(node, card, body).catch(() => {}), sleep(1500)]);
@@ -562,10 +576,12 @@ function fillApproval(body, card, kind, name, okLabel) {
   const ok = el("button", "primary", okLabel);
   const no = el("button", "ghost", "Verwerfen");
   const done = (msg) => { toast(msg, 3000); removeCard(card.id); };
+  // Nova soll merken, was er gedrückt hat, ohne dass er es sagen muss
+  const tell = (what) => send(`(Ich habe bei „${card.title || name}“ gerade auf „${what}“ gedrückt.)`);
   ok.onclick = () => invoke("approve_change", { kind, name })
-    .then(() => done(kind === "faehigkeit" ? "Freigegeben. Nova kann sie jetzt benutzen." : "Übernommen."))
+    .then(() => { done(kind === "faehigkeit" ? "Freigegeben. Nova kann sie jetzt benutzen." : "Übernommen."); tell(okLabel); })
     .catch((e) => toast(String(e)));
-  no.onclick = () => invoke("reject_change", { kind, name }).then(() => done("Verworfen.")).catch((e) => toast(String(e)));
+  no.onclick = () => invoke("reject_change", { kind, name }).then(() => { done("Verworfen."); tell("Verwerfen"); }).catch((e) => toast(String(e)));
   row.append(no, ok);
   body.append(row);
 }

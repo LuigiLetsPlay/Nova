@@ -174,7 +174,8 @@ impl Plugin for AnleitungenPlugin {
             tool(
                 "skill_installieren",
                 "Installiert einen gefundenen Skill (quelle wie owner/repo@skill oder GitHub-Adresse). NUR nachdem \
-                 er ausdrücklich Ja gesagt hat; dann bestaetigt=true.",
+                 er ausdrücklich Ja gesagt hat; dann bestaetigt=true. Frag ihn dafür am PC am besten mit einer Karte \
+                 (anzeigen, knoepfe [\"Ja, lernen\", \"Nein\"]) – sein Klick kommt als seine Antwort bei dir an.",
                 json!({"quelle": {"type": "string"}, "bestaetigt": {"type": "boolean"}}),
                 &["quelle", "bestaetigt"],
             ),
