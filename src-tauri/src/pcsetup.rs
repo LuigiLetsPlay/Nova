@@ -166,9 +166,15 @@ Remove-Item Env:ANTHROPIC_API_KEY -ErrorAction SilentlyContinue
 $c = (Get-Command claude -ErrorAction SilentlyContinue).Source
 if (-not $c) { $p = Join-Path $env:USERPROFILE '.local\bin\claude.exe'; if (Test-Path $p) { $c = $p } }
 if (-not $c) {
-  Write-Host 'Installiere Claude Code (offizieller Installer von claude.ai) ...'
-  Invoke-RestMethod https://claude.ai/install.ps1 | Invoke-Expression
-  $c = Join-Path $env:USERPROFILE '.local\bin\claude.exe'
+  Write-Host 'Installiere Claude Code ueber winget (Windows-Paketverwaltung) ...'
+  winget install --id Anthropic.ClaudeCode -e --accept-package-agreements --accept-source-agreements
+  $c = (Get-Command claude -ErrorAction SilentlyContinue).Source
+  if (-not $c) { $p = Join-Path $env:USERPROFILE '.local\bin\claude.exe'; if (Test-Path $p) { $c = $p } }
+  if (-not $c) {
+    Write-Host 'Bitte Claude Code von der offiziellen Seite installieren, danach nochmal auf den Knopf in Nova klicken.'
+    Start-Process 'https://docs.claude.com/de/docs/claude-code/setup'
+    return
+  }
 }
 Write-Host ''
 Write-Host 'Gleich startet Claude Code. Melde dich mit deinem Claude-Konto (Max-Abo) an, NICHT mit einem API-Schluessel.'

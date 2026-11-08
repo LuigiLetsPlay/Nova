@@ -92,8 +92,8 @@ $env:Path = "$env:USERPROFILE\.local\bin;$env:Path"
 [Console]::OutputEncoding = [Text.Encoding]::UTF8
 if (-not (Get-Command uv -ErrorAction SilentlyContinue)) {
   'Installiere uv …'
-  powershell -NoProfile -ExecutionPolicy ByPass -c "irm https://astral.sh/uv/install.ps1 | iex" 2>&1
-  $env:Path = "$env:USERPROFILE\.local\bin;$env:Path"
+  winget install --id astral-sh.uv -e --accept-package-agreements --accept-source-agreements 2>&1
+  $env:Path = [Environment]::GetEnvironmentVariable('Path', 'User') + ";$env:LOCALAPPDATA\Microsoft\WinGet\Links;$env:USERPROFILE\.local\bin;$env:Path"
 }
 'Installiere Agent Reach …'
 uv tool install --force $NovaArgs.zip 2>&1
