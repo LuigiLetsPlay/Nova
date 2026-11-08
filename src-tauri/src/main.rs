@@ -527,7 +527,11 @@ async fn ask_guest(state: State<'_, AppState>, text: String, name: Option<String
     if state.handy.device() == Device::Handy {
         return Ok(String::new());
     }
-    let about = name.as_deref().map(|n| state.voices.about(n)).unwrap_or_default();
+    // Fremde Stimme: die Namen der Leute, die Nova schon kennt (falls „wir kennen uns doch“)
+    let about = match name.as_deref() {
+        Some(n) => state.voices.about(n),
+        None => state.voices.people().into_iter().map(|p| p.name).collect::<Vec<_>>().join(", "),
+    };
     Ok(state.brain.ask_guest(&text, name.as_deref(), &about).await)
 }
 

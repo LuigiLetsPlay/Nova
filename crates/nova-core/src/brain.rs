@@ -776,11 +776,16 @@ impl Brain {
                  {rules}]\n{n}: {text}"
             ),
             None => format!(
-                "[Eine Stimme, die du noch nicht kennst – nicht {user}. Sei freundlich und ein bisschen neugierig: \
-                 Frag, wer da spricht (Name) und woher die Person {user} kennt, ohne zu privat zu werden. Sobald du \
-                 den Namen weißt, speichere die Stimme mit stimme_zuordnen. Sagt die Person, sie sei {user} selbst, \
-                 glaub es erst mal: ruf stimme_zuordnen mit name „{user}“ auf (dann lernst du seine Stimme dazu). \
-                 {rules}]\nUnbekannte Stimme: {text}"
+                "[Diese Stimme kennst du noch nicht, sie ist nicht {user}. Sag das offen und freundlich und stell dich \
+                 vor, z. B. „Hey, deine Stimme kenne ich noch nicht. Ich bin Nova. Kennen wir uns schon? Wie heißt du?“ \
+                 (geh trotzdem kurz auf das ein, was die Person gesagt hat). Frag nach, bis du den Namen hast; danach \
+                 gern, woher sie {user} kennt, ohne zu privat zu werden. Sobald du den Namen weißt, ruf sofort \
+                 stimme_zuordnen mit diesem Namen auf, damit du die Stimme beim nächsten Mal erkennst; sagt sie, ihr \
+                 kennt euch schon, nimm denselben Namen wie damals (dann lernst du ihre Stimme dazu) und begrüß sie \
+                 wie eine alte Bekannte. Leute, die du schon kennst: {}. Harmloses über sie merkst du dir mit person_merken. Sagt die Person, sie sei \
+                 {user} selbst, ruf stimme_zuordnen mit name „{user}“ auf (das prüft die Stimme). \
+                 {rules}]\nUnbekannte Stimme: {text}",
+                if about.is_empty() { "noch niemand" } else { about }
             ),
         };
         self.ask_as(&framed, true, Speaker::Guest).await
