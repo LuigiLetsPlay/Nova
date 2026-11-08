@@ -316,7 +316,32 @@ pub async fn check_eleven_key(key: &str) -> String {
 }
 
 /// Google-Gemini-Stimmen (kostenlos mit dem AI-Studio-Schlüssel). Neueste zuerst; welches Modell klappt, merkt sich Nova.
-const GEMINI_TTS: [&str; 4] = ["gemini-3.8-flash-tts", "gemini-3.8-flash-lite-tts", "gemini-3.1-flash-tts-preview", "gemini-2.5-flash-preview-tts"];
+/// Jedes Modell hat sein eigenes Gratis-Kontingent: ist eins voll, kommt das nächste dran.
+const GEMINI_TTS: [&str; 6] = [
+    "gemini-3.8-flash-tts",
+    "gemini-3.8-flash-lite-tts",
+    "gemini-3.1-flash-tts-preview",
+    "gemini-2.5-flash-tts",
+    "gemini-2.5-flash-preview-tts",
+    "gemini-2.5-pro-preview-tts",
+];
+/// Pro Modell: bis wann (Unix-Sekunden) es im Limit ist
+static GEMINI_MODEL_PAUSE: std::sync::Mutex<Vec<(&'static str, i64)>> = std::sync::Mutex::new(Vec::new());
+
+/// Wie lange ein Google-Limit dauert: Minutenlimit laut retryDelay (sonst 60 s), Tageslimit bis zum Reset (09:00 UTC).
+pub fn gemini_retry_secs(body: &str, now: chrono::DateTime<chrono::Utc>) -> i64 {
+    if body.contains("PerDay") {
+        let reset = now.date_naive().and_hms_opt(9, 0, 0).unwrap().and_utc();
+        let reset = if reset <= now { reset + chrono::Duration::days(1) } else { reset };
+        return (reset - now).num_seconds();
+    }
+    body.split("\"retryDelay\"")
+        .nth(1)
+        .and_then(|r| r.split('"').nth(1))
+        .and_then(|d| d.trim_end_matches('s').parse::<f64>().ok())
+        .map(|d| d.ceil() as i64 + 2)
+        .unwrap_or(60)
+}
 static GEMINI_OK: std::sync::Mutex<Option<&'static str>> = std::sync::Mutex::new(None);
 /// Im Limit: bis dann (Unix-Sekunden) die Google-Stimme auslassen
 static GEMINI_PAUSE: std::sync::atomic::AtomicI64 = std::sync::atomic::AtomicI64::new(0);
@@ -371,7 +396,14 @@ pub async fn speak_gemini(s: &Settings, text: &str) -> anyhow::Result<Vec<u8>> {
         }
     });
     let mut last = anyhow::anyhow!("Keine Google-Stimme erreichbar");
+    let now = chrono::Utc::now().timestamp();
+    let paused: Vec<(&str, i64)> = GEMINI_MODEL_PAUSE.lock().unwrap_or_else(|e| e.into_inner()).iter().copied().filter(|(_, t)| *t > now).collect();
+    let mut limited: Option<i64> = None;
     for m in models {
+        if let Some((_, t)) = paused.iter().find(|(pm, _)| *pm == m) {
+            limited = Some(limited.map_or(*t, |l: i64| l.min(*t)));
+            continue;
+        }
         let resp = client()
             .post(format!("https://generativelanguage.googleapis.com/v1beta/models/{m}:generateContent"))
             .header("x-goog-api-key", &s.frei_google_key)
@@ -390,19 +422,34 @@ pub async fn speak_gemini(s: &Settings, text: &str) -> anyhow::Result<Vec<u8>> {
                 last = anyhow::anyhow!("Google-Stimme: kein Ton in der Antwort");
             }
             429 => {
-                // Gratis-Limit erreicht: eine Weile die nächste kostenlose Stimme nehmen
-                GEMINI_PAUSE.store(chrono::Utc::now().timestamp() + 15 * 60, std::sync::atomic::Ordering::SeqCst);
-                anyhow::bail!("Google-Stimme: Gratis-Limit erreicht, ich nehme so lange eine andere.");
+                // Dieses Modell ist im Gratis-Limit: merken, wie lange, und das nächste Modell probieren
+                let until = now + gemini_retry_secs(&txt, chrono::Utc::now());
+                let mut p = GEMINI_MODEL_PAUSE.lock().unwrap_or_else(|e| e.into_inner());
+                p.retain(|(pm, t)| *pm != m && *t > now);
+                p.push((m, until));
+                limited = Some(limited.map_or(until, |l| l.min(until)));
             }
             401 | 403 => anyhow::bail!("Google-Schlüssel abgelehnt (Google AI Studio)."),
             _ => last = anyhow::anyhow!("Google-Stimme {m}: Fehler {status}: {}", txt.chars().take(150).collect::<String>()),
         }
+    }
+    if let Some(until) = limited {
+        // Alle erreichbaren Modelle im Limit: so lange nicht mehr fragen
+        GEMINI_PAUSE.store(until, std::sync::atomic::Ordering::SeqCst);
+        let mins = (until - now + 59) / 60;
+        let wann = if mins > 120 { "bis morgen früh".to_string() } else if mins <= 1 { "für eine Minute".to_string() } else { format!("für etwa {mins} Minuten") };
+        anyhow::bail!("Google-Stimme: Gratis-Limit erreicht, {wann} spreche ich mit einer anderen Stimme.");
     }
     Err(last)
 }
 
 /// Text -> Sprache mit Ersatz. Gibt (Audio-Bytes, MIME-Typ) zurück: ElevenLabs (MP3), sonst Piper auf dem PC (WAV).
 pub async fn speak_any(settings: &Settings, text: &str, free_only: bool) -> anyhow::Result<(Vec<u8>, &'static str)> {
+    speak_any_opts(settings, text, free_only, true).await
+}
+
+/// Wie speak_any; `gemini = false` spart das knappe Google-Kontingent (z. B. für vorab vertonte Füllsätze).
+pub async fn speak_any_opts(settings: &Settings, text: &str, free_only: bool, gemini: bool) -> anyhow::Result<(Vec<u8>, &'static str)> {
     let mut why = String::new();
     if !free_only && eleven_usable(settings) {
         match speak(settings, text).await {
@@ -413,7 +460,7 @@ pub async fn speak_any(settings: &Settings, text: &str, free_only: bool) -> anyh
             }
         }
     }
-    if gemini_on(settings) {
+    if gemini && gemini_on(settings) {
         match speak_gemini(settings, text).await {
             Ok(wav) => return Ok((wav, "audio/wav")),
             Err(e) => {
@@ -473,6 +520,16 @@ pub async fn transcribe(settings: &Settings, audio: Vec<u8>, mime: &str) -> anyh
 
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn google_limit_waits_as_long_as_google_says() {
+        let now = chrono::DateTime::parse_from_rfc3339("2026-11-08T23:10:00Z").unwrap().with_timezone(&chrono::Utc);
+        let minute = r#"{"error":{"code":429,"details":[{"@type":"type.googleapis.com/google.rpc.RetryInfo","retryDelay":"37s"}]}}"#;
+        assert_eq!(gemini_retry_secs(minute, now), 39);
+        let day = r#"{"quotaId":"GenerateRequestsPerDayPerProjectPerModel-FreeTier"}"#;
+        assert_eq!(gemini_retry_secs(day, now), (9 * 60 + 50) * 60);
+        assert_eq!(gemini_retry_secs("{}", now), 60);
+    }
 
     #[test]
     fn gemini_voice_becomes_wav() {

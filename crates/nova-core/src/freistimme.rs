@@ -105,8 +105,7 @@ fn note_block(e: &std::io::Error) {
 
 fn sac_error() -> anyhow::Error {
     anyhow::anyhow!(
-        "Smart App Control lässt die kostenlose PC-Stimme nicht zu. Trag in den Einstellungen einen kostenlosen \
-         Azure-Speech-Schlüssel ein, dann spricht und versteht Nova ohne Zusatzprogramme."
+        "Smart App Control lässt die Zusatz-Stimme (Piper) nicht zu, darum spreche ich solange mit der Windows-Stimme."
     )
 }
 

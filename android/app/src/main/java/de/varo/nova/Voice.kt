@@ -97,7 +97,7 @@ class Voice(private val context: Context, private val prefs: Prefs) {
             try {
                 geminiTts(text)
             } catch (e: Exception) {
-                if (e is HttpException && e.status == 429) prefs.googlePauseUntil = System.currentTimeMillis() + 15 * 60_000L
+                if (e is HttpException && e.status == 429) prefs.googlePauseUntil = modelPause.values.minOrNull() ?: (System.currentTimeMillis() + 60_000L)
                 null
             }
         } else null
@@ -131,13 +131,21 @@ class Voice(private val context: Context, private val prefs: Prefs) {
                     .put("prebuiltVoiceConfig", JSONObject().put("voiceName", prefs.googleStimme)))))
         var last: Exception = IllegalStateException("Keine Google-Stimme")
         val models = listOfNotNull(geminiModel) + GEMINI_TTS.filter { it != geminiModel }
+        var limited = false
         for (m in models) {
+            if ((modelPause[m] ?: 0L) > System.currentTimeMillis()) { limited = true; continue }
             val (status, bytes) = Http.request(
                 "https://generativelanguage.googleapis.com/v1beta/models/$m:generateContent", "POST",
                 mapOf("x-goog-api-key" to prefs.freiGoogle, "Content-Type" to "application/json"),
                 body.toString().toByteArray(), timeoutMs = 20_000,
             )
-            if (status == 429 || status == 401 || status == 403) throw HttpException(status, "Google-Stimme: Fehler $status")
+            if (status == 429) {
+                // Jedes Modell hat sein eigenes Gratis-Kontingent: merken, wie lange dieses voll ist, und das nächste probieren
+                modelPause[m] = System.currentTimeMillis() + retrySecs(String(bytes)) * 1000L
+                limited = true
+                continue
+            }
+            if (status == 401 || status == 403) throw HttpException(status, "Google-Stimme: Fehler $status")
             if (status != 200) { last = HttpException(status, String(bytes).take(150)); continue }
             val wav = geminiWav(JSONObject(String(bytes))) ?: continue
             geminiModel = m
@@ -145,6 +153,7 @@ class Voice(private val context: Context, private val prefs: Prefs) {
             f.writeBytes(wav)
             return f
         }
+        if (limited) throw HttpException(429, "Google-Stimme: Gratis-Limit erreicht")
         throw last
     }
 
@@ -419,7 +428,24 @@ class Voice(private val context: Context, private val prefs: Prefs) {
     }
 
     companion object {
-        val GEMINI_TTS = listOf("gemini-3.8-flash-tts", "gemini-3.8-flash-lite-tts", "gemini-3.1-flash-tts-preview", "gemini-2.5-flash-preview-tts")
+        val GEMINI_TTS = listOf(
+            "gemini-3.8-flash-tts", "gemini-3.8-flash-lite-tts", "gemini-3.1-flash-tts-preview",
+            "gemini-2.5-flash-tts", "gemini-2.5-flash-preview-tts", "gemini-2.5-pro-preview-tts",
+        )
+        /** Pro Modell: bis wann (Millisekunden) es im Gratis-Limit ist */
+        val modelPause = java.util.concurrent.ConcurrentHashMap<String, Long>()
+
+        /** Minutenlimit laut retryDelay (sonst 60 s); Tageslimit bis zum Reset um 09:00 UTC. */
+        fun retrySecs(body: String, nowMs: Long = System.currentTimeMillis()): Long {
+            if (body.contains("PerDay")) {
+                val day = 86_400_000L
+                var reset = nowMs - nowMs % day + 9 * 3_600_000L
+                if (reset <= nowMs) reset += day
+                return (reset - nowMs) / 1000
+            }
+            val d = Regex("\"retryDelay\"\\s*:\\s*\"([0-9.]+)s\"").find(body)?.groupValues?.get(1)?.toDoubleOrNull()
+            return if (d != null) kotlin.math.ceil(d).toLong() + 2 else 60
+        }
         @Volatile private var geminiModel: String? = null
 
         /** Antwort von Gemini (inlineData) -> WAV-Bytes */

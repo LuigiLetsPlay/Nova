@@ -466,10 +466,11 @@ async fn new_conversation(state: State<'_, AppState>) -> CmdResult<()> {
 
 /// Gibt MP3 als Base64 zurück. Fehler -> die Oberfläche nutzt die Windows-Stimme.
 #[tauri::command]
-async fn speak(state: State<'_, AppState>, text: String, free_only: Option<bool>) -> CmdResult<serde_json::Value> {
+async fn speak(state: State<'_, AppState>, text: String, free_only: Option<bool>, vorrat: Option<bool>) -> CmdResult<serde_json::Value> {
     let s = state.settings();
     let free = free_only.unwrap_or(false) || s.voice_engine == "kostenlos";
-    let (audio, mime) = voice::speak_any(&s, &text, free).await.map_err(err)?;
+    // Vorab vertonte Füllsätze nicht über das knappe Google-Kontingent
+    let (audio, mime) = voice::speak_any_opts(&s, &text, free, !vorrat.unwrap_or(false)).await.map_err(err)?;
     Ok(serde_json::json!({"b64": base64::engine::general_purpose::STANDARD.encode(audio), "mime": mime}))
 }
 

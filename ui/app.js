@@ -684,7 +684,7 @@ async function preloadFillers() {
   for (const t of [...FILLERS_ASK, ...FILLERS_DO]) {
     const key = `${engine}|${t}`;
     if (fillerCache[key]) continue;
-    try { fillerCache[key] = await invoke("speak", { text: t }); } catch { return; }
+    try { fillerCache[key] = await invoke("speak", { text: t, vorrat: true }); } catch { return; }
   }
 }
 async function sayFiller(text) {
@@ -694,8 +694,8 @@ async function sayFiller(text) {
   const t = list[Math.floor(Math.random() * list.length)];
   caption("nova", t);
   const a = fillerCache[`${settings?.voice_engine || ""}|${t}`];
+  // Ohne vorab vertonten Ton nur anzeigen: spart das Gratis-Kontingent der Stimme für die echte Antwort
   if (a) await playMp3(a.b64, a.mime);
-  else await say(t);
 }
 
 async function say(text) {
