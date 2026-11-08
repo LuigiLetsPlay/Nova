@@ -1,7 +1,7 @@
 //! Virenscan und Webseiten-Check.
 //! `virenscan`: prüft Dateien oder Ordner mit dem eingebauten Windows Defender (kostenlos, keine Daten nach draußen).
 //! `webseite_pruefen`: sucht Warnzeichen für Scam/Phishing/Downloads in einer Adresse und der Seite selbst
-//! und lässt den Seiten-Text unter Windows zusätzlich vom Defender prüfen. Nichts davon wird ausgeführt.
+//! Nichts davon wird heruntergeladen oder ausgeführt.
 
 use super::{arg_str, tool, Plugin, ToolError};
 use serde_json::{json, Value};
@@ -131,38 +131,33 @@ fn urteil(flags: &[String]) -> &'static str {
     }
 }
 
-#[cfg(windows)]
-fn defender() -> Option<std::path::PathBuf> {
-    // Neueste Plattform-Version zuerst, dann der klassische Ort.
-    let pd = std::env::var("ProgramData").unwrap_or_else(|_| r"C:\ProgramData".into());
-    let platform = std::path::Path::new(&pd).join(r"Microsoft\Windows Defender\Platform");
-    let mut best: Option<std::path::PathBuf> = None;
-    if let Ok(rd) = std::fs::read_dir(&platform) {
-        let mut dirs: Vec<_> = rd.flatten().map(|e| e.path()).filter(|p| p.join("MpCmdRun.exe").is_file()).collect();
-        dirs.sort();
-        best = dirs.pop().map(|p| p.join("MpCmdRun.exe"));
-    }
-    best.or_else(|| {
-        let pf = std::env::var("ProgramFiles").unwrap_or_else(|_| r"C:\Program Files".into());
-        let p = std::path::Path::new(&pf).join(r"Windows Defender\MpCmdRun.exe");
-        p.is_file().then_some(p)
-    })
-}
-
-/// Lässt Windows Defender eine Datei oder einen Ordner prüfen. Gefundenes stellt Defender selbst unter Quarantäne.
+/// Lässt Windows Defender über seinen offiziellen PowerShell-Befehl (Start-MpScan) prüfen.
+/// Gefundenes stellt Defender selbst unter Quarantäne.
 #[cfg(windows)]
 async fn defender_scan(path: &str) -> Result<String, ToolError> {
-    let exe = defender().ok_or_else(|| {
-        ToolError::new("Windows Defender ist nicht da oder ausgeschaltet (vielleicht läuft ein anderes Virenprogramm).")
-    })?;
-    let mut cmd = tokio::process::Command::new(exe);
-    cmd.args(["-Scan", "-ScanType", "3", "-File", path]).creation_flags(0x0800_0000);
+    let script = "$t = Get-Date; Start-MpScan -ScanType CustomScan -ScanPath $env:NOVA_SCAN_PFAD -ErrorAction Stop; \
+                  $d = @(Get-MpThreatDetection | Where-Object { $_.InitialDetectionTime -ge $t }); \
+                  if ($d.Count -eq 0) { 'ERGEBNIS 0' } else { 'ERGEBNIS 2'; \
+                  $d | ForEach-Object { 'Threat : ' + (Get-MpThreat -ThreatID $_.ThreatID).ThreatName } }";
+    let mut cmd = tokio::process::Command::new("powershell.exe");
+    cmd.args(["-NoProfile", "-NonInteractive", "-Command", script])
+        .env("NOVA_SCAN_PFAD", path)
+        .creation_flags(0x0800_0000);
     let out = tokio::time::timeout(Duration::from_secs(30 * 60), cmd.output())
         .await
         .map_err(|_| ToolError::new("Der Scan hat über 30 Minuten gedauert, ich habe abgebrochen."))?
         .map_err(|e| ToolError::new(format!("Defender ließ sich nicht starten: {e}")))?;
     let text = String::from_utf8_lossy(&out.stdout).to_string();
-    Ok(defender_result(out.status.code().unwrap_or(-1), &text))
+    let code = if text.contains("ERGEBNIS 0") {
+        0
+    } else if text.contains("ERGEBNIS 2") {
+        2
+    } else {
+        return Err(ToolError::new(
+            "Windows Defender konnte nicht prüfen. Vielleicht ist er ausgeschaltet oder ein anderes Virenprogramm läuft.",
+        ));
+    };
+    Ok(defender_result(code, &text))
 }
 
 #[cfg(not(windows))]
@@ -230,19 +225,6 @@ impl VirenscanPlugin {
                     let body = resp.bytes().await.map(|b| b[..b.len().min(1_500_000)].to_vec()).unwrap_or_default();
                     let html = String::from_utf8_lossy(&body).to_string();
                     flags.extend(page_flags(&html, ziel.scheme() == "https"));
-                    #[cfg(windows)]
-                    {
-                        // Seiten-Text (nur Text, wird nicht ausgeführt) vom Defender prüfen lassen.
-                        let dir = std::env::temp_dir().join("nova-scan");
-                        let _ = std::fs::create_dir_all(&dir);
-                        let f = dir.join("seite.html.txt");
-                        if std::fs::write(&f, &body).is_ok() {
-                            if let Ok(r) = defender_scan(&f.to_string_lossy()).await {
-                                zusatz.push_str(&format!(" {r}"));
-                            }
-                            let _ = std::fs::remove_file(&f);
-                        }
-                    }
                 }
             }
         }
@@ -275,7 +257,7 @@ impl Plugin for VirenscanPlugin {
                 "webseite_pruefen",
                 "Prüft eine Webseite oder einen Link auf Scam, Phishing, Fake-Shop und Virus-Downloads: Warnzeichen in \
                  der Adresse (nachgemachte Marken, komische Endungen, Weiterleitungen, direkte Downloads) und auf der \
-                 Seite; unter Windows prüft Defender zusätzlich den Seiten-Text. Lädt keine Programme herunter.",
+                 Seite. Lädt nichts herunter.",
                 json!({"url": {"type": "string", "description": "Die Adresse oder der Link"}}),
                 &["url"],
             ),
