@@ -24,7 +24,7 @@ object Words {
     /** Geht es um etwas am Handy (Apps, Nachrichten)? Das macht Nova am Handy selbst. */
     fun isPhoneTask(text: String): Boolean {
         val l = text.lowercase()
-        if (Regex("\\b(pc|computer|rechner|laptop)\\b").containsMatchIn(l)) return false
+        if (Regex("\\b(pc|computer|rechner|laptop|claude|cloud|chatgpt|gpt|codex)\\b").containsMatchIn(l)) return false
         return listOf("whatsapp", "whats app", "insta", "tiktok", "snapchat", "telegram", "nachricht", "handy", "app ",
             "chat", "story", "wecker", "timer", "anruf", "ruf ", "sms", "youtube", "spotify", "kamera", "galerie", "foto")
             .any { it in "$l " }

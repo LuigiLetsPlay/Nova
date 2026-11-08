@@ -1111,8 +1111,20 @@ async function showClaudeStatus() {
   }
 }
 
+async function showChatgptStatus() {
+  const el = $("#chatgpt-status");
+  if (!el) return;
+  try {
+    const st = await invoke("chatgpt_status");
+    el.textContent = { bereit: "ChatGPT (Codex): bereit ✓", anmelden: "ChatGPT (Codex): installiert, bitte anmelden", fehlt: "ChatGPT (Codex): noch nicht installiert" }[st] || st;
+  } catch (e) {
+    el.textContent = "ChatGPT: " + e;
+  }
+}
+
 function fillSettings(s) {
   showClaudeStatus();
+  showChatgptStatus();
   for (const f of $("#settings-form").elements) {
     if (!f.name) continue;
     if (f.name.startsWith("obs.")) {
@@ -1154,6 +1166,8 @@ $("#settings-form").addEventListener("submit", async (e) => {
     user_name: f.user_name.value.trim() || "Varo",
     anthropic_api_key: f.anthropic_api_key.value,
     claude_zugang: f.claude_zugang.value,
+    chatgpt_abo: f.chatgpt_abo.checked,
+    abo_zuerst: f.abo_zuerst.value,
     frei_google_key: f.frei_google_key.value.trim(),
     frei_groq_key: f.frei_groq_key.value.trim(),
     frei_openrouter_key: f.frei_openrouter_key.value.trim(),
@@ -1405,6 +1419,16 @@ $("#btn-security-lock").addEventListener("click", async () => { try { showSecuri
 $("#btn-security-unlock").addEventListener("click", async () => {
   if (!confirm("Sicherheitssperre wirklich aufheben?")) return;
   try { showSecurity(await invoke("security_unlock")); toast("Sperre aufgehoben.", 4000); } catch (e) { toast(String(e)); }
+});
+
+$("#btn-chatgpt").addEventListener("click", async () => {
+  try {
+    await invoke("chatgpt_einrichten");
+    toast("Ein Fenster öffnet sich: Mit deinem ChatGPT-Konto anmelden, nicht mit API-Schlüssel.", 15000);
+    setTimeout(showChatgptStatus, 60000);
+  } catch (e) {
+    toast(String(e));
+  }
 });
 
 $("#btn-claude").addEventListener("click", async () => {

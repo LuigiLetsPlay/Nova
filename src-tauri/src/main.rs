@@ -183,6 +183,18 @@ async fn claude_status() -> String {
     nova_core::abo::ClaudeCli::status().await.to_string()
 }
 
+/// Ist Codex (für sein ChatGPT-Abo) eingerichtet? "bereit", "anmelden" oder "fehlt".
+#[tauri::command]
+async fn chatgpt_status() -> String {
+    nova_core::abo::CodexCli::status().await.to_string()
+}
+
+/// Codex installieren bzw. mit seinem ChatGPT-Konto anmelden (öffnet ein Fenster).
+#[tauri::command]
+fn chatgpt_einrichten() -> CmdResult<()> {
+    pcsetup::chatgpt_einrichten()
+}
+
 /// Claude Code installieren bzw. mit seinem Abo anmelden (öffnet ein Fenster, er meldet sich selbst an).
 #[tauri::command]
 fn claude_einrichten() -> CmdResult<()> {
@@ -950,7 +962,9 @@ fn main() {
             let abo = Arc::new(nova_core::abo::ClaudeCli::new(data_dir.clone()));
             let brain = Brain::new(settings.clone(), memory.clone(), registry, Arc::new(HttpTransport::default()))
                 .with_free(Arc::new(nova_core::brain::FreeTransport::new(settings.clone())))
-                .with_abo(abo.clone());
+                .with_abo(abo.clone())
+                // ChatGPT über sein ChatGPT-Abo (Codex am PC), teilt sich Novas Werkzeug-Dienst
+                .with_chatgpt(Arc::new(nova_core::abo::CodexCli::new(data_dir.clone(), abo.shared_mcp())));
             let control_active = Arc::new(AtomicBool::new(false));
             let stop = brain.stop_flag();
             let brain = Arc::new(brain.with_computer(Arc::new(computer::Control {
@@ -1054,6 +1068,8 @@ fn main() {
         .invoke_handler(tauri::generate_handler![
             claude_status,
             claude_einrichten,
+            chatgpt_status,
+            chatgpt_einrichten,
             security_status,
             security_unlock,
             security_lock,

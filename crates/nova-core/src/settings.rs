@@ -69,6 +69,10 @@ pub struct Settings {
     /// Wie Nova an Claude kommt, wenn die freien KIs es nicht schaffen: "abo" = sein Claude-Abo über Claude Code am PC
     /// (kostet nichts extra; die bezahlte API nur, wenn er vorher „ja“ sagt), "api" = bezahlte API mit Guthaben.
     pub claude_zugang: String,
+    /// Sein ChatGPT-Abo (über Codex am PC) als zweites starkes Modell nutzen
+    pub chatgpt_abo: bool,
+    /// Welches Abo zuerst: "claude" oder "chatgpt" (ist eins im Limit, nimmt Nova das andere)
+    pub abo_zuerst: String,
     /// Kostenlose KI-Schlüssel für das Handy, wenn der PC aus ist (Google AI Studio, Groq, OpenRouter)
     pub frei_google_key: String,
     pub frei_groq_key: String,
@@ -210,6 +214,8 @@ impl Default for Settings {
             freellm_key: String::new(),
             freellm_mode: "zuerst".into(),
             claude_zugang: "abo".into(),
+            chatgpt_abo: true,
+            abo_zuerst: "claude".into(),
             frei_google_key: String::new(),
             frei_groq_key: String::new(),
             frei_openrouter_key: String::new(),

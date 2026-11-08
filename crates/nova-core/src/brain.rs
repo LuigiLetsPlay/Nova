@@ -277,6 +277,19 @@ fn screen_tool() -> Value {
     )
 }
 
+/// Verlangt er ausdrücklich ein bestimmtes starkes Modell?
+fn wants_model(text: &str) -> Option<&'static str> {
+    let l = text.to_lowercase();
+    let has = |w: &str| l.split(|c: char| !c.is_alphanumeric()).any(|x| x == w);
+    if has("chatgpt") || l.contains("chat gpt") || has("gpt") || has("codex") || has("openai") {
+        Some("ChatGPT")
+    } else if has("claude") || has("cloud") && (l.contains("frag") || l.contains("mit cloud") || l.contains("nimm")) {
+        Some("Claude")
+    } else {
+        None
+    }
+}
+
 /// Hat er „ja“ gesagt (zur Rückfrage, ob die bezahlte API okay ist)?
 fn is_yes(text: &str) -> bool {
     let l = text.to_lowercase();
@@ -368,10 +381,12 @@ impl McpHandler for Brain {
 const HANDOFF: &str = "an_claude_uebergeben";
 
 const FREE_NOTE: &str = "Du läufst gerade auf einem kostenlosen KI-Modell. Für alles Normale (Antworten, Fragen, \
-Merken, Listen, Kalender, Nachrichten) antwortest du selbst. Rufe SOFORT an_claude_uebergeben auf (statt selbst zu \
-antworten), wenn die Aufgabe den Bildschirm sehen oder Maus/Tastatur bedienen muss, eine neue Fähigkeit oder Code \
-braucht, viele schwierige Schritte hat, oder wenn du unsicher bist. Sag nie, dass du etwas nicht kannst, bevor du \
-übergeben hast.";
+Merken, Listen, Kalender, Nachrichten) antwortest du selbst. Du hast aber auch starke Modelle: Claude (über sein \
+Claude-Abo mit Claude Code) und ChatGPT (über sein ChatGPT-Abo mit Codex). Rufe SOFORT an_claude_uebergeben auf \
+(statt selbst zu antworten), wenn er ausdrücklich Claude oder ChatGPT will, wenn die Aufgabe den Bildschirm sehen \
+oder Maus/Tastatur bedienen muss, eine neue Fähigkeit oder Code braucht, viele schwierige Schritte hat, oder wenn du \
+unsicher bist. Behaupte nie, du hättest keinen Zugang zu Claude oder ChatGPT, und sag nie, dass du etwas nicht \
+kannst, bevor du übergeben hast.";
 
 /// Für freie Modelle: nur Text, Werkzeugaufrufe und -ergebnisse (keine Thinking-Blöcke, keine Bilder).
 fn plain_messages(messages: &[Value]) -> Vec<Value> {
@@ -439,7 +454,9 @@ pub struct Brain {
     /// Gerade läuft etwas Mitgehörtes aus dem PC-Ton (Video, Call): nur reden, nichts tun.
     heard: AtomicBool,
     /// Claude über sein Abo (Claude Code am PC) statt über die bezahlte API
-    abo: Option<Arc<dyn AboRunner>>,
+    abo: Vec<(&'static str, Arc<dyn AboRunner>)>,
+    /// Er hat in diesem Satz ausdrücklich Claude oder ChatGPT verlangt
+    prefer: std::sync::Mutex<Option<&'static str>>,
     /// Gerade arbeitet Claude Code für Nova (nur dann nimmt Novas Werkzeug-Dienst Aufrufe an)
     abo_active: AtomicBool,
     /// Claude Code steuert gerade den Bildschirm (am Ende abgeben)
@@ -494,7 +511,8 @@ impl Brain {
             }),
             computer: None,
             stop: Arc::new(AtomicBool::new(false)),
-            abo: None,
+            abo: vec![],
+            prefer: Default::default(),
             abo_active: AtomicBool::new(false),
             abo_control: AtomicBool::new(false),
             quiet: AtomicBool::new(false),
@@ -506,7 +524,13 @@ impl Brain {
 
     /// Claude über sein Abo (Claude Code). Ohne das nimmt Nova die bezahlte API nur, wenn er es erlaubt.
     pub fn with_abo(mut self, abo: Arc<dyn AboRunner>) -> Self {
-        self.abo = Some(abo);
+        self.abo.push(("Claude", abo));
+        self
+    }
+
+    /// ChatGPT über sein ChatGPT-Abo (Codex am PC), als zweites starkes Modell neben Claude.
+    pub fn with_chatgpt(mut self, abo: Arc<dyn AboRunner>) -> Self {
+        self.abo.push(("ChatGPT", abo));
         self
     }
 
@@ -777,6 +801,8 @@ impl Brain {
             _ => text,
         };
         *self.last_task.lock().unwrap_or_else(|e| e.into_inner()) = text.to_string();
+        // „Frag Claude …“ / „mach das mit ChatGPT“: gleich das starke Modell nehmen
+        *self.prefer.lock().unwrap_or_else(|e| e.into_inner()) = wants_model(text);
         let stale = session
             .last_activity
             .is_none_or(|t| t.elapsed() > SESSION_IDLE);
@@ -979,7 +1005,7 @@ impl Brain {
         let mut tools: Vec<Value> = self.tool_list().into_iter().filter(|t| t["name"] != "andere_ki_fragen").collect();
         tools.push(crate::tools::tool(
             HANDOFF,
-            "Gibt die Aufgabe an Claude (stärkeres Modell mit Bildschirmsteuerung) ab.",
+            "Gibt die Aufgabe an ein starkes Modell ab: Claude bzw. ChatGPT über seine Abos (mit Bildschirmsteuerung).",
             json!({"grund": {"type": "string"}}),
             &[],
         ));
@@ -1011,45 +1037,64 @@ impl Brain {
             return Some(("NICHTS".into(), false));
         }
         let owner = !self.guest_mode();
-        let problem = match &self.abo {
-            None => AboError::Fehlt,
-            Some(abo) => {
-                let prompt = abo_prompt(&s.user_name, system, messages, owner);
-                log::info!("Claude über das Abo (Claude Code)");
-                self.abo_active.store(true, Ordering::SeqCst);
-                let r = abo.run(&prompt, owner, self.stop.clone()).await;
-                self.abo_active.store(false, Ordering::SeqCst);
-                if self.abo_control.swap(false, Ordering::SeqCst) {
-                    if let Some(d) = self.computer.clone() {
-                        let _ = tokio::task::spawn_blocking(move || d.end()).await;
-                    }
-                }
-                match r {
-                    Ok(t) => {
-                        let t = if t.trim().is_empty() { "Erledigt.".to_string() } else { t };
-                        messages.push(json!({"role": "assistant", "content": [{"type": "text", "text": t}]}));
-                        return Some((t, true));
-                    }
-                    Err(AboError::Gestoppt) => return Some(("Okay, ich habe aufgehört.".into(), false)),
-                    Err(e) => {
-                        log::warn!("Claude-Abo: {e}");
-                        e
-                    }
+        // Reihenfolge: was er gerade verlangt hat, sonst seine Einstellung (Claude oder ChatGPT zuerst)
+        let first = self.prefer.lock().unwrap_or_else(|e| e.into_inner()).take()
+            .unwrap_or(if s.abo_zuerst == "chatgpt" { "ChatGPT" } else { "Claude" });
+        let mut list: Vec<(&'static str, Arc<dyn AboRunner>)> = self
+            .abo
+            .iter()
+            .filter(|(name, _)| owner || *name == "Claude") // Gäste nie über ChatGPT/Codex
+            .filter(|(name, _)| *name != "ChatGPT" || s.chatgpt_abo)
+            .cloned()
+            .collect();
+        list.sort_by_key(|(name, _)| *name != first);
+        let mut problems: Vec<(&str, AboError)> = vec![];
+        for (name, abo) in list {
+            let prompt = abo_prompt(&s.user_name, system, messages, owner);
+            log::info!("{name} über sein Abo");
+            self.abo_active.store(true, Ordering::SeqCst);
+            let r = abo.run(&prompt, owner, self.stop.clone()).await;
+            self.abo_active.store(false, Ordering::SeqCst);
+            if self.abo_control.swap(false, Ordering::SeqCst) {
+                if let Some(d) = self.computer.clone() {
+                    let _ = tokio::task::spawn_blocking(move || d.end()).await;
                 }
             }
+            match r {
+                Ok(t) => {
+                    let t = if t.trim().is_empty() { "Erledigt.".to_string() } else { t };
+                    messages.push(json!({"role": "assistant", "content": [{"type": "text", "text": t}]}));
+                    return Some((t, true));
+                }
+                Err(AboError::Gestoppt) => return Some(("Okay, ich habe aufgehört.".into(), false)),
+                Err(e) => {
+                    log::warn!("{name}-Abo: {e}");
+                    problems.push((name, e));
+                }
+            }
+        }
+        let names = |f: fn(&AboError) -> bool| problems.iter().filter(|(_, e)| f(e)).map(|(n, _)| *n).collect::<Vec<_>>().join(" und ");
+        let limited = names(|e| matches!(e, AboError::Limit(_)));
+        let problem = if problems.is_empty() {
+            AboError::Fehlt
+        } else if !limited.is_empty() {
+            AboError::Limit(limited.clone())
+        } else if problems.iter().all(|(_, e)| matches!(e, AboError::Fehlt | AboError::Login)) {
+            AboError::Fehlt
+        } else {
+            AboError::Sonst(String::new())
         };
         let mut text = match &problem {
-            AboError::Fehlt => "Dafür bräuchte ich Claude, aber Claude Code ist am PC noch nicht eingerichtet.".to_string(),
-            AboError::Login => "Dafür bräuchte ich Claude, aber Claude Code ist nicht mit deinem Abo angemeldet.".to_string(),
-            AboError::Limit(_) => "Dein Claude-Abo ist gerade im Limit.".to_string(),
-            _ => "Claude über dein Abo hat gerade nicht geklappt.".to_string(),
+            AboError::Fehlt => "Dafür bräuchte ich Claude oder ChatGPT, aber keins von beiden ist am PC eingerichtet und angemeldet.".to_string(),
+            AboError::Limit(_) => format!("Dein {limited}-Abo ist gerade im Limit."),
+            _ => "Claude und ChatGPT über deine Abos haben gerade nicht geklappt.".to_string(),
         };
         if owner && !s.anthropic_api_key.is_empty() {
             *self.paid_pending.lock().unwrap_or_else(|e| e.into_inner()) =
                 Some(self.last_task.lock().unwrap_or_else(|e| e.into_inner()).clone());
             text.push_str(" Ich könnte es über die bezahlte Claude-API machen, das kostet aber Guthaben. Soll ich? Sag einfach ja.");
         } else if owner && matches!(problem, AboError::Fehlt | AboError::Login) {
-            text.push_str(" In meinen Einstellungen unter „Claude“ kannst du es mit einem Klick einrichten.");
+            text.push_str(" In meinen Einstellungen unter „Gehirn“ kannst du es mit einem Klick einrichten.");
         } else {
             text.push_str(" Versuch es bitte gleich nochmal.");
         }
@@ -1102,6 +1147,7 @@ impl Brain {
     ) -> (String, bool) {
         // Freie KIs zuerst (wenn eingerichtet); bei Fehler, Limit oder Übergabe macht Claude den Rest dieses Zugs.
         let mut use_free = self.free.is_some()
+            && self.prefer.lock().unwrap_or_else(|e| e.into_inner()).is_none()
             && s.freellm_on()
             && s.freellm_mode == "zuerst"
             && !self.paid_once.load(Ordering::SeqCst);
@@ -1559,6 +1605,38 @@ mod tests {
         assert!(err);
         brain.abo_active.store(true, Ordering::SeqCst);
         assert!(brain.mcp_tools().iter().any(|t| t["name"] == "fakt_merken"));
+    }
+
+    #[tokio::test]
+    async fn chatgpt_steps_in_when_claude_is_at_its_limit() {
+        let (brain, claude, claude_abo) = setup_abo(
+            vec![Err(ApiError::RateLimit)],
+            vec![Err(AboError::Limit("usage limit reached".into()))],
+        );
+        let gpt = Arc::new(FakeAbo { answers: StdMutex::new(vec![Ok("Hier ChatGPT.".into())]), prompts: StdMutex::new(vec![]) });
+        let brain = brain.with_chatgpt(gpt.clone());
+        assert_eq!(brain.ask("Programmier mir was", true).await, "Hier ChatGPT.");
+        assert!(claude.calls.lock().unwrap().is_empty());
+        assert_eq!(claude_abo.prompts.lock().unwrap().len(), 1);
+        assert_eq!(gpt.prompts.lock().unwrap().len(), 1);
+    }
+
+    #[tokio::test]
+    async fn asking_for_chatgpt_skips_the_free_models() {
+        let (brain, _, claude_abo) = setup_abo(vec![], vec![]);
+        let gpt = Arc::new(FakeAbo { answers: StdMutex::new(vec![Ok("GPT hier.".into())]), prompts: StdMutex::new(vec![]) });
+        let brain = brain.with_chatgpt(gpt.clone());
+        assert_eq!(brain.ask("Frag mal ChatGPT, wie spät es in Tokio ist", true).await, "GPT hier.");
+        assert!(claude_abo.prompts.lock().unwrap().is_empty());
+    }
+
+    #[test]
+    fn model_wishes_are_heard() {
+        assert_eq!(wants_model("Frag ChatGPT"), Some("ChatGPT"));
+        assert_eq!(wants_model("Mach das mit Claude"), Some("Claude"));
+        assert_eq!(wants_model("Frag mal Cloud"), Some("Claude"));
+        assert_eq!(wants_model("Wie wird das Wetter, cloudy?"), None);
+        assert_eq!(wants_model("Wie spät ist es?"), None);
     }
 
     #[test]

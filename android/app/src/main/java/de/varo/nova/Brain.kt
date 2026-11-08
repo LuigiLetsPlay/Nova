@@ -51,7 +51,8 @@ class Brain(private val prefs: Prefs, private val tools: () -> List<Tool>) {
         private const val FREE_NOTE = "Du läufst gerade auf einem kostenlosen KI-Modell. Alles am Handy machst du selbst mit " +
             "deinen Werkzeugen, Schritt für Schritt: Apps öffnen (app_oeffnen), WhatsApp, Instagram, Nachrichten, Bildschirm " +
             "lesen und tippen, Wecker, Kalender, Listen. Das gibst du NIE ab. Nur wenn etwas auf dem PC passieren muss " +
-            "(Programme am PC, Dateien am PC, Code schreiben und einbauen), rufst du an_pc_uebergeben auf."
+            "(Programme am PC, Dateien am PC, Code schreiben und einbauen) oder wenn er ausdrücklich Claude oder ChatGPT will (seine Abos laufen am PC), rufst " +
+            "du an_pc_uebergeben auf. Behaupte nie, du hättest keinen Zugang zu Claude oder ChatGPT."
 
         private const val DIRECT_NOTE = "Du läufst gerade auf einem kostenlosen KI-Modell direkt auf dem Handy, der PC ist aus. " +
             "Hilf ihm so gut du kannst, auch beim Programmieren mit Erklärungen und Code zum Vorlesen in kurzen Sätzen. " +

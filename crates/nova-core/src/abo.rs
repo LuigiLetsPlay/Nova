@@ -200,13 +200,18 @@ pub fn to_mcp_content(out: &Value) -> Vec<Value> {
 /// Die echte Claude-Code-App am PC.
 pub struct ClaudeCli {
     ordner: PathBuf,
-    zugang: OnceLock<McpZugang>,
+    zugang: Arc<OnceLock<McpZugang>>,
 }
 
 impl ClaudeCli {
     /// `ordner` = Novas Datenordner (dort liegt die Verbindungsdatei für Novas Werkzeuge)
     pub fn new(ordner: PathBuf) -> Self {
-        Self { ordner, zugang: OnceLock::new() }
+        Self { ordner, zugang: Arc::new(OnceLock::new()) }
+    }
+
+    /// Derselbe Werkzeug-Dienst für Codex (ChatGPT-Abo).
+    pub fn shared_mcp(&self) -> Arc<OnceLock<McpZugang>> {
+        self.zugang.clone()
     }
 
     pub fn set_mcp(&self, z: McpZugang) {
@@ -310,31 +315,153 @@ impl AboRunner for ClaudeCli {
             .stdin(std::process::Stdio::piped())
             .stdout(std::process::Stdio::piped())
             .stderr(std::process::Stdio::piped());
-        let mut child = c.spawn().map_err(|e| match e.kind() {
-            std::io::ErrorKind::NotFound => AboError::Fehlt,
-            _ => AboError::Sonst(e.to_string()),
-        })?;
-        if let Some(mut stdin) = child.stdin.take() {
-            stdin.write_all(prompt.as_bytes()).await.map_err(|e| AboError::Sonst(e.to_string()))?;
-            drop(stdin);
-        }
-        let out = child.wait_with_output();
-        tokio::pin!(out);
-        let start = Instant::now();
-        let out = loop {
-            tokio::select! {
-                r = &mut out => break r.map_err(|e| AboError::Sonst(e.to_string()))?,
-                _ = tokio::time::sleep(Duration::from_millis(300)) => {
-                    if stop.load(Ordering::SeqCst) {
-                        return Err(AboError::Gestoppt);
-                    }
-                    if start.elapsed() > MAX_ZEIT {
-                        return Err(AboError::Sonst("hat zu lange gebraucht".into()));
-                    }
+        let out = run_child(c, prompt, &stop).await?;
+        parse_output(&String::from_utf8_lossy(&out.stdout), &String::from_utf8_lossy(&out.stderr))
+    }
+}
+
+/// Startet das Programm, gibt ihm den Auftrag über stdin und wartet (Stopp und Zeitlimit beachten).
+async fn run_child(mut c: tokio::process::Command, prompt: &str, stop: &AtomicBool) -> Result<std::process::Output, AboError> {
+    c.stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped());
+    let mut child = c.spawn().map_err(|e| match e.kind() {
+        std::io::ErrorKind::NotFound => AboError::Fehlt,
+        _ => AboError::Sonst(e.to_string()),
+    })?;
+    if let Some(mut stdin) = child.stdin.take() {
+        stdin.write_all(prompt.as_bytes()).await.map_err(|e| AboError::Sonst(e.to_string()))?;
+        drop(stdin);
+    }
+    let out = child.wait_with_output();
+    tokio::pin!(out);
+    let start = Instant::now();
+    loop {
+        tokio::select! {
+            r = &mut out => return r.map_err(|e| AboError::Sonst(e.to_string())),
+            _ = tokio::time::sleep(Duration::from_millis(300)) => {
+                if stop.load(Ordering::SeqCst) {
+                    return Err(AboError::Gestoppt);
+                }
+                if start.elapsed() > MAX_ZEIT {
+                    return Err(AboError::Sonst("hat zu lange gebraucht".into()));
                 }
             }
-        };
-        parse_output(&String::from_utf8_lossy(&out.stdout), &String::from_utf8_lossy(&out.stderr))
+        }
+    }
+}
+
+fn home() -> Option<PathBuf> {
+    std::env::var_os(if cfg!(windows) { "USERPROFILE" } else { "HOME" }).map(PathBuf::from)
+}
+
+/// Programm im PATH oder an den üblichen Installationsorten suchen.
+fn find_exe(base: &str) -> Option<PathBuf> {
+    let names: Vec<String> = if cfg!(windows) { vec![format!("{base}.exe"), format!("{base}.cmd")] } else { vec![base.to_string()] };
+    let mut dirs: Vec<PathBuf> = std::env::var_os("PATH").map(|p| std::env::split_paths(&p).collect()).unwrap_or_default();
+    if let Some(h) = home() {
+        dirs.push(h.join(".local").join("bin"));
+        dirs.push(h.join(".claude").join("local"));
+    }
+    if let Some(a) = std::env::var_os("APPDATA") {
+        dirs.push(PathBuf::from(a).join("npm"));
+    }
+    if let Some(l) = std::env::var_os("LOCALAPPDATA") {
+        dirs.push(PathBuf::from(l).join("Microsoft").join("WinGet").join("Links"));
+    }
+    dirs.iter().flat_map(|d| names.iter().map(move |n| d.join(n))).find(|p| p.is_file())
+}
+
+/// Befehl ohne Konsolenfenster; die genannten Umgebungsvariablen (API-Schlüssel) werden entfernt.
+fn command(exe: &Path, remove_env: &[&str]) -> tokio::process::Command {
+    let is_cmd = exe.extension().is_some_and(|e| e.eq_ignore_ascii_case("cmd"));
+    let mut c = if is_cmd {
+        let mut c = tokio::process::Command::new("cmd");
+        c.arg("/C").arg(exe);
+        c
+    } else {
+        tokio::process::Command::new(exe)
+    };
+    #[cfg(windows)]
+    c.creation_flags(0x0800_0000); // kein Konsolenfenster
+    for k in remove_env {
+        c.env_remove(k);
+    }
+    c.kill_on_drop(true);
+    c
+}
+
+/// ChatGPT über sein ChatGPT-Abo: die offizielle Codex-App von OpenAI (`codex exec`), angemeldet mit seinem
+/// ChatGPT-Konto. Ein OpenAI-API-Schlüssel wird ihr nie mitgegeben. Befehle laufen nur lesend (Sandbox), alles
+/// Verändernde geht über Novas Werkzeuge und damit über die Wache.
+pub struct CodexCli {
+    ordner: PathBuf,
+    zugang: Arc<OnceLock<McpZugang>>,
+}
+
+const OPENAI_ENV: [&str; 5] = ["OPENAI_API_KEY", "OPENAI_BASE_URL", "CODEX_API_KEY", "OPENAI_ORG_ID", "OPENAI_PROJECT"];
+
+impl CodexCli {
+    /// Teilt sich den Werkzeug-Dienst mit Claude Code (`ClaudeCli::shared_mcp`).
+    pub fn new(ordner: PathBuf, zugang: Arc<OnceLock<McpZugang>>) -> Self {
+        Self { ordner, zugang }
+    }
+
+    pub fn find() -> Option<PathBuf> {
+        find_exe("codex")
+    }
+
+    /// "bereit", "anmelden" oder "fehlt".
+    pub async fn status() -> &'static str {
+        let Some(exe) = Self::find() else { return "fehlt" };
+        let mut c = command(&exe, &OPENAI_ENV);
+        c.args(["login", "status"]).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null());
+        match tokio::time::timeout(Duration::from_secs(20), c.status()).await {
+            Ok(Ok(st)) if st.success() => "bereit",
+            Ok(Ok(_)) => "anmelden",
+            _ => "fehlt",
+        }
+    }
+}
+
+#[async_trait]
+impl AboRunner for CodexCli {
+    async fn run(&self, prompt: &str, owner: bool, stop: Arc<AtomicBool>) -> Result<String, AboError> {
+        if !owner {
+            return Err(AboError::Sonst("nur für ihn selbst".into()));
+        }
+        let exe = Self::find().ok_or(AboError::Fehlt)?;
+        // Nicht angemeldet: sofort weiter (sonst wartet Codex lange auf eine Verbindung)
+        match Self::status().await {
+            "fehlt" => return Err(AboError::Fehlt),
+            "anmelden" => return Err(AboError::Login),
+            _ => {}
+        }
+        let z = self.zugang.get().ok_or_else(|| AboError::Sonst("Novas Werkzeug-Dienst läuft nicht".into()))?;
+        let work = self.ordner.join("chatgpt-abo");
+        let _ = tokio::fs::create_dir_all(&work).await;
+        let last = work.join("antwort.txt");
+        let _ = tokio::fs::remove_file(&last).await;
+        let mut c = command(&exe, &OPENAI_ENV);
+        c.current_dir(&work)
+            .env("NOVA_MCP_TOKEN", &z.token)
+            .arg("exec")
+            .args(["--skip-git-repo-check", "--ephemeral", "--color", "never", "--sandbox", "read-only"])
+            .arg("-c")
+            .arg(format!("mcp_servers.nova.url=http://127.0.0.1:{}/mcp", z.port))
+            .arg("-c")
+            .arg("mcp_servers.nova.bearer_token_env_var=NOVA_MCP_TOKEN")
+            .arg("-c")
+            .arg("approval_policy=never")
+            .arg("-o")
+            .arg(&last)
+            .arg("-");
+        let out = run_child(c, prompt, &stop).await?;
+        let text = tokio::fs::read_to_string(&last).await.unwrap_or_default().trim().to_string();
+        if out.status.success() && !text.is_empty() {
+            return Ok(text);
+        }
+        Err(classify(&format!("{} {}", String::from_utf8_lossy(&out.stderr), String::from_utf8_lossy(&out.stdout))))
     }
 }
 
