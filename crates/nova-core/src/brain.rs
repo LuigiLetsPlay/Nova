@@ -277,6 +277,15 @@ fn screen_tool() -> Value {
     )
 }
 
+/// Grobe Schätzung, wie viele Tausend Tokens ein Claude-Code-Lauf kostet: Claude Code selbst braucht
+/// ~18 000 (System + Werkzeuge), dazu der Auftrag samt Verlauf, und jede Werkzeugrunde liest alles nochmal.
+fn claude_estimate(prompt: &str) -> (usize, usize) {
+    let own = prompt.chars().count() / 3;
+    let lo = (18_000 + own).div_ceil(1000).max(20);
+    let hi = ((18_000 + own) * 3).div_ceil(10_000) * 10;
+    (lo.div_ceil(5) * 5, hi.max(lo + 20))
+}
+
 /// Verlangt er ausdrücklich ein bestimmtes starkes Modell?
 fn wants_model(text: &str) -> Option<&'static str> {
     let l = text.to_lowercase();
@@ -467,6 +476,10 @@ pub struct Brain {
     paid_once: AtomicBool,
     /// Auftrag, für den Nova gefragt hat, ob er die bezahlte API nehmen darf
     paid_pending: std::sync::Mutex<Option<String>>,
+    /// Nova hat gefragt, ob es Claude (sein Abo) nehmen darf: der Auftrag dazu
+    claude_pending: std::sync::Mutex<Option<String>>,
+    /// Er hat „ja“ gesagt: einmal Claude ohne Nachfrage
+    claude_ok_once: AtomicBool,
     /// Was er zuletzt gesagt hat (für die Rückfrage zur bezahlten API)
     last_task: std::sync::Mutex<String>,
 }
@@ -484,7 +497,7 @@ const GUEST_TOOLS: [&str; 3] = ["stimme_zuordnen", "person_merken", "anzeigen"];
 const MAX_TOOL_ROUNDS: usize = 12;
 /// Eine Aufgabe am Bildschirm braucht viele kleine Schritte.
 const MAX_COMPUTER_ROUNDS: usize = 60;
-const SESSION_IDLE: Duration = Duration::from_secs(15 * 60);
+const SESSION_IDLE: Duration = Duration::from_secs(45 * 60);
 const FREE_TIMEOUT: Duration = Duration::from_secs(15);
 const SESSION_MAX_MESSAGES: usize = 60;
 
@@ -518,6 +531,8 @@ impl Brain {
             quiet: AtomicBool::new(false),
             paid_once: AtomicBool::new(false),
             paid_pending: Default::default(),
+            claude_pending: Default::default(),
+            claude_ok_once: Default::default(),
             last_task: Default::default(),
         }
     }
@@ -790,12 +805,24 @@ impl Brain {
         self.stop.store(false, Ordering::SeqCst);
         // Hat Nova gefragt, ob die bezahlte API diesmal okay ist, und er sagt „ja“: den Auftrag von vorhin damit machen.
         let pending = self.paid_pending.lock().unwrap_or_else(|e| e.into_inner()).take();
+        let claude_pending = self.claude_pending.lock().unwrap_or_else(|e| e.into_inner()).take();
         let task;
-        let text = match pending {
-            Some(t) if !self.guest_mode() && is_yes(text) => {
+        let text = match (pending, claude_pending) {
+            (Some(t), _) if !self.guest_mode() && is_yes(text) => {
                 log::info!("Er erlaubt einmal die bezahlte API");
                 self.paid_once.store(true, Ordering::SeqCst);
                 task = t;
+                task.as_str()
+            }
+            (_, Some(t)) if !self.guest_mode() && is_yes(text) && wants_model(text) != Some("ChatGPT") => {
+                log::info!("Er erlaubt einmal Claude");
+                self.claude_ok_once.store(true, Ordering::SeqCst);
+                task = format!("{t}\n(Er hat Ja gesagt: mach es jetzt mit Claude.)");
+                task.as_str()
+            }
+            (_, Some(t)) if !self.guest_mode() && wants_model(text) == Some("ChatGPT") && text.split_whitespace().count() <= 6 => {
+                // „nimm ChatGPT“ als Antwort auf die Frage: den Auftrag von vorhin mit ChatGPT
+                task = format!("{t}\n(Mach das mit ChatGPT.)");
                 task.as_str()
             }
             _ => text,
@@ -1038,8 +1065,10 @@ impl Brain {
         }
         let owner = !self.guest_mode();
         // Reihenfolge: was er gerade verlangt hat, sonst seine Einstellung (Claude oder ChatGPT zuerst)
-        let first = self.prefer.lock().unwrap_or_else(|e| e.into_inner()).take()
-            .unwrap_or(if s.abo_zuerst == "chatgpt" { "ChatGPT" } else { "Claude" });
+        let wish = self.prefer.lock().unwrap_or_else(|e| e.into_inner()).take();
+        // Er hat ausdrücklich Claude verlangt oder eben „ja“ gesagt: nicht nochmal fragen
+        let claude_ok = self.claude_ok_once.swap(false, Ordering::SeqCst) || wish == Some("Claude") || !s.claude_fragen;
+        let first = wish.unwrap_or(if s.abo_zuerst == "chatgpt" { "ChatGPT" } else { "Claude" });
         let mut list: Vec<(&'static str, Arc<dyn AboRunner>)> = self
             .abo
             .iter()
@@ -1051,6 +1080,22 @@ impl Brain {
         let mut problems: Vec<(&str, AboError)> = vec![];
         for (name, abo) in list {
             let prompt = abo_prompt(&s.user_name, system, messages, owner);
+            if name == "Claude" && owner && !claude_ok {
+                // Sein Claude-Kontingent braucht er für Wichtiges (z. B. Programmieren): erst fragen
+                *self.claude_pending.lock().unwrap_or_else(|e| e.into_inner()) =
+                    Some(self.last_task.lock().unwrap_or_else(|e| e.into_inner()).clone());
+                let (lo, hi) = claude_estimate(&prompt);
+                let before = if problems.is_empty() { String::new() } else { "ChatGPT hat es gerade nicht geschafft. ".into() };
+                let alt = if problems.is_empty() && self.abo.iter().any(|(n, _)| *n == "ChatGPT") && s.chatgpt_abo {
+                    " Oder soll ich ChatGPT nehmen?"
+                } else {
+                    ""
+                };
+                return Some((
+                    format!("{before}Das würde ich mit Claude machen. Das kostet ungefähr {lo} bis {hi} Tausend Tokens von deinem Claude-Abo. Soll ich? Sag einfach ja.{alt}"),
+                    false,
+                ));
+            }
             log::info!("{name} über sein Abo");
             self.abo_active.store(true, Ordering::SeqCst);
             let r = abo.run(&prompt, owner, self.stop.clone()).await;
@@ -1544,6 +1589,7 @@ mod tests {
     ) -> (Brain, Arc<Fake>, Arc<FakeAbo>) {
         let (brain, claude, _, _) = setup_free(vec![text("Hier die bezahlte API.")], free);
         brain.settings.write().unwrap().claude_zugang = "abo".into();
+        brain.settings.write().unwrap().claude_fragen = false;
         let a = Arc::new(FakeAbo { answers: StdMutex::new(abo), prompts: StdMutex::new(vec![]) });
         (brain.with_abo(a.clone()), claude, a)
     }
@@ -1560,6 +1606,24 @@ mod tests {
         let prompts = abo.prompts.lock().unwrap();
         assert!(prompts[0].0.contains("Bau mir eine neue Fähigkeit"));
         assert!(prompts[0].1);
+    }
+
+    #[tokio::test]
+    async fn asks_before_spending_his_claude() {
+        let handoff = || Ok(json!({
+            "content": [{"type": "tool_use", "id": "h", "name": HANDOFF, "input": {}}],
+            "stop_reason": "tool_use"
+        }));
+        let (brain, claude, abo) = setup_abo(vec![handoff()], vec![Ok("Fertig programmiert.".into())]);
+        brain.settings.write().unwrap().claude_fragen = true;
+        let r = brain.ask("Bau mir eine neue Fähigkeit", true).await;
+        assert!(r.contains("Tausend Tokens") && r.contains("Soll ich"), "{r}");
+        assert!(abo.prompts.lock().unwrap().is_empty(), "erst fragen");
+        assert_eq!(brain.ask("Ja", true).await, "Fertig programmiert.");
+        assert!(abo.prompts.lock().unwrap()[0].0.contains("Bau mir eine neue Fähigkeit"));
+        assert!(claude.calls.lock().unwrap().is_empty());
+        let (lo, hi) = claude_estimate("kurz");
+        assert!(lo >= 20 && hi > lo);
     }
 
     #[tokio::test]

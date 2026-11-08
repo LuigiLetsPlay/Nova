@@ -65,20 +65,30 @@ impl Plugin for HintergrundPlugin {
             ),
             tool(
                 "maus_erlauben",
-                "Nur wenn er es ausdrücklich erlaubt („nimm ruhig die Maus“): gibt dir Maus und Tastatur für ein paar \
-                 Minuten, obwohl er zockt.",
-                json!({"minuten": {"type": "integer", "description": "Standard 3"}}),
+                "Nur wenn er es ausdrücklich erlaubt („nimm ruhig die Maus“): gibt dir Maus und Tastatur, obwohl er zockt. \
+                 Die Erlaubnis gilt lange (Standard 2 Stunden, oder bis_widerruf), danach fragst du NICHT nochmal. \
+                 Sagt er „lass die Maus“ / „Maus wieder sperren“: maus_sperren.",
+                json!({"minuten": {"type": "integer", "description": "Standard 120"}, "bis_widerruf": {"type": "boolean"}}),
                 &[],
             ),
+            tool("maus_sperren", "Nimmt die Maus-Erlaubnis zurück (er will die Maus wieder für sich).", json!({}), &[]),
         ]
     }
 
     fn handle(&self, tool: &str, args: &Value) -> Result<String, ToolError> {
         match tool {
             "maus_erlauben" => {
-                let min = arg_i64(args, "minuten").unwrap_or(3).clamp(1, 30);
+                if args["bis_widerruf"].as_bool() == Some(true) {
+                    MOUSE_OK_UNTIL.store(i64::MAX, Ordering::SeqCst);
+                    return Ok("Maus und Tastatur sind frei, bis er es zurücknimmt. Nicht nochmal fragen.".into());
+                }
+                let min = arg_i64(args, "minuten").unwrap_or(120).clamp(1, 720);
                 MOUSE_OK_UNTIL.store(now() + min * 60, Ordering::SeqCst);
-                Ok(format!("Maus und Tastatur sind für {min} Minuten frei."))
+                Ok(format!("Maus und Tastatur sind für {min} Minuten frei. In der Zeit nicht nochmal fragen."))
+            }
+            "maus_sperren" => {
+                MOUSE_OK_UNTIL.store(0, Ordering::SeqCst);
+                Ok("Maus und Tastatur gehören wieder ihm, solange er zockt.".into())
             }
             "fenster_elemente" => {
                 let w = arg_str(args, "fenster").unwrap_or("").to_string();
@@ -109,6 +119,9 @@ impl Plugin for HintergrundPlugin {
                  (Twitch/YouTube, auch Citrus-Bot-Befehle) mit stream_chat_schreiben; Discord-Server-Kanal mit dem Nova-Bot; \
                  Discord als er: erst fenster_tippen an Discord (Text, dann taste enter) und mit fenster_elemente prüfen, \
                  klappt das nicht, handy_steuern (Discord-App am Handy). Erst wenn beides nicht geht, nach der Maus fragen."
+            ),
+            Some(game) => format!(
+                "Er zockt gerade ({game}), hat dir Maus und Tastatur aber schon erlaubt: benutze sie, ohne nochmal zu fragen."
             ),
             _ => String::new(),
         }

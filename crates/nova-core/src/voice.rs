@@ -109,6 +109,14 @@ pub fn reset_pause() {
 /// `pcm` = dieselbe Aufnahme als 16-kHz-Mono (für Whisper auf dem PC).
 pub async fn transcribe_any(settings: &Settings, audio: Vec<u8>, mime: &str, pcm: Option<Vec<i16>>) -> anyhow::Result<String> {
     let mut why = String::new();
+    // Zuerst Whisper (groß) über Groq: kostenlos, schnell, versteht Dialekt (Südtirolerisch) und mehrere Sprachen
+    if !settings.frei_groq_key.is_empty() {
+        match transcribe_groq(settings, audio.clone(), mime).await {
+            Ok(t) if !t.is_empty() => return Ok(t),
+            Ok(_) => {}
+            Err(e) => log::warn!("Groq-Spracherkennung: {e}"),
+        }
+    }
     if eleven_usable(settings) {
         match transcribe(settings, audio.clone(), mime).await {
             Ok(t) => return Ok(t),
@@ -139,6 +147,43 @@ pub async fn transcribe_any(settings: &Settings, audio: Vec<u8>, mime: &str, pcm
         }),
         _ => anyhow::bail!(if why.is_empty() { "Keine Spracherkennung verfügbar.".to_string() } else { why }),
     }
+}
+
+/// Hinweis an Whisper: wie er spricht (hilft bei Dialekt und Namen)
+pub const STT_HINT: &str = "Gespräch mit Nova, dem Assistenten von Varo. Er spricht Südtiroler Dialekt (Deutsch), \
+manchmal Italienisch oder Englisch. Schreib es in normalem Deutsch bzw. der gesprochenen Sprache.";
+
+/// Spracherkennung mit Whisper large-v3 über Groq (kostenlose Stufe, Sprache wird selbst erkannt).
+async fn transcribe_groq(settings: &Settings, audio: Vec<u8>, mime: &str) -> anyhow::Result<String> {
+    let ext = if mime.contains("ogg") { "ogg" } else if mime.contains("wav") { "wav" } else { "webm" };
+    let part = multipart::Part::bytes(audio).file_name(format!("aufnahme.{ext}")).mime_str(mime)?;
+    let form = multipart::Form::new()
+        .text("model", "whisper-large-v3")
+        .text("prompt", STT_HINT)
+        .text("temperature", "0")
+        .part("file", part);
+    let resp = reqwest::Client::builder()
+        .timeout(Duration::from_secs(15))
+        .build()?
+        .post("https://api.groq.com/openai/v1/audio/transcriptions")
+        .bearer_auth(&settings.frei_groq_key)
+        .multipart(form)
+        .send()
+        .await?;
+    anyhow::ensure!(resp.status().is_success(), "Groq {}", resp.status());
+    let v: serde_json::Value = resp.json().await?;
+    let t = v["text"].as_str().unwrap_or("").trim().to_string();
+    Ok(if whisper_ghost(&t) { String::new() } else { t })
+}
+
+/// Whisper erfindet bei Stille gern Sätze aus Fernseh-Untertiteln: die zählen nicht.
+pub fn whisper_ghost(t: &str) -> bool {
+    let l = t.to_lowercase();
+    l.is_empty()
+        || ["untertitel", "vielen dank fürs zuschauen", "danke fürs zuschauen", "copyright", "amara.org", "swr 20", "zdf", "bis zum nächsten mal"]
+            .iter()
+            .any(|g| l.contains(g))
+        || l.contains("südtiroler dialekt")
 }
 
 /// Spracherkennung über FreeLLMAPI (OpenAI-Format, falls der Router Whisper anbietet, z. B. über Groq).

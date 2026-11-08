@@ -30,6 +30,15 @@ object Words {
             .any { it in "$l " }
     }
 
+    /** „Nova, geh schlafen“ / „deaktivier dich“: am Handy Ruhe geben (Mikrofon aus), bis er Nova wieder holt. */
+    fun isSleepCommand(text: String): Boolean {
+        val l = text.lowercase().replace(Regex("[^\\p{L} ]"), " ").split(Regex("\\s+"))
+            .filter { it.isNotEmpty() && norm(it) !in VARIANTS && it !in setOf("bitte", "mal", "jetzt", "hey", "okay", "ok") }
+            .joinToString(" ")
+        return Regex("^(geh schlafen|schlaf|schlafen|leg dich schlafen|deaktivier dich|deaktiviere dich|deaktivieren|" +
+            "schalt dich aus|schalte dich aus|ausschalten|sei ruhig)$").matches(l)
+    }
+
     /** Hat er „ja“ gesagt (z. B. zur Frage, ob die bezahlte API okay ist)? */
     fun isYes(text: String): Boolean {
         val l = text.lowercase().trim().trim { !it.isLetterOrDigit() }

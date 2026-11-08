@@ -13,6 +13,11 @@ const NFFT: usize = 512;
 const MELS: usize = 26;
 const CEPS: usize = 13;
 
+/// Die ersten 24 Merkmale sind die Klangfarbe, danach (falls messbar) die Tonhöhe als ln(Hz).
+pub const TIMBRE: usize = 2 * (CEPS - 1);
+/// Mindest-Spielraum der Tonhöhe (ln): ~25 %. Männer- und Frauenstimmen liegen meist 50–80 % auseinander.
+const PITCH_MIN: f64 = 0.22;
+
 /// Profil-Schlüssel im Gedächtnis
 pub const PROFILE_KEY: &str = "_stimmabdruck_pc";
 
@@ -129,7 +134,59 @@ pub fn features(pcm: &[i16]) -> Option<Vec<f64>> {
         out[q - 1] = mean;
         out[CEPS - 1 + q - 1] = var.sqrt();
     }
+    if let Some(f0) = pitch(pcm) {
+        out.push(f0);
+    }
     Some(out)
+}
+
+/// Tonhöhe des Satzes: Median von ln(Grundton) über die stimmhaften Stellen (50–400 Hz, Autokorrelation).
+/// Die Klangfarbe allein verwechselt Stimmen leicht; die Tonhöhe trennt z. B. ihn sicher von seiner Freundin.
+pub fn pitch(pcm: &[i16]) -> Option<f64> {
+    const PW: usize = 640; // 40 ms
+    const MINLAG: usize = 40; // 400 Hz
+    const MAXLAG: usize = 320; // 50 Hz
+    let x: Vec<f64> = pcm.iter().map(|&v| v as f64).collect();
+    let mut frames: Vec<(f64, usize)> = Vec::new();
+    let mut pos = 0;
+    while pos + PW + MAXLAG <= x.len() {
+        let seg = &x[pos..pos + PW + MAXLAG];
+        let mean = seg.iter().sum::<f64>() / seg.len() as f64;
+        let seg: Vec<f64> = seg.iter().map(|v| v - mean).collect();
+        let e0: f64 = seg[..PW].iter().map(|v| v * v).sum();
+        if e0 > 1.0 {
+            let mut best = (0.0, 0usize);
+            let mut r = vec![0.0; MAXLAG + 1];
+            for (lag, rl) in r.iter_mut().enumerate().skip(MINLAG) {
+                let mut c = 0.0;
+                let mut el = 0.0;
+                for i in 0..PW {
+                    c += seg[i] * seg[i + lag];
+                    el += seg[i + lag] * seg[i + lag];
+                }
+                *rl = c / (e0 * el).sqrt().max(1e-9);
+                if *rl > best.0 {
+                    best = (*rl, lag);
+                }
+            }
+            if best.0 > 0.5 {
+                // kleinste Verzögerung mit fast gleich starkem Gipfel (sonst landet man eine Oktave zu tief)
+                let lag = (MINLAG..=best.1).find(|&l| r[l] >= 0.9 * best.0 && (l == MAXLAG || r[l] >= r[l + 1]) && r[l] >= r[l - 1]).unwrap_or(best.1);
+                frames.push((e0, lag));
+            }
+        }
+        pos += 2 * HOP;
+    }
+    if frames.len() < 12 {
+        return None;
+    }
+    // nur die lauteren Stellen
+    let mut en: Vec<f64> = frames.iter().map(|f| f.0).collect();
+    en.sort_by(|a, b| a.total_cmp(b));
+    let cut = en[frames.len() / 3];
+    let mut f0: Vec<f64> = frames.iter().filter(|f| f.0 >= cut).map(|f| (RATE / f.1 as f64).ln()).collect();
+    f0.sort_by(|a, b| a.total_cmp(b));
+    Some(f0[f0.len() / 2])
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -137,11 +194,22 @@ pub struct Profile {
     pub mean: Vec<f64>,
     pub scale: Vec<f64>,
     pub threshold: f64,
+    /// Tonhöhe seiner Stimme: (Mittel, Streuung) von ln(Hz); fehlt bei alten Abdrücken
+    #[serde(default)]
+    pub pitch: Option<(f64, f64)>,
 }
 
 impl Profile {
+    /// Passt die Tonhöhe (Spielraum × factor)? Ohne Messung: ja.
+    pub fn pitch_ok(&self, f: &[f64], factor: f64) -> bool {
+        match (self.pitch, f.get(TIMBRE)) {
+            (Some((m, sd)), Some(v)) => (v - m).abs() <= (3.0 * sd).max(PITCH_MIN) * factor,
+            _ => true,
+        }
+    }
+
     pub fn distance(&self, f: &[f64]) -> f64 {
-        let n = f.len().min(self.mean.len()).max(1);
+        let n = f.len().min(self.mean.len()).min(TIMBRE).max(1);
         ((0..n).map(|i| ((f[i] - self.mean[i]) / self.scale[i]).powi(2)).sum::<f64>() / n as f64).sqrt()
     }
 }
@@ -151,7 +219,10 @@ pub fn enroll(samples: &[Vec<f64>]) -> Option<Profile> {
     if samples.len() < 3 {
         return None;
     }
-    let dim = samples[0].len();
+    if samples.iter().any(|s| s.len() < TIMBRE) {
+        return None;
+    }
+    let dim = TIMBRE;
     let n = samples.len() as f64;
     let mean: Vec<f64> = (0..dim).map(|d| samples.iter().map(|s| s[d]).sum::<f64>() / n).collect();
     // Streuung je Merkmal, mit Untergrenze (sonst wird ein zufällig ruhiges Merkmal überbewertet)
@@ -162,11 +233,16 @@ pub fn enroll(samples: &[Vec<f64>]) -> Option<Profile> {
     let floor = sorted[dim / 2];
     let scale: Vec<f64> =
         (0..dim).map(|i| spread[i].max(floor) + 0.15 * if i < dim / 2 { 1.0 } else { 0.5 }).collect();
-    let p0 = Profile { mean, scale, threshold: 0.0 };
-    // Schwelle: großzügig über der Abweichung seiner eigenen Sätze
+    let pitches: Vec<f64> = samples.iter().filter_map(|s| s.get(TIMBRE).copied()).collect();
+    let pitch = (pitches.len() >= 3).then(|| {
+        let m = pitches.iter().sum::<f64>() / pitches.len() as f64;
+        let sd = (pitches.iter().map(|p| (p - m).powi(2)).sum::<f64>() / pitches.len() as f64).sqrt();
+        (m, sd.max(0.04))
+    });
+    let p0 = Profile { mean, scale, threshold: 0.0, pitch };
+    // Schwelle über der Abweichung seiner eigenen Sätze (seit 0.21 enger: fremde Stimmen kamen zu leicht durch)
     let own = samples.iter().map(|s| p0.distance(s)).fold(0.0, f64::max);
-    // großzügig: lieber einmal zu viel ihn erkennen als ihn ständig abweisen
-    Some(Profile { threshold: (own * 2.2).max(2.2), ..p0 })
+    Some(Profile { threshold: (own * 1.8).max(1.9), ..p0 })
 }
 
 /// Ist das die eingelernte Stimme? (true, wenn kein Profil oder der Satz zu kurz zum Prüfen ist)
@@ -174,7 +250,7 @@ pub fn matches(profile: Option<&Profile>, pcm: &[i16]) -> (bool, f64) {
     let Some(p) = profile else { return (true, 0.0) };
     let Some(f) = features(pcm) else { return (true, 0.0) };
     let d = p.distance(&f);
-    (d <= p.threshold, d)
+    (d <= p.threshold && p.pitch_ok(&f, 1.0), d)
 }
 
 /// Proben seiner Stimme (Einlernen + was Nova beim Benutzen sicher als ihn erkannt hat)
@@ -182,7 +258,9 @@ pub const SAMPLES_KEY: &str = "_stimmabdruck_proben";
 /// Andere Menschen, deren Stimme Nova kennt
 pub const PEOPLE_KEY: &str = "_stimmen_personen";
 /// Zwischen Schwelle und Schwelle×SOFT gilt eine Stimme noch als seine (nur nicht zum Lernen)
-const SOFT: f64 = 1.35;
+const SOFT: f64 = 1.2;
+/// Nur so sicher erkannte Sätze lernt Nova als seine dazu (sonst schleicht sich eine fremde Stimme ein)
+const LEARN: f64 = 0.85;
 /// Abstand, bis zu dem eine fremde Stimme als bekannte Person gilt
 const GUEST_MAX: f64 = 2.6;
 const MAX_SAMPLES: usize = 60;
@@ -268,11 +346,13 @@ impl Voices {
         let Some(owner) = self.profile() else { return (Who::Owner, 0.0) };
         let Some(f) = features(pcm) else { return (Who::Owner, 0.0) };
         let d = owner.distance(&f);
-        if d <= owner.threshold {
+        // andere Tonhöhe: sicher nicht er, egal wie ähnlich die Klangfarbe ist
+        let pitch_ok = owner.pitch_ok(&f, 1.0);
+        if pitch_ok && d <= owner.threshold * LEARN && owner.pitch_ok(&f, 0.8) {
             self.learn_owner(f);
             return (Who::Owner, d);
         }
-        if d <= owner.threshold * SOFT {
+        if pitch_ok && d <= owner.threshold * SOFT {
             return (Who::Owner, d);
         }
         // Bekannte Person?
@@ -283,8 +363,11 @@ impl Voices {
             .filter(|(_, p)| !p.samples.is_empty())
             .map(|(i, p)| {
                 let n = p.samples.len() as f64;
-                let mean: Vec<f64> = (0..f.len()).map(|k| p.samples.iter().map(|x| x[k]).sum::<f64>() / n).collect();
-                (i, Profile { mean, scale: owner.scale.clone(), threshold: 0.0 }.distance(&f))
+                let mean: Vec<f64> = (0..TIMBRE).map(|k| p.samples.iter().map(|x| x.get(k).copied().unwrap_or(0.0)).sum::<f64>() / n).collect();
+                let ps: Vec<f64> = p.samples.iter().filter_map(|x| x.get(TIMBRE).copied()).collect();
+                let pitch = (!ps.is_empty()).then(|| (ps.iter().sum::<f64>() / ps.len() as f64, 0.05));
+                let g = Profile { mean, scale: owner.scale.clone(), threshold: 0.0, pitch };
+                (i, if g.pitch_ok(&f, 1.0) { g.distance(&f) } else { f64::MAX })
             })
             .min_by(|a, b| a.1.total_cmp(&b.1));
         if let Some((i, gd)) = best.filter(|(_, gd)| *gd <= GUEST_MAX) {
@@ -299,7 +382,8 @@ impl Voices {
             return (Who::Guest(name), gd);
         }
         *self.last_unknown.lock().unwrap_or_else(|e| e.into_inner()) = Some(f);
-        (Who::Unknown, d)
+        // ganz andere Tonhöhe: auf keinen Fall „knapp daneben“
+        (Who::Unknown, if pitch_ok { d } else { d.max(owner.threshold * 10.0) })
     }
 
     /// Die „fremde“ Stimme sagt, sie sei er selbst. Liegt sie noch halbwegs nah an seinem Abdruck (z. B. erkältet,
@@ -311,7 +395,7 @@ impl Voices {
         };
         let Some(owner) = self.profile() else { return Ok("Alles klar.".into()) };
         let d = owner.distance(&f);
-        if d > owner.threshold * CLAIM_MAX {
+        if d > owner.threshold * CLAIM_MAX || !owner.pitch_ok(&f, 1.5) {
             *self.last_unknown.lock().unwrap_or_else(|e| e.into_inner()) = Some(f);
             return Err("Die Stimme klingt zu anders als sein Abdruck, ich übernehme sie nicht. Falls er es wirklich                         ist: Er soll die Stimme in den Einstellungen neu einlernen (oder sag stimmerkennung einlernen)."
                 .into());
@@ -632,7 +716,32 @@ mod tests {
         assert!(prof.distance(&hoarse) > thr * SOFT);
         *v.last_unknown.lock().unwrap() = Some(hoarse.clone());
         assert!(plug.handle("stimme_zuordnen", &serde_json::json!({"name": "varo"})).unwrap().contains("dazugelernt"));
-        assert!(v.samples().contains(&hoarse));
+        let last = v.samples().last().cloned().unwrap();
+        assert!(last.iter().zip(&hoarse).all(|(a, b)| (a - b).abs() < 1e-9));
         assert!(v.people().iter().all(|p| p.name != "varo"), "er ist kein Gast");
+    }
+
+    #[test]
+    fn pitch_tells_him_from_his_girlfriend() {
+        let f0 = pitch(&voice(120.0, 1.0, 1, 1.5)).unwrap().exp();
+        assert!((f0 - 120.0).abs() < 8.0, "Tonhöhe {f0}");
+        let f0 = pitch(&voice(210.0, 1.0, 1, 1.5)).unwrap().exp();
+        assert!((f0 - 210.0).abs() < 12.0, "Tonhöhe {f0}");
+        let samples: Vec<Vec<f64>> =
+            (0..5).map(|i| features(&voice(118.0 + i as f64 * 3.0, 1.0, i, 1.5)).unwrap()).collect();
+        let mem = crate::memory::Memory::new(crate::db::Db::in_memory().unwrap());
+        let v = Voices::new(mem);
+        let p = v.enroll(&samples).unwrap();
+        assert!(p.pitch.is_some());
+        assert_eq!(v.identify(&voice(122.0, 1.0, 8, 1.5)).0, Who::Owner);
+        // gleiche Klangfarbe, aber höhere Stimme: nicht er, und auch nicht „knapp daneben“
+        let (who, d) = v.identify(&voice(200.0, 1.0, 9, 1.5));
+        assert_eq!(who, Who::Unknown);
+        assert!(d > p.threshold * 2.0);
+        // „ich bin Varo“ mit ihrer Stimme klappt nicht
+        assert!(v.claim_owner().is_err());
+        // alte Abdrücke ohne Tonhöhe funktionieren weiter
+        let old: Profile = serde_json::from_str(r#"{"mean":[0.0],"scale":[1.0],"threshold":2.0}"#).unwrap();
+        assert!(old.pitch.is_none() && old.pitch_ok(&[0.0; 25], 1.0));
     }
 }

@@ -193,6 +193,12 @@ class Voice(private val context: Context, private val prefs: Prefs) {
     suspend fun transcribe(u: Utterance): String {
         val why = ArrayList<String>()
         val sdk33 = Build.VERSION.SDK_INT >= 33 && SpeechRecognizer.isRecognitionAvailable(context)
+        // 0. Whisper (groß) über Groq: kostenlos, schnell, versteht Dialekt und mehrere Sprachen
+        if (prefs.freiGroq.isNotEmpty()) {
+            runCatching { withContext(Dispatchers.IO) { groqStt(u.wav()) } }
+                .onSuccess { if (it.isNotBlank()) { lastProblem = ""; return it } else why += "Whisper: nichts erkannt" }
+                .onFailure { why += "Whisper: ${it.message}" }
+        }
         // 1. Auf dem Handy, offline (schnell, kostenlos) – sofern das deutsche Paket da ist
         if (sdk33 && SpeechRecognizer.isOnDeviceRecognitionAvailable(context) && System.currentTimeMillis() > offlineMissingUntil) {
             androidStt(u, true, why)?.takeIf { it.isNotBlank() }?.let { lastProblem = ""; return it }
@@ -312,6 +318,33 @@ class Voice(private val context: Context, private val prefs: Prefs) {
         val text = String(bytes)
         if (status != 200) throw HttpException(status, if (status == 401) "Schlüssel ungültig" else "Fehler $status")
         return JSONObject(text).optString("DisplayText").trim()
+    }
+
+    private fun groqStt(wav: ByteArray): String {
+        val boundary = "nova" + UUID.randomUUID().toString().replace("-", "")
+        val out = ByteArrayOutputStream()
+        fun field(name: String, value: String) {
+            out.write("--$boundary\r\nContent-Disposition: form-data; name=\"$name\"\r\n\r\n$value\r\n".toByteArray())
+        }
+        field("model", "whisper-large-v3")
+        field("temperature", "0")
+        field("prompt", "Gespräch mit Nova, dem Assistenten von ${prefs.userName}. Er spricht Südtiroler Dialekt (Deutsch), " +
+            "manchmal Italienisch oder Englisch. Schreib es in normalem Deutsch bzw. der gesprochenen Sprache.")
+        out.write(("--$boundary\r\nContent-Disposition: form-data; name=\"file\"; filename=\"aufnahme.wav\"\r\n" +
+            "Content-Type: audio/wav\r\n\r\n").toByteArray())
+        out.write(wav)
+        out.write("\r\n--$boundary--\r\n".toByteArray())
+        val (status, bytes) = Http.request(
+            "https://api.groq.com/openai/v1/audio/transcriptions", "POST",
+            mapOf("Authorization" to "Bearer ${prefs.freiGroq}"), out.toByteArray(),
+            contentType = "multipart/form-data; boundary=$boundary", timeoutMs = 15_000,
+        )
+        val text = String(bytes)
+        if (status != 200) throw HttpException(status, if (status == 429) "Groq-Limit erreicht" else "Groq-Fehler $status")
+        val t = JSONObject(text).optString("text").trim()
+        // Whisper erfindet bei Stille gern Untertitel-Sätze: die zählen nicht
+        val l = t.lowercase()
+        return if (listOf("untertitel", "fürs zuschauen", "copyright", "amara.org", "zdf", "südtiroler dialekt").any { it in l }) "" else t
     }
 
     private fun elevenStt(wav: ByteArray): String {

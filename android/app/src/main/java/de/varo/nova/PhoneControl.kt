@@ -170,11 +170,20 @@ object PhoneControl {
         }
     }
 
+    /** Nach einer Aktion gleich den neuen Bildschirm mitliefern: spart der KI eine ganze Runde (schneller). */
+    suspend fun withScreen(r: String, waitMs: Long = 700): String {
+        delay(waitMs)
+        val h = Hand.instance ?: return r
+        val screen = runCatching { h.readScreen() }.getOrNull() ?: return r
+        return "$r\n\nNeuer Bildschirm (nicht extra lesen):\n$screen"
+    }
+
     fun tools(context: Context): List<Tool> = listOf(
         Tool(
             "bildschirm_lesen",
             "Liest, was gerade auf seinem Handy-Bildschirm steht: nummerierte Elemente (Knöpfe, Texte, Felder) mit Position. " +
-                "Grundlage fürs Steuern: danach tippen/eingeben per Nummer. Nach jeder Aktion neu lesen.",
+                "Grundlage fürs Steuern: danach tippen/eingeben per Nummer. tippen, eingeben, wischen und handy_taste liefern " +
+                "den neuen Bildschirm schon mit – dann nicht extra lesen.",
             JSONObject(), emptyList(),
         ) { Hand.instance?.readScreen() ?: noHand() },
         Tool(
@@ -193,7 +202,7 @@ object PhoneControl {
         ) { a ->
             val h = Hand.instance ?: return@Tool noHand()
             val r = if (a.optBoolean("lange")) h.longPress(a.optString("element")) else h.tap(a.optString("element"), Sendeschutz.allowed())
-            delay(700); r
+            withScreen(r)
         },
         Tool(
             "tippen_bei", "Tippt an eine Bildschirm-Position (Pixel, wie bei bildschirm_lesen @x,y). Nur wenn es kein Element dafür gibt.",
@@ -201,7 +210,7 @@ object PhoneControl {
         ) { a ->
             val h = Hand.instance ?: return@Tool noHand()
             val r = if (h.tapAt(a.optDouble("x").toFloat(), a.optDouble("y").toFloat())) "Angetippt." else "Ging nicht."
-            delay(700); r
+            withScreen(r)
         },
         Tool(
             "eingeben", "Schreibt Text in ein Eingabefeld auf dem Handy (ohne element: das aktive/erste Feld). abschicken = Enter drücken.",
@@ -217,16 +226,16 @@ object PhoneControl {
                 val chatApp = Messages.APPS.containsKey(pkg)
                 r += " " + h.enter(!chatApp || Sendeschutz.allowed())
             }
-            delay(500); r
+            withScreen(r, 500)
         },
         Tool(
             "wischen", "Blättert/wischt auf dem Handy: runter (weiter, z. B. nächstes TikTok), hoch, links, rechts.",
             JSONObject().put("richtung", p("string", "runter/hoch/links/rechts")), listOf("richtung"),
-        ) { a -> Hand.instance?.scroll(a.optString("richtung")) ?: noHand() },
+        ) { a -> Hand.instance?.scroll(a.optString("richtung"))?.let { withScreen(it, 600) } ?: noHand() },
         Tool(
             "handy_taste", "Systemtaste am Handy: zurück, home, letzte_apps, benachrichtigungen, schnelleinstellungen, sperren.",
             JSONObject().put("taste", p("string", "")), listOf("taste"),
-        ) { a -> val r = Hand.instance?.global(a.optString("taste")) ?: noHand(); delay(600); r },
+        ) { a -> Hand.instance?.global(a.optString("taste"))?.let { withScreen(it, 600) } ?: noHand() },
         Tool(
             "kalender_oeffnen", "Öffnet die Kalender-App auf dem Handy (Google Kalender), optional an einem Tag (JJJJ-MM-TT).",
             JSONObject().put("datum", p("string", "Optional")), emptyList(),

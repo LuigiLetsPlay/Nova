@@ -3,6 +3,7 @@ package de.varo.nova
 import org.json.JSONArray
 import org.json.JSONObject
 import kotlin.math.PI
+import kotlin.math.abs
 import kotlin.math.cos
 import kotlin.math.ln
 import kotlin.math.log10
@@ -100,19 +101,78 @@ object VoicePrint {
             out[q - 1] = mean
             out[CEPS - 1 + q - 1] = sqrt(vals.sumOf { (it - mean) * (it - mean) } / vals.size)
         }
-        return out
+        val f0 = pitch(pcm) ?: return out
+        return out + f0
     }
 
-    class Profile(val mean: DoubleArray, val scale: DoubleArray, val threshold: Double) {
-        fun distance(f: DoubleArray) = sqrt(f.indices.sumOf { val d = (f[it] - mean[it]) / scale[it]; d * d } / f.size)
+    /** Die ersten 24 Merkmale sind die Klangfarbe, danach (falls messbar) die Tonhöhe als ln(Hz). */
+    const val TIMBRE = 2 * (CEPS - 1)
+    /** Mindest-Spielraum der Tonhöhe (ln): ~25 %. Männer- und Frauenstimmen liegen meist 50–80 % auseinander. */
+    const val PITCH_MIN = 0.22
+
+    /**
+     * Tonhöhe des Satzes: Median von ln(Grundton) über die stimmhaften Stellen (50–400 Hz, Autokorrelation).
+     * Die Klangfarbe allein verwechselt Stimmen leicht; die Tonhöhe trennt z. B. dich sicher von deiner Freundin.
+     */
+    fun pitch(pcm: ShortArray): Double? {
+        val pw = 640; val minLag = 40; val maxLag = 320
+        val frames = ArrayList<Pair<Double, Int>>()
+        val seg = DoubleArray(pw + maxLag)
+        val r = DoubleArray(maxLag + 1)
+        var pos = 0
+        while (pos + pw + maxLag <= pcm.size) {
+            var mean = 0.0
+            for (i in seg.indices) { seg[i] = pcm[pos + i].toDouble(); mean += seg[i] }
+            mean /= seg.size
+            for (i in seg.indices) seg[i] -= mean
+            var e0 = 0.0
+            for (i in 0 until pw) e0 += seg[i] * seg[i]
+            if (e0 > 1.0) {
+                var best = 0.0; var bestLag = 0
+                for (lag in minLag..maxLag) {
+                    var c = 0.0; var el = 0.0
+                    for (i in 0 until pw) { c += seg[i] * seg[i + lag]; el += seg[i + lag] * seg[i + lag] }
+                    r[lag] = c / max(1e-9, sqrt(e0 * el))
+                    if (r[lag] > best) { best = r[lag]; bestLag = lag }
+                }
+                if (best > 0.5) {
+                    // kleinste Verzögerung mit fast gleich starkem Gipfel (sonst landet man eine Oktave zu tief)
+                    val lag = (minLag..bestLag).firstOrNull { l ->
+                        r[l] >= 0.9 * best && (l == maxLag || r[l] >= r[l + 1]) && r[l] >= r[l - 1]
+                    } ?: bestLag
+                    frames.add(e0 to lag)
+                }
+            }
+            pos += 2 * HOP
+        }
+        if (frames.size < 12) return null
+        val cut = frames.map { it.first }.sorted()[frames.size / 3]
+        val f0 = frames.filter { it.first >= cut }.map { ln(RATE.toDouble() / it.second) }.sorted()
+        return f0[f0.size / 2]
+    }
+
+    /** [pitchMean]/[pitchSd]: Tonhöhe deiner Stimme (ln Hz); NaN bei alten Abdrücken ohne Tonhöhe. */
+    class Profile(val mean: DoubleArray, val scale: DoubleArray, val threshold: Double,
+                  val pitchMean: Double = Double.NaN, val pitchSd: Double = Double.NaN) {
+        fun distance(f: DoubleArray): Double {
+            val n = minOf(f.size, mean.size, TIMBRE).coerceAtLeast(1)
+            return sqrt((0 until n).sumOf { val d = (f[it] - mean[it]) / scale[it]; d * d } / n)
+        }
+        /** Passt die Tonhöhe (Spielraum × factor)? Ohne Messung: ja. */
+        fun pitchOk(f: DoubleArray, factor: Double = 1.0): Boolean {
+            if (pitchMean.isNaN() || f.size <= TIMBRE) return true
+            return abs(f[TIMBRE] - pitchMean) <= max(3 * pitchSd, PITCH_MIN) * factor
+        }
         fun toJson(): String = JSONObject().put("mean", JSONArray(mean.toList())).put("scale", JSONArray(scale.toList()))
-            .put("threshold", threshold).toString()
+            .put("threshold", threshold).also { if (!pitchMean.isNaN()) it.put("pitch", JSONArray(listOf(pitchMean, pitchSd))) }.toString()
 
         companion object {
             fun fromJson(s: String): Profile? = runCatching {
                 val o = JSONObject(s)
                 val m = o.getJSONArray("mean"); val sc = o.getJSONArray("scale")
-                Profile(DoubleArray(m.length()) { m.getDouble(it) }, DoubleArray(sc.length()) { sc.getDouble(it) }, o.getDouble("threshold"))
+                val p = o.optJSONArray("pitch")
+                Profile(DoubleArray(m.length()) { m.getDouble(it) }, DoubleArray(sc.length()) { sc.getDouble(it) }, o.getDouble("threshold"),
+                    p?.optDouble(0) ?: Double.NaN, p?.optDouble(1) ?: Double.NaN)
             }.getOrNull()
         }
     }
@@ -120,17 +180,23 @@ object VoicePrint {
     /** Aus mehreren eingelernten Sätzen ein Profil bauen. */
     fun enroll(samples: List<DoubleArray>): Profile {
         require(samples.size >= 3) { "Mindestens drei Sätze" }
-        val dim = samples[0].size
+        require(samples.all { it.size >= TIMBRE }) { "Ungültige Probe" }
+        val dim = TIMBRE
         val mean = DoubleArray(dim) { d -> samples.map { it[d] }.average() }
         // Streuung je Merkmal, mit Untergrenze (sonst wird ein zufällig ruhiges Merkmal überbewertet)
         val spread = DoubleArray(dim) { d -> sqrt(samples.sumOf { (it[d] - mean[d]).let { x -> x * x } } / samples.size) }
         val floor = spread.sorted()[dim / 2]
         val scale = DoubleArray(dim) { max(spread[it], floor) + 0.15 * (if (it < dim / 2) 1.0 else 0.5) }
+        val pitches = samples.filter { it.size > TIMBRE }.map { it[TIMBRE] }
+        var pm = Double.NaN; var psd = Double.NaN
+        if (pitches.size >= 3) {
+            pm = pitches.average()
+            psd = max(0.04, sqrt(pitches.sumOf { (it - pm) * (it - pm) } / pitches.size))
+        }
         val p0 = Profile(mean, scale, 0.0)
-        // Schwelle: großzügig über der Abweichung deiner eigenen Sätze
+        // Schwelle über der Abweichung deiner eigenen Sätze (seit 0.21 enger: fremde Stimmen kamen zu leicht durch)
         val own = samples.maxOf { p0.distance(it) }
-        // großzügig: lieber einmal zu viel dich erkennen als dich ständig abweisen
-        return Profile(mean, scale, max(2.2, own * 2.2))
+        return Profile(mean, scale, max(1.9, own * 1.8), pm, psd)
     }
 
     /** Ist das die eingelernte Stimme? (true, wenn kein Profil oder der Satz zu kurz zum Prüfen ist) */
@@ -138,11 +204,13 @@ object VoicePrint {
         if (profile == null) return true to 0.0
         val f = features(pcm) ?: return true to 0.0
         val d = profile.distance(f)
-        return (d <= profile.threshold * SOFT) to d
+        return (d <= profile.threshold * SOFT && profile.pitchOk(f)) to d
     }
 
     /** Zwischen Schwelle und Schwelle×SOFT gilt eine Stimme noch als deine (nur nicht zum Dazulernen). */
-    const val SOFT = 1.35
+    const val SOFT = 1.2
+    /** Nur so sicher erkannte Sätze lernt Nova als deine dazu (sonst schleicht sich eine fremde Stimme ein) */
+    const val LEARN = 0.85
     /** Abstand, bis zu dem eine fremde Stimme als bekannte Person gilt */
     const val GUEST_MAX = 2.6
     /** Bis zu diesem Vielfachen der Schwelle darf „ich bin Varo“ eine Stimme als deine dazulernen */
@@ -222,14 +290,18 @@ class Voices(private val load: (String) -> String, private val save: (String, St
         val owner = profile() ?: return Who.Owner to 0.0
         val f = VoicePrint.features(pcm) ?: return Who.Owner to 0.0
         val d = owner.distance(f)
-        if (d <= owner.threshold) { addOwnerSample(f, false); return Who.Owner to d }
-        if (d <= owner.threshold * VoicePrint.SOFT) return Who.Owner to d
+        // andere Tonhöhe: sicher nicht du, egal wie ähnlich die Klangfarbe ist
+        val pitchOk = owner.pitchOk(f)
+        if (pitchOk && d <= owner.threshold * VoicePrint.LEARN && owner.pitchOk(f, 0.8)) { addOwnerSample(f, false); return Who.Owner to d }
+        if (pitchOk && d <= owner.threshold * VoicePrint.SOFT) return Who.Owner to d
         val people = people()
         var best = -1; var bd = Double.MAX_VALUE
         people.forEachIndexed { i, p ->
             if (p.samples.isEmpty()) return@forEachIndexed
-            val mean = DoubleArray(f.size) { k -> p.samples.sumOf { it[k] } / p.samples.size }
-            val gd = VoicePrint.Profile(mean, owner.scale, 0.0).distance(f)
+            val mean = DoubleArray(VoicePrint.TIMBRE) { k -> p.samples.sumOf { it.getOrElse(k) { 0.0 } } / p.samples.size }
+            val ps = p.samples.filter { it.size > VoicePrint.TIMBRE }.map { it[VoicePrint.TIMBRE] }
+            val g = VoicePrint.Profile(mean, owner.scale, 0.0, if (ps.isEmpty()) Double.NaN else ps.average(), 0.05)
+            val gd = if (g.pitchOk(f)) g.distance(f) else Double.MAX_VALUE
             if (gd < bd) { bd = gd; best = i }
         }
         if (best >= 0 && bd <= VoicePrint.GUEST_MAX) {
@@ -240,14 +312,14 @@ class Voices(private val load: (String) -> String, private val save: (String, St
             return Who.Guest(p.name) to bd
         }
         lastUnknown = f
-        return Who.Unknown to d
+        return Who.Unknown to (if (pitchOk) d else max(d, owner.threshold * 10))
     }
 
     /** Die „fremde“ Stimme sagt, sie sei du: liegt sie halbwegs nah an deinem Abdruck, lernt Nova sie dazu. */
     fun claimOwner(): Boolean {
         val f = lastUnknown ?: return true
         val owner = profile() ?: return true
-        if (owner.distance(f) > owner.threshold * VoicePrint.CLAIM_MAX) return false
+        if (owner.distance(f) > owner.threshold * VoicePrint.CLAIM_MAX || !owner.pitchOk(f, 1.5)) return false
         lastUnknown = null
         addOwnerSample(f, true)
         return true

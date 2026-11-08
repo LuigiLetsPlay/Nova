@@ -514,7 +514,7 @@ fn voice_check(state: State<'_, AppState>, pcm_b64: String) -> CmdResult<serde_j
         voiceprint::Who::Guest(n) => serde_json::json!({"wer": "gast", "name": n}),
         // nah: knapp daneben (kurzer Satz, Nebengeräusch) – im laufenden Gespräch ist das wohl doch er
         voiceprint::Who::Unknown => {
-            let near = state.voices.profile().is_some_and(|p| d <= p.threshold * 2.0);
+            let near = state.voices.profile().is_some_and(|p| d <= p.threshold * 1.6);
             serde_json::json!({"wer": "fremd", "nah": near})
         }
     })

@@ -13,6 +13,8 @@ import android.net.NetworkCapabilities
 import android.os.Build
 import android.os.IBinder
 import android.os.PowerManager
+import android.os.VibrationEffect
+import android.os.Vibrator
 import android.provider.AlarmClock
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -217,6 +219,14 @@ class NovaService : Service() {
 
     // ---------------------------------------------------------------- Anzeige
 
+    /** Kurzes Summen: er spürt, dass Nova zuhört bzw. ihn gehört hat */
+    private fun buzz(ms: Long = 30) {
+        runCatching {
+            val v = getSystemService(Vibrator::class.java) ?: return
+            if (v.hasVibrator()) v.vibrate(VibrationEffect.createOneShot(ms, VibrationEffect.DEFAULT_AMPLITUDE))
+        }
+    }
+
     private fun setMood(m: Mood) {
         mood = m
         bubble.mood(m)
@@ -253,9 +263,15 @@ class NovaService : Service() {
 
     // ---------------------------------------------------------------- Wohnort
 
-    private suspend fun becomeLiving(greeting: String?) {
+    /** Nova ist von selbst aufs Handy gekommen (PC aus), nicht weil er es wollte: nach Ruhe geht Nova wieder schlafen */
+    @Volatile private var autoLiving = false
+    @Volatile private var lastUsed = 0L
+
+    private suspend fun becomeLiving(greeting: String?, auto: Boolean = false) {
         if (living && greeting != null) return
         log("Komme aufs Handy")
+        autoLiving = auto
+        lastUsed = System.currentTimeMillis()
         living = true
         prefs.living = true
         prefs.since = System.currentTimeMillis()
@@ -432,13 +448,14 @@ class NovaService : Service() {
                 if (!living && onWifi() && System.currentTimeMillis() - unreachableSince > 120_000 && !askedInternet) {
                     askedInternet = true
                     val remote = withContext(Dispatchers.IO) { link.status(viaInternet = true) }
-                    if (remote == null) inTurn(60_000) { becomeLiving("Dein PC ist aus, ich bin jetzt bei dir auf dem Handy.") }
+                    if (remote == null) inTurn(60_000) { becomeLiving("Dein PC ist aus, ich bin jetzt bei dir auf dem Handy.", auto = true) }
                 }
                 // Ausgang übers Internet nachtragen, höchstens alle 20 Minuten
                 if (shared.pendingCount() > 0 && relay.connected && System.currentTimeMillis() - lastInternetFlush > 20 * 60_000) {
                     lastInternetFlush = System.currentTimeMillis()
                     withContext(Dispatchers.IO) { shared.flush(viaInternet = true) }
                 }
+                sleepIfUnused()
                 continue
             }
             unreachableSince = 0L
@@ -447,6 +464,7 @@ class NovaService : Service() {
                 if (System.currentTimeMillis() - prefs.snapshotAt > 15 * 60_000) shared.refresh(viaInternet = false)
             }
             for (job in st.jobs) runPcJob(job) // Handy-Steuerung
+            sleepIfUnused()
             if (living) {
                 if (st.ort == "pc") {
                     // Wer zuletzt benutzt wurde, gewinnt
@@ -456,6 +474,17 @@ class NovaService : Service() {
                 for (n in st.notices) scope.launch { inTurn(60_000) { if (living) speak(n) } }
             } else if (st.ort == "handy") {
                 inTurn(60_000) { becomeLiving("Bin da.") }
+            }
+        }
+    }
+
+    /** Von selbst gekommen und 10 Minuten nicht benutzt: wieder schlafen (Mikrofon aus, spart Akku). */
+    private suspend fun sleepIfUnused() {
+        if (!living || !autoLiving || !prefs.paired || System.currentTimeMillis() - lastUsed < 10 * 60_000) return
+        inTurn(30_000) {
+            if (living && autoLiving) {
+                log("10 Minuten nicht gebraucht, Nova schläft am Handy wieder")
+                goDormant()
             }
         }
     }
@@ -554,9 +583,13 @@ class NovaService : Service() {
     private suspend fun listenOnce(waitMs: Long): Heard? {
         pttActive = true
         setMood(Mood.LISTENING)
+        bubble.say("Ich höre zu …", waitMs + 1000)
+        buzz()
         return try {
-            val u = ear.record(waitMs) { !pttActive || !living } ?: return null
+            val u = ear.record(waitMs) { !pttActive || !living } ?: run { bubble.say(""); return null }
             setMood(Mood.THINKING)
+            bubble.say("Gehört, einen Moment …", 15_000)
+            buzz(20)
             val who = scope.async { whoSpeaks(u) }
             val text = voice.transcribe(u)
             log("Angetippt, gehört: „${text.take(80)}“${if (text.isBlank()) " · " + voice.lastProblem else ""}")
@@ -647,6 +680,7 @@ class NovaService : Service() {
                     if (heard.isNotBlank() && who is Who.Owner) { earlier = heard; earlierAt = System.currentTimeMillis() }
                     continue
                 }
+                if (who is Who.Owner) buzz(25) // er spürt: Nova hat ihn gehört
                 if (who !is Who.Owner) {
                     // Andere Stimme mit „Nova“: freundlich kennenlernen statt Befehle auszuführen
                     if (isForNova(heard, followup = false, lastReply = "")) inTurn { handleGuest(woken.ifBlank { heard }, who) }
@@ -681,6 +715,9 @@ class NovaService : Service() {
     /** Auftrag, für den Nova gefragt hat, ob die bezahlte API okay ist */
     @Volatile private var pendingPaid: String? = null
 
+    /** Nova am PC hat zurückgefragt (z. B. „Claude nehmen? Sag ja“): die Antwort darauf geht an den PC */
+    @Volatile private var pcAsked = 0L
+
     /**
      * Die freien KIs am Handy schaffen es nicht: Nova am PC macht es (dort freie KIs und sein Claude-Abo, kostenlos).
      * Ist der PC aus, weckt Nova ihn. Die bezahlte API nur, wenn er dazu „ja“ sagt.
@@ -689,7 +726,10 @@ class NovaService : Service() {
         if (!prefs.paired) return "Koppel mich bitte mit dem PC. Dann denke ich mit den freien KIs und deinem Claude-Abo, ohne Guthaben."
         log("Freie KI am Handy reicht nicht, Nova am PC übernimmt")
         val first = withContext(Dispatchers.IO) { runCatching { link.task(text) } }
-        first.getOrNull()?.takeIf { it.isNotBlank() }?.let { return it }
+        first.getOrNull()?.takeIf { it.isNotBlank() }?.let {
+            if (it.contains("Soll ich?")) pcAsked = System.currentTimeMillis()
+            return it
+        }
         if (first.isSuccess) return "Am PC hat das gerade nicht geklappt."
         // PC aus: Mit den freien KIs direkt vom Handy helfen (ändern am PC geht erst, wenn er an ist)
         if (FreeDirect.available(prefs)) {
@@ -713,8 +753,17 @@ class NovaService : Service() {
         prefs.since = System.currentTimeMillis()
         when (Words.switchCommand(text)) {
             Words.Target.PC -> return goToPc()
-            Words.Target.HANDY -> return speak("Ich bin doch schon hier.")
+            Words.Target.HANDY -> {
+                autoLiving = false // ab jetzt bleibt Nova hier, bis er etwas anderes sagt
+                return speak("Ich bin doch schon hier.")
+            }
             null -> {}
+        }
+        lastUsed = System.currentTimeMillis()
+        autoLiving = false // er benutzt Nova hier: einmal Handy, immer Handy
+        if (Words.isSleepCommand(text)) {
+            speak("Okay, ich bin still. Hol mich über die Benachrichtigung zurück oder sag am PC „Nova switch Handy“.")
+            return goDormant()
         }
         lastOwnerText = text
         // „Öffne Insta“: sofort selbst erledigen, ohne KI (geht immer, auch ohne Internet)
@@ -724,12 +773,18 @@ class NovaService : Service() {
             speak(if (r.startsWith("Geöffnet: ")) "Okay, ${r.removePrefix("Geöffnet: ")} ist offen." else r)
             return
         }
-        bubble.say("„$text“", 3000)
+        bubble.say("„$text“\nDenke nach …", 30_000)
         setMood(Mood.THINKING)
         log("Befehl: „${text.take(80)}“")
         // Hat Nova gefragt, ob die bezahlte API okay ist? Dann zählt nur ein klares Ja.
         val paidTask = pendingPaid.also { pendingPaid = null }
-        var reply = if (paidTask != null && Words.isYes(text)) {
+        val answerToPc = System.currentTimeMillis() - pcAsked < 5 * 60_000 &&
+            (Words.isYes(text) || Regex("chat ?gpt|claude|cloud", RegexOption.IGNORE_CASE).containsMatchIn(text))
+        pcAsked = 0L
+        var reply = if (answerToPc) {
+            log("Antwort auf die Frage vom PC geht an den PC")
+            withFiller(text) { viaPc(text) }
+        } else if (paidTask != null && Words.isYes(text)) {
             log("Er erlaubt einmal die bezahlte API")
             withFiller(paidTask) { brain.askPaid(paidTask) { rolle, t -> shared.logTurn(rolle, t) } }
         } else withFiller(text) { brain.ask(text) { rolle, t -> shared.logTurn(rolle, t) } }

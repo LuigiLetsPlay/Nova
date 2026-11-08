@@ -73,6 +73,8 @@ pub struct Settings {
     pub chatgpt_abo: bool,
     /// Welches Abo zuerst: "claude" oder "chatgpt" (ist eins im Limit, nimmt Nova das andere)
     pub abo_zuerst: String,
+    /// Vor jedem Claude-Einsatz fragen (mit ungefähren Tokens), damit sein Claude-Kontingent für Wichtiges bleibt
+    pub claude_fragen: bool,
     /// Kostenlose KI-Schlüssel für das Handy, wenn der PC aus ist (Google AI Studio, Groq, OpenRouter)
     pub frei_google_key: String,
     pub frei_groq_key: String,
@@ -216,6 +218,7 @@ impl Default for Settings {
             claude_zugang: "abo".into(),
             chatgpt_abo: true,
             abo_zuerst: "claude".into(),
+            claude_fragen: true,
             frei_google_key: String::new(),
             frei_groq_key: String::new(),
             frei_openrouter_key: String::new(),

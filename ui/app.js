@@ -1167,6 +1167,7 @@ $("#settings-form").addEventListener("submit", async (e) => {
     anthropic_api_key: f.anthropic_api_key.value,
     claude_zugang: f.claude_zugang.value,
     chatgpt_abo: f.chatgpt_abo.checked,
+    claude_fragen: f.claude_fragen.checked,
     abo_zuerst: f.abo_zuerst.value,
     frei_google_key: f.frei_google_key.value.trim(),
     frei_groq_key: f.frei_groq_key.value.trim(),

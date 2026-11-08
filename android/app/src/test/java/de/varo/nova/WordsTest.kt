@@ -61,4 +61,11 @@ class WordsTest {
         assertNull(Words.openApp("Öffne Spotify am PC"))
         assertNull(Words.openApp("Geh in Insta und schreib Luigi"))
     }
+
+    @Test fun sleepCommand() {
+        assertTrue(Words.isSleepCommand("Nova, geh schlafen"))
+        assertTrue(Words.isSleepCommand("deaktivier dich bitte"))
+        assertFalse(Words.isSleepCommand("mach Spotify Pause"))
+        assertFalse(Words.isSleepCommand("wann soll ich schlafen gehen"))
+    }
 }

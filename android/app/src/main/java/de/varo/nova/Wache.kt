@@ -30,6 +30,9 @@ object Wache {
     /** Nur Bildschirminhalt war verdächtig: Verschicken und Eintippen gesperrt, Navigieren (tippen, wischen, Apps) nicht */
     @Volatile private var softUntil = 0L
 
+    /** Werkzeuge, deren Ergebnis den Bildschirminhalt enthält */
+    val ZEIGT_BILDSCHIRM = setOf("bildschirm_lesen", "bildschirm_ansehen", "tippen", "tippen_bei", "eingeben", "wischen", "handy_taste")
+
     /** Sein eigenes Handy bedienen: Nur das wird bei verdächtigem Bildschirminhalt noch erlaubt. */
     val NAVIGIEREN = setOf("tippen", "tippen_bei", "wischen", "app_oeffnen")
 

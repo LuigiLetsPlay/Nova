@@ -4,6 +4,7 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import kotlin.math.PI
+import kotlin.math.abs
 import kotlin.math.sin
 import kotlin.random.Random
 
@@ -49,5 +50,21 @@ class VoicePrintTest {
         // ganz andere Stimme behauptet, er zu sein: wird nicht übernommen
         v.identify(voice(400.0, 2600.0, 9))
         assertFalse(v.claimOwner())
+    }
+
+    @Test fun pitchTellsHimFromHisGirlfriend() {
+        val f0 = Math.exp(VoicePrint.pitch(voice(120.0, 700.0, 1))!!)
+        assertTrue("Tonhöhe $f0", abs(f0 - 120) < 10)
+        val store = HashMap<String, String>()
+        val v = Voices({ store[it] ?: "" }, { k, x -> store[k] = x })
+        val p = v.enroll((1..5).map { VoicePrint.features(voice(117.0 + it * 2, 700.0 + it * 10, it))!! })
+        assertFalse(p.pitchMean.isNaN())
+        assertTrue(v.identify(voice(121.0, 710.0, 42)).first == Who.Owner)
+        // gleiche Klangfarbe, höhere Stimme: nicht er
+        assertTrue(v.identify(voice(200.0, 710.0, 43)).first == Who.Unknown)
+        assertFalse(v.claimOwner())
+        // alter Abdruck ohne Tonhöhe geht weiter
+        val old = VoicePrint.Profile.fromJson("""{"mean":[0.0],"scale":[1.0],"threshold":2.0}""")!!
+        assertTrue(old.pitchOk(DoubleArray(25)))
     }
 }
