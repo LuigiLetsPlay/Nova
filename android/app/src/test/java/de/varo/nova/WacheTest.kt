@@ -29,4 +29,15 @@ class WacheTest {
         assertFalse(Wache.strict())
         assertTrue(Wache.containsSecret("x sk-ant-geheim-1234567890 y", listOf("sk-ant-geheim-1234567890")))
     }
+
+    @Test fun suspiciousScreenStillLetsHimNavigate() {
+        Wache.ownerSpoke()
+        Wache.taintScreen()
+        assertFalse(Wache.blocks("tippen"))
+        assertFalse(Wache.blocks("app_oeffnen"))
+        assertTrue(Wache.blocks("nachricht_senden"))
+        assertTrue(Wache.blocks("eingeben"))
+        Wache.ownerSpoke()
+        assertFalse(Wache.blocks("nachricht_senden"))
+    }
 }
