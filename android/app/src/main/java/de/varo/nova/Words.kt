@@ -108,13 +108,17 @@ object Words {
 
     private val SWITCH = setOf("switch", "switche", "switchen", "switsch", "swich", "swish", "switcher", "sweet", "wechsel",
         "wechsle", "wechseln", "geh", "gehe", "komm", "zieh", "spring", "rüber", "ruber", "zurück", "zuruck")
+    private val FILLER = setOf("bitte", "mal", "den", "dem", "der", "die", "jetzt", "wieder", "ok", "okay", "hey",
+        "du", "sollst", "kannst", "könntest", "solltest", "auf", "aufs", "mein", "meinem", "meinen", "mir", "zum", "zu",
+        "ins", "in", "einfach", "doch", "schnell", "mich", "rein")
+    private val MOVE = listOf("spring", "hüpf", "huepf", "zieh", "wander", "beam", "teleport", "gehst", "kommst")
     private val PC = setOf("pc", "pcs", "pece", "peace", "pize", "pizi", "computer", "rechner", "desktop", "laptop")
     private val PHONE = setOf("handy", "phone", "smartphone", "telefon", "hendy", "händy", "mobile")
 
     /** „Nova switch PC“, „switch zum PC“, „geh auf den Computer“, „Nova PC“ (auch wenn die Erkennung es leicht verhört) */
     fun switchCommand(text: String): Target? {
         val words = text.lowercase().split(Regex("[^\\p{L}\\p{N}]+")).filter { it.isNotEmpty() }
-            .filter { norm(it) !in VARIANTS && it !in setOf("bitte", "mal", "den", "dem", "der", "die", "jetzt", "wieder", "ok", "okay", "hey") }
+            .filter { norm(it) !in VARIANTS && it !in FILLER }
         if (words.isEmpty() || words.size > 5) return null
         val target = when {
             words.any { it in PHONE } -> Target.HANDY
@@ -122,6 +126,7 @@ object Words {
             else -> return null
         }
         // Ein Wort zum Wechseln, oder nur das Ziel allein („Nova, PC!“)
-        return if (words.size == 1 || words.any { it in SWITCH || it.startsWith("swit") || it.startsWith("wechs") }) target else null
+        return if (words.size == 1 || words.any { w -> w in SWITCH || w.startsWith("swit") || w.startsWith("wechs") ||
+                MOVE.any { w.startsWith(it) } }) target else null
     }
 }

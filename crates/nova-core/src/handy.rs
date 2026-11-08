@@ -33,9 +33,10 @@ fn now_ms() -> i64 {
 /// Erkennt „Nova switch Handy“ / „Nova switch PC“ (auch „wechsel aufs Handy“, leicht verhört „swich“, oder nur
 /// „Nova, Handy!“), ohne Claude zu fragen. Gleiche Regel wie in der App (`Words.switchCommand`).
 pub fn switch_command(text: &str) -> Option<Device> {
-    const FILLER: [&str; 17] = [
+    const FILLER: [&str; 37] = [
         "nova", "nowa", "novah", "nover", "noa", "noah", "novo", "bitte", "mal", "den", "dem", "der", "die", "jetzt",
-        "wieder", "ok", "okay",
+        "wieder", "ok", "okay", "du", "sollst", "kannst", "könntest", "solltest", "auf", "aufs", "mein", "meinem",
+        "meinen", "mir", "zum", "zu", "ins", "in", "einfach", "doch", "schnell", "mich", "rein",
     ];
     let t = text.to_lowercase();
     let words: Vec<&str> =
@@ -53,7 +54,8 @@ pub fn switch_command(text: &str) -> Option<Device> {
     let verb = words.iter().any(|w| {
         w.starts_with("swit")
             || w.starts_with("wechs")
-            || matches!(*w, "swich" | "swish" | "sweet" | "geh" | "gehe" | "komm" | "zieh" | "spring" | "rüber" | "zurück")
+            || ["spring", "hüpf", "huepf", "zieh", "wander", "beam", "teleport"].iter().any(|p| w.starts_with(p))
+            || matches!(*w, "swich" | "swish" | "sweet" | "geh" | "gehe" | "gehst" | "komm" | "kommst" | "rüber" | "zurück")
     });
     (verb || words.len() == 1).then_some(target)
 }
@@ -384,6 +386,10 @@ mod tests {
         assert_eq!(switch_command("Nova Handy"), Some(Device::Handy));
         assert_eq!(switch_command("mach den PC an"), None);
         assert_eq!(switch_command("Ich will nachher mein Handy auf den PC switchen und dann noch Musik hören"), None);
+        assert_eq!(switch_command("Du sollst bitte auf mein Handy springen"), Some(Device::Handy));
+        assert_eq!(switch_command("Nova, kannst du aufs Handy wechseln?"), Some(Device::Handy));
+        assert_eq!(switch_command("Spring zurück auf den PC"), Some(Device::Pc));
+        assert_eq!(switch_command("Mein Handy ist kaputt"), None);
     }
 
     #[tokio::test]

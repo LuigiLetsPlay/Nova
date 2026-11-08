@@ -19,6 +19,9 @@ class WordsTest {
     @Test
     fun switching() {
         assertEquals(Words.Target.HANDY, Words.switchCommand("NOVA SWITCH HANDY"))
+        assertEquals(Words.Target.HANDY, Words.switchCommand("Du sollst bitte auf mein Handy springen"))
+        assertEquals(Words.Target.PC, Words.switchCommand("Spring zurück auf den PC"))
+        assertNull(Words.switchCommand("Mein Handy ist kaputt"))
         assertEquals(Words.Target.PC, Words.switchCommand("Nova, switch PC!"))
         assertEquals(Words.Target.PC, Words.switchCommand("Nova switch PC."))
         assertNull(Words.switchCommand("Nova switch"))
