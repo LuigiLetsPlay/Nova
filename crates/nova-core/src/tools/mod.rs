@@ -21,6 +21,7 @@ pub mod pc;
 pub mod selfedit;
 pub mod skills;
 pub mod video;
+pub mod virenscan;
 
 use serde_json::{json, Value};
 use std::collections::HashMap;

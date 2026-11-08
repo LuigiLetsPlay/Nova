@@ -858,6 +858,7 @@ fn main() {
                 Arc::new(skills::PowerShell),
             )))?;
             registry.register(Arc::new(nova_core::tools::beobachter::BeobachterPlugin { memory: memory.clone() }))?;
+            registry.register(Arc::new(nova_core::tools::virenscan::VirenscanPlugin))?;
             let enroll_handle = app.handle().clone();
             let voices = Arc::new(voiceprint::Voices::new(memory.clone()));
             registry.register(Arc::new(voiceprint::StimmePlugin {
