@@ -1179,6 +1179,7 @@ $("#settings-form").addEventListener("submit", async (e) => {
     azure_speech_key: f.azure_speech_key.value.trim(),
     azure_speech_region: f.azure_speech_region.value.trim() || "westeurope",
     azure_voice: f.azure_voice.value.trim() || "de-DE-ConradNeural",
+    google_stimme: f.google_stimme.value,
     discord_bot_token: f.discord_bot_token.value,
     discord_user_id: f.discord_user_id.value.trim(),
     elevenlabs_voice_id: f.elevenlabs_voice_id.value.trim(),

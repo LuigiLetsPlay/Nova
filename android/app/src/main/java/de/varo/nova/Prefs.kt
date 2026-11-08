@@ -133,6 +133,14 @@ class Prefs(context: Context) {
     fun voices() = Voices({ str(it) }, { k, v -> put(k, v) })
 
     /** Kostenlose KI-Schlüssel (vom PC), damit Nova auch ohne PC denken kann */
+    /** Google-Gemini-Stimme (kostenlos mit dem Google-Schlüssel), „aus“ = nicht benutzen */
+    var googleStimme: String
+        get() = str("google_stimme", "Charon")
+        set(v) = put("google_stimme", v)
+    /** Google-Stimme im Gratis-Limit: bis dann auslassen */
+    var googlePauseUntil: Long
+        get() = p.getLong("google_pause", 0L)
+        set(v) = p.edit().putLong("google_pause", v).apply()
     var freiGoogle: String
         get() = secret("frei_google_key")
         set(v) = putSecret("frei_google_key", v.trim())

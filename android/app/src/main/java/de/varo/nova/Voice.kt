@@ -21,6 +21,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
+import org.json.JSONArray
 import org.json.JSONObject
 import java.io.ByteArrayOutputStream
 import java.io.File
@@ -90,9 +91,20 @@ class Voice(private val context: Context, private val prefs: Prefs) {
                 null
             }
         } else null
+        // Kostenlos und viel natürlicher als die Android-Stimme: Google-Gemini-Stimme mit dem freien Google-Schlüssel
+        val wav = if (mp3 == null && prefs.freiGoogle.isNotEmpty() && prefs.googleStimme != "aus" &&
+            System.currentTimeMillis() > prefs.googlePauseUntil) withContext(Dispatchers.IO) {
+            try {
+                geminiTts(text)
+            } catch (e: Exception) {
+                if (e is HttpException && e.status == 429) prefs.googlePauseUntil = System.currentTimeMillis() + 15 * 60_000L
+                null
+            }
+        } else null
         audio.requestAudioFocus(focus)
         try {
-            if (mp3 != null) playMp3(mp3) else androidTts(text)
+            val file = mp3 ?: wav
+            if (file != null) playMp3(file) else androidTts(text)
         } finally {
             withContext(NonCancellable) { audio.abandonAudioFocusRequest(focus) }
         }
@@ -108,6 +120,32 @@ class Voice(private val context: Context, private val prefs: Prefs) {
         stop()
         player?.release()
         tts?.shutdown()
+    }
+
+    private fun geminiTts(text: String): File {
+        val body = JSONObject()
+            .put("contents", JSONArray().put(JSONObject().put("parts", JSONArray().put(JSONObject().put("text", text)))))
+            .put("generationConfig", JSONObject()
+                .put("responseModalities", JSONArray().put("AUDIO"))
+                .put("speechConfig", JSONObject().put("voiceConfig", JSONObject()
+                    .put("prebuiltVoiceConfig", JSONObject().put("voiceName", prefs.googleStimme)))))
+        var last: Exception = IllegalStateException("Keine Google-Stimme")
+        val models = listOfNotNull(geminiModel) + GEMINI_TTS.filter { it != geminiModel }
+        for (m in models) {
+            val (status, bytes) = Http.request(
+                "https://generativelanguage.googleapis.com/v1beta/models/$m:generateContent", "POST",
+                mapOf("x-goog-api-key" to prefs.freiGoogle, "Content-Type" to "application/json"),
+                body.toString().toByteArray(), timeoutMs = 20_000,
+            )
+            if (status == 429 || status == 401 || status == 403) throw HttpException(status, "Google-Stimme: Fehler $status")
+            if (status != 200) { last = HttpException(status, String(bytes).take(150)); continue }
+            val wav = geminiWav(JSONObject(String(bytes))) ?: continue
+            geminiModel = m
+            val f = File(context.cacheDir, "nova-${UUID.randomUUID()}.wav")
+            f.writeBytes(wav)
+            return f
+        }
+        throw last
     }
 
     private fun elevenTts(text: String): File {
@@ -378,5 +416,32 @@ class Voice(private val context: Context, private val prefs: Prefs) {
         402 -> "ElevenLabs verlangt ein Abo für diese Stimme."
         429 -> "ElevenLabs-Kontingent erschöpft."
         else -> "ElevenLabs-Fehler $status: ${body.take(150)}"
+    }
+
+    companion object {
+        val GEMINI_TTS = listOf("gemini-3.8-flash-tts", "gemini-3.8-flash-lite-tts", "gemini-3.1-flash-tts-preview", "gemini-2.5-flash-preview-tts")
+        @Volatile private var geminiModel: String? = null
+
+        /** Antwort von Gemini (inlineData) -> WAV-Bytes */
+        fun geminiWav(r: JSONObject): ByteArray? {
+            val parts = r.optJSONArray("candidates")?.optJSONObject(0)?.optJSONObject("content")?.optJSONArray("parts") ?: return null
+            for (i in 0 until parts.length()) {
+                val d = parts.optJSONObject(i)?.let { it.optJSONObject("inlineData") ?: it.optJSONObject("inline_data") } ?: continue
+                val raw = android.util.Base64.decode(d.optString("data"), android.util.Base64.DEFAULT)
+                val mime = (d.optString("mimeType").ifEmpty { d.optString("mime_type") }).lowercase()
+                if (mime.contains("wav") || (raw.size > 4 && String(raw, 0, 4) == "RIFF")) return raw
+                val rate = Regex("rate=(\\d+)").find(mime)?.groupValues?.get(1)?.toIntOrNull() ?: 24_000
+                return wavFromPcm(raw, rate)
+            }
+            return null
+        }
+
+        fun wavFromPcm(pcm: ByteArray, rate: Int): ByteArray {
+            val b = java.nio.ByteBuffer.allocate(44 + pcm.size).order(java.nio.ByteOrder.LITTLE_ENDIAN)
+            b.put("RIFF".toByteArray()).putInt(36 + pcm.size).put("WAVEfmt ".toByteArray()).putInt(16)
+                .putShort(1).putShort(1).putInt(rate).putInt(rate * 2).putShort(2).putShort(16)
+                .put("data".toByteArray()).putInt(pcm.size).put(pcm)
+            return b.array()
+        }
     }
 }

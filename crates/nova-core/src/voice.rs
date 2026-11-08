@@ -315,6 +315,92 @@ pub async fn check_eleven_key(key: &str) -> String {
     }
 }
 
+/// Google-Gemini-Stimmen (kostenlos mit dem AI-Studio-Schlüssel). Neueste zuerst; welches Modell klappt, merkt sich Nova.
+const GEMINI_TTS: [&str; 4] = ["gemini-3.8-flash-tts", "gemini-3.8-flash-lite-tts", "gemini-3.1-flash-tts-preview", "gemini-2.5-flash-preview-tts"];
+static GEMINI_OK: std::sync::Mutex<Option<&'static str>> = std::sync::Mutex::new(None);
+/// Im Limit: bis dann (Unix-Sekunden) die Google-Stimme auslassen
+static GEMINI_PAUSE: std::sync::atomic::AtomicI64 = std::sync::atomic::AtomicI64::new(0);
+
+pub fn gemini_on(s: &Settings) -> bool {
+    !s.frei_google_key.is_empty() && s.google_stimme != "aus"
+        && chrono::Utc::now().timestamp() >= GEMINI_PAUSE.load(std::sync::atomic::Ordering::SeqCst)
+}
+
+/// Rohes 16-Bit-PCM (mono) in eine WAV-Datei packen.
+pub fn wav_from_pcm(pcm: &[u8], rate: u32) -> Vec<u8> {
+    let mut w = Vec::with_capacity(44 + pcm.len());
+    w.extend_from_slice(b"RIFF");
+    w.extend_from_slice(&(36 + pcm.len() as u32).to_le_bytes());
+    w.extend_from_slice(b"WAVEfmt ");
+    w.extend_from_slice(&16u32.to_le_bytes());
+    w.extend_from_slice(&1u16.to_le_bytes());
+    w.extend_from_slice(&1u16.to_le_bytes());
+    w.extend_from_slice(&rate.to_le_bytes());
+    w.extend_from_slice(&(rate * 2).to_le_bytes());
+    w.extend_from_slice(&2u16.to_le_bytes());
+    w.extend_from_slice(&16u16.to_le_bytes());
+    w.extend_from_slice(b"data");
+    w.extend_from_slice(&(pcm.len() as u32).to_le_bytes());
+    w.extend_from_slice(pcm);
+    w
+}
+
+/// Antwort von Gemini (inlineData) -> WAV
+pub fn gemini_audio(v: &serde_json::Value) -> Option<Vec<u8>> {
+    use base64::Engine;
+    let parts = v["candidates"][0]["content"]["parts"].as_array()?;
+    let d = parts.iter().find_map(|p| p.get("inlineData").or_else(|| p.get("inline_data")))?;
+    let bytes = base64::engine::general_purpose::STANDARD.decode(d["data"].as_str()?.trim()).ok()?;
+    let mime = d["mimeType"].as_str().or_else(|| d["mime_type"].as_str()).unwrap_or("").to_lowercase();
+    if bytes.starts_with(b"RIFF") || mime.contains("wav") {
+        return Some(bytes);
+    }
+    let rate = mime.split(';').find_map(|p| p.trim().strip_prefix("rate=")).and_then(|r| r.parse().ok()).unwrap_or(24_000);
+    Some(wav_from_pcm(&bytes, rate))
+}
+
+/// Text -> WAV über eine Google-Gemini-Stimme.
+pub async fn speak_gemini(s: &Settings, text: &str) -> anyhow::Result<Vec<u8>> {
+    let known = *GEMINI_OK.lock().unwrap_or_else(|e| e.into_inner());
+    let models: Vec<&'static str> = known.into_iter().chain(GEMINI_TTS.iter().copied().filter(|m| Some(*m) != known)).collect();
+    let body = serde_json::json!({
+        "contents": [{"parts": [{"text": text}]}],
+        "generationConfig": {
+            "responseModalities": ["AUDIO"],
+            "speechConfig": {"voiceConfig": {"prebuiltVoiceConfig": {"voiceName": s.google_stimme}}}
+        }
+    });
+    let mut last = anyhow::anyhow!("Keine Google-Stimme erreichbar");
+    for m in models {
+        let resp = client()
+            .post(format!("https://generativelanguage.googleapis.com/v1beta/models/{m}:generateContent"))
+            .header("x-goog-api-key", &s.frei_google_key)
+            .json(&body)
+            .send()
+            .await?;
+        let status = resp.status().as_u16();
+        let txt = resp.text().await.unwrap_or_default();
+        match status {
+            200 => {
+                let v: serde_json::Value = serde_json::from_str(&txt)?;
+                if let Some(wav) = gemini_audio(&v) {
+                    *GEMINI_OK.lock().unwrap_or_else(|e| e.into_inner()) = Some(m);
+                    return Ok(wav);
+                }
+                last = anyhow::anyhow!("Google-Stimme: kein Ton in der Antwort");
+            }
+            429 => {
+                // Gratis-Limit erreicht: eine Weile die nächste kostenlose Stimme nehmen
+                GEMINI_PAUSE.store(chrono::Utc::now().timestamp() + 15 * 60, std::sync::atomic::Ordering::SeqCst);
+                anyhow::bail!("Google-Stimme: Gratis-Limit erreicht, ich nehme so lange eine andere.");
+            }
+            401 | 403 => anyhow::bail!("Google-Schlüssel abgelehnt (Google AI Studio)."),
+            _ => last = anyhow::anyhow!("Google-Stimme {m}: Fehler {status}: {}", txt.chars().take(150).collect::<String>()),
+        }
+    }
+    Err(last)
+}
+
 /// Text -> Sprache mit Ersatz. Gibt (Audio-Bytes, MIME-Typ) zurück: ElevenLabs (MP3), sonst Piper auf dem PC (WAV).
 pub async fn speak_any(settings: &Settings, text: &str, free_only: bool) -> anyhow::Result<(Vec<u8>, &'static str)> {
     let mut why = String::new();
@@ -324,6 +410,15 @@ pub async fn speak_any(settings: &Settings, text: &str, free_only: bool) -> anyh
             Err(e) => {
                 why = e.to_string();
                 maybe_pause(&why);
+            }
+        }
+    }
+    if gemini_on(settings) {
+        match speak_gemini(settings, text).await {
+            Ok(wav) => return Ok((wav, "audio/wav")),
+            Err(e) => {
+                log::warn!("Google-Stimme: {e}");
+                *LAST_PROBLEM.lock().unwrap_or_else(|e| e.into_inner()) = e.to_string();
             }
         }
     }
@@ -378,6 +473,23 @@ pub async fn transcribe(settings: &Settings, audio: Vec<u8>, mime: &str) -> anyh
 
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn gemini_voice_becomes_wav() {
+        use base64::Engine;
+        let pcm = vec![0u8, 1, 2, 3];
+        let v = serde_json::json!({"candidates": [{"content": {"parts": [{"inlineData": {
+            "mimeType": "audio/L16;codec=pcm;rate=24000",
+            "data": base64::engine::general_purpose::STANDARD.encode(&pcm)}}]}}]});
+        let wav = gemini_audio(&v).unwrap();
+        assert!(wav.starts_with(b"RIFF") && wav.len() == 48);
+        assert_eq!(u32::from_le_bytes([wav[24], wav[25], wav[26], wav[27]]), 24_000);
+        let mut s = Settings::default();
+        assert!(!gemini_on(&s));
+        s.frei_google_key = "x".into();
+        assert!(gemini_on(&s));
+    }
+
     use super::*;
 
     #[test]

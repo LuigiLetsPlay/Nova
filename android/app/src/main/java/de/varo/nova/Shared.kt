@@ -105,6 +105,7 @@ class Shared(private val prefs: Prefs, private val link: PcLink) {
             sk.optString("elevenlabs_api_key").takeIf { it.isNotBlank() }?.let { prefs.elevenKey = it }
             sk.optString("azure_speech_key").takeIf { it.isNotBlank() }?.let { prefs.azureKey = it }
             sk.optString("frei_google_key").takeIf { it.isNotBlank() }?.let { prefs.freiGoogle = it }
+            sk.optString("google_stimme").takeIf { it.isNotBlank() }?.let { prefs.googleStimme = it }
             sk.optString("frei_groq_key").takeIf { it.isNotBlank() }?.let { prefs.freiGroq = it }
             sk.optString("frei_openrouter_key").takeIf { it.isNotBlank() }?.let { prefs.freiOpenrouter = it }
             sk.optString("azure_speech_region").takeIf { it.isNotBlank() }?.let { prefs.azureRegion = it }

@@ -34,6 +34,8 @@ pub struct Settings {
     pub azure_speech_region: String,
     /// Azure-Stimme, z. B. de-DE-ConradNeural
     pub azure_voice: String,
+    /// Google-Gemini-Stimme (kostenlos mit dem Google-AI-Studio-Schlüssel), z. B. Charon, Kore, Puck
+    pub google_stimme: String,
     pub elevenlabs_voice_id: String,
     pub elevenlabs_model: String,
     pub stt_model: String,
@@ -199,6 +201,7 @@ impl Default for Settings {
             azure_speech_key: String::new(),
             azure_speech_region: "westeurope".into(),
             azure_voice: "de-DE-ConradNeural".into(),
+            google_stimme: "Charon".into(),
             // "Adam" – eine Standardstimme, die auch im Gratis-Tarif über die API geht
             elevenlabs_voice_id: "pNInz6obpgDQGcFmaJgB".into(),
             elevenlabs_model: "eleven_flash_v2_5".into(),

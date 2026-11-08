@@ -202,6 +202,7 @@ class PcLink(private val context: Context, private val prefs: Prefs, private val
         r.optString("model").takeIf { it.isNotEmpty() }?.let { prefs.model = it }
         r.optString("claude_zugang").takeIf { it.isNotEmpty() }?.let { prefs.claudeZugang = it }
         r.optString("frei_google_key").takeIf { it.isNotEmpty() }?.let { prefs.freiGoogle = it }
+        r.optString("google_stimme").takeIf { it.isNotEmpty() }?.let { prefs.googleStimme = it }
         r.optString("frei_groq_key").takeIf { it.isNotEmpty() }?.let { prefs.freiGroq = it }
         r.optString("frei_openrouter_key").takeIf { it.isNotEmpty() }?.let { prefs.freiOpenrouter = it }
         r.optString("elevenlabs_api_key").takeIf { it.isNotEmpty() }?.let { prefs.elevenKey = it }
