@@ -152,8 +152,12 @@ class MainActivity : Activity() {
 
         col.addView(heading("5  NOVAS STIMME"))
         val voiceInfo = text("", 14f, Color.rgb(139, 148, 158))
-        fun voiceText() = if (prefs.voiceEngine != "kostenlos") "ElevenLabs. Sind die Credits leer, spricht Nova mit der kostenlosen Handy-Stimme: ${prefs.androidVoice.ifEmpty { "beste deutsche" }}."
-            else "Nur kostenlose Handy-Stimme: ${prefs.androidVoice.ifEmpty { "beste deutsche" }}. Bessere Stimmen: Einstellungen → Sprachausgabe → Google → Sprachdaten installieren."
+        fun voiceText(): String {
+            val google = prefs.freiGoogle.isNotEmpty() && prefs.googleStimme != "aus"
+            val free = if (google) "die Google-Stimme „${prefs.googleStimme}“ (gleich wie am PC, wählst du am PC aus)"
+                else "die Handy-Stimme ${prefs.androidVoice.ifEmpty { "(beste deutsche)" }}"
+            return if (prefs.voiceEngine != "kostenlos") "Zuerst ElevenLabs. Sind die Credits leer: $free." else "Nur kostenlos: $free."
+        }
         voiceInfo.text = voiceText()
         col.addView(voiceInfo)
         col.addView(button("Kostenlose Stimme wechseln") {
@@ -183,7 +187,21 @@ class MainActivity : Activity() {
         col.addView(text("Handy steuern: Nova liest, wer dir schreibt, öffnet Apps und den Kalender, tippt und wischt für dich und schickt Nachrichten, aber nur, wenn du es sagst.", 14f, Color.rgb(139, 148, 158)))
         col.addView(button("Handy steuern erlauben", primary = true) { Freigabe.ask(this) })
 
-        col.addView(heading("SCHLÜSSEL (KOMMEN BEIM KOPPELN VOM PC)"))
+        col.addView(heading("SCHLÜSSEL (KOMMEN VOM PC)"))
+        col.addView(text("Die Schlüssel trägst du am PC ein, das Handy bekommt sie automatisch. ✓ = gespeichert.", 13f, Color.rgb(110, 118, 129)))
+        val keyList = text("", 14f, Color.rgb(139, 148, 158))
+        fun keyLine(name: String, has: Boolean) = (if (has) "✓  " else "–  ") + name + (if (has) "" else " (fehlt)")
+        fun keyText() = listOf(
+            keyLine("Google AI Studio (freie KI + Stimme)", prefs.freiGoogle.isNotEmpty()),
+            keyLine("Groq (freie KI + Spracherkennung)", prefs.freiGroq.isNotEmpty()),
+            keyLine("OpenRouter (freie KI)", prefs.freiOpenrouter.isNotEmpty()),
+            keyLine("ElevenLabs (Stimme)", prefs.elevenKey.isNotEmpty()),
+            keyLine("Azure (Spracherkennung)", prefs.azureKey.isNotEmpty()),
+            keyLine("Claude API (nur nach deinem Ja)", prefs.anthropicKey.isNotEmpty()),
+        ).joinToString("\n")
+        keyList.text = keyText()
+        col.addView(keyList)
+        col.addView(text("Von Hand eintragen (nur falls nötig):", 13f, Color.rgb(110, 118, 129)))
         val anth = field(if (prefs.anthropicKey.isNotEmpty()) "Claude-Schlüssel gespeichert" else "Claude API-Schlüssel", secret = true)
         val eleven = field(if (prefs.elevenKey.isNotEmpty()) "ElevenLabs-Schlüssel gespeichert" else "ElevenLabs API-Schlüssel", secret = true)
         val mac = field("MAC-Adresse des PCs (für Einschalten)", prefs.pcMac)
@@ -193,6 +211,7 @@ class MainActivity : Activity() {
             if (eleven.text.isNotBlank()) prefs.elevenKey = eleven.text.toString()
             prefs.pcMac = mac.text.toString()
             anth.setText(""); eleven.setText("")
+            keyList.text = keyText()
             pairInfo.text = "Gespeichert."
             refresh()
         })

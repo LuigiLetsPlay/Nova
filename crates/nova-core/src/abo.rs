@@ -76,6 +76,34 @@ pub async fn serve(handler: Arc<dyn McpHandler>) -> std::io::Result<McpZugang> {
     Ok(McpZugang { port, token })
 }
 
+/// Welches Programm benutzt die Verbindung von `from_port` zu Novas `to_port`? (Windows: netstat + tasklist)
+fn program_on_port(from_port: u16, to_port: u16) -> Option<String> {
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        const NO_WINDOW: u32 = 0x0800_0000;
+        let out = std::process::Command::new("netstat").args(["-ano", "-p", "TCP"]).creation_flags(NO_WINDOW).output().ok()?;
+        let text = String::from_utf8_lossy(&out.stdout);
+        let pid = text.lines().find_map(|l| {
+            let f: Vec<&str> = l.split_whitespace().collect();
+            (f.len() >= 5 && f[1].ends_with(&format!(":{from_port}")) && f[2].ends_with(&format!(":{to_port}"))).then(|| f[4].to_string())
+        })?;
+        let out = std::process::Command::new("tasklist")
+            .args(["/FI", &format!("PID eq {pid}"), "/FO", "CSV", "/NH"])
+            .creation_flags(NO_WINDOW)
+            .output()
+            .ok()?;
+        let line = String::from_utf8_lossy(&out.stdout).lines().next()?.to_string();
+        let name = line.split(',').next()?.trim_matches('"').to_string();
+        Some(format!("{name} (Prozess {pid})"))
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = (from_port, to_port);
+        None
+    }
+}
+
 async fn connection(mut sock: tokio::net::TcpStream, h: Arc<dyn McpHandler>, token: &str) -> std::io::Result<()> {
     let mut buf = Vec::new();
     let mut tmp = [0u8; 16384];
@@ -112,6 +140,19 @@ async fn connection(mut sock: tokio::net::TcpStream, h: Arc<dyn McpHandler>, tok
     let first = head.lines().next().unwrap_or("");
     let auth = header(&head, "authorization").unwrap_or_default();
     let (status, out) = if !crate::link::same(&auth, &format!("Bearer {token}")) {
+        // Ein anderes Programm auf dem PC probiert Novas Werkzeug-Zugang ohne Schlüssel: melden, mit Programmname
+        // (nachsehen, solange die Verbindung noch offen ist)
+        let ports = sock.peer_addr().ok().zip(sock.local_addr().ok()).map(|(p, l)| (p.port(), l.port()));
+        let who = match ports {
+            Some((from, to)) => tokio::task::spawn_blocking(move || program_on_port(from, to)).await.ok().flatten(),
+            None => None,
+        };
+        crate::wache::wache().melden(
+            crate::wache::Stufe::Mittel,
+            "fremdes_programm",
+            &format!("Programm auf diesem PC: {}", who.as_deref().unwrap_or("unbekannt")),
+            "Ein Programm hat versucht, Novas Werkzeuge ohne Erlaubnis zu benutzen (abgewiesen).",
+        );
         (401, json!({"error": "nicht erlaubt"}).to_string())
     } else if !first.starts_with("POST /mcp") {
         (405, String::new())

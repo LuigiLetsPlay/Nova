@@ -1122,7 +1122,63 @@ async function showChatgptStatus() {
   }
 }
 
+/** Einstellungen übersichtlich: jeder Bereich zum Auf- und Zuklappen, mit einem Satz, wofür er ist. */
+const SECTION_INFO = {
+  "Du": "Wie Nova dich nennt.",
+  "Gehirn": "Welche KI denkt: Claude- und ChatGPT-Abo, nie Geld ohne dein Ja.",
+  "Freie KIs (FreeLLMAPI)": "Kostenlose KIs (Google, Groq, NVIDIA …). Damit denkt Nova meistens.",
+  "Video-Studio": "Videos schneiden mit Remotion, FFmpeg und Co.",
+  "Zusatz-Dienste (MCP)": "Für Profis: weitere Dienste anbinden. Kann leer bleiben.",
+  "Stimme & Zuhören": "Wie Nova klingt und wann es zuhört.",
+  "Erinnerungen": "Was Nova sich merkt und wann es dich erinnert.",
+  "Selbstständigkeit": "Was Nova von sich aus tun darf.",
+  "Discord": "Nova als Discord-Bot.",
+  "E-Mail (Gmail)": "Mails lesen; senden nur auf deinen Befehl.",
+  "Handy": "Handy koppeln und die Verbindung dazu.",
+  "Sicherheit (Wache)": "Schutz vor fremden Zugriffen und Warnungen.",
+  "PC": "Programme, Geräte und PC-Einrichtung.",
+  "Stream & OBS": "Streamen mit OBS.",
+};
+function groupSettings() {
+  const form = $("#settings-form");
+  if (form.dataset.grouped) return;
+  form.dataset.grouped = "1";
+  let open = true;
+  for (const h of [...form.querySelectorAll(":scope > h3")]) {
+    const d = document.createElement("details");
+    d.className = "group";
+    if (open) d.open = true; // der erste Bereich ist offen
+    open = false;
+    const sum = document.createElement("summary");
+    const title = h.textContent.trim();
+    sum.innerHTML = `<span class="g-title"></span><span class="g-info"></span>`;
+    sum.querySelector(".g-title").textContent = title;
+    sum.querySelector(".g-info").textContent = SECTION_INFO[title] || "";
+    d.appendChild(sum);
+    let n = h.nextElementSibling;
+    while (n && n.tagName !== "H3" && n.type !== "submit" && !n.querySelector("[type=submit]") && n.id !== "settings-hint") {
+      const next = n.nextElementSibling;
+      d.appendChild(n);
+      n = next;
+    }
+    h.replaceWith(d);
+  }
+}
+
+/** Neben jedem Schlüsselfeld sichtbar: ✓ gespeichert oder noch nicht eingetragen. */
+function keyBadge(f, has) {
+  let b = f.parentElement.querySelector(":scope > .key-badge");
+  if (!b) {
+    b = document.createElement("span");
+    b.className = "key-badge";
+    f.insertAdjacentElement("afterend", b);
+  }
+  b.textContent = has ? "✓ gespeichert" : "noch nicht eingetragen";
+  b.classList.toggle("ok", !!has);
+}
+
 function fillSettings(s) {
+  groupSettings();
   showClaudeStatus();
   showChatgptStatus();
   for (const f of $("#settings-form").elements) {
@@ -1132,6 +1188,7 @@ function fillSettings(s) {
       if (f.type === "password") {
         f.value = "";
         f.placeholder = v ? "gespeichert – leer lassen zum Behalten" : "noch nicht eingetragen";
+        keyBadge(f, v);
       } else f.value = v ?? "";
       continue;
     }
@@ -1142,6 +1199,7 @@ function fillSettings(s) {
       f.value = "";
       const has = { anthropic_api_key: s.has_anthropic_key, elevenlabs_api_key: s.has_elevenlabs_key, discord_bot_token: s.has_discord_token, freellm_key: s.has_freellm_key, azure_speech_key: s.has_azure_key, email_app_passwort: s.email_app_passwort === "gespeichert", frei_google_key: s.frei_google_key === "gespeichert", frei_groq_key: s.frei_groq_key === "gespeichert", frei_openrouter_key: s.frei_openrouter_key === "gespeichert" }[f.name];
       f.placeholder = has ? "gespeichert – leer lassen zum Behalten" : "noch nicht eingetragen";
+      keyBadge(f, has);
     } else if (s[f.name] !== undefined) f.value = s[f.name];
   }
 }

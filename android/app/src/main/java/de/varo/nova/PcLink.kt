@@ -208,6 +208,7 @@ class PcLink(private val context: Context, private val prefs: Prefs, private val
         r.optString("elevenlabs_api_key").takeIf { it.isNotEmpty() }?.let { prefs.elevenKey = it }
         r.optString("elevenlabs_voice_id").takeIf { it.isNotEmpty() }?.let { prefs.voiceId = it }
         r.optString("elevenlabs_model").takeIf { it.isNotEmpty() }?.let { prefs.ttsModel = it }
+        r.optString("voice_engine").takeIf { it.isNotEmpty() }?.let { prefs.voiceEngine = it }
         r.optString("stt_model").takeIf { it.isNotEmpty() }?.let { prefs.sttModel = it }
         r.optString("language").takeIf { it.isNotEmpty() }?.let { prefs.language = it }
         r.optString("wake_word").takeIf { it.isNotEmpty() }?.let { prefs.wakeWord = it }

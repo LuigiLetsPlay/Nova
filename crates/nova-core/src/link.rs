@@ -482,6 +482,7 @@ impl Link {
             "elevenlabs_api_key": s.elevenlabs_api_key,
             "elevenlabs_voice_id": s.elevenlabs_voice_id,
             "elevenlabs_model": s.elevenlabs_model,
+            "voice_engine": s.voice_engine,
             "stt_model": s.stt_model,
             "language": s.language,
             "wake_word": s.wake_word,
@@ -571,6 +572,10 @@ impl Link {
                 "azure_speech_key": s.azure_speech_key,
                 // freie KIs direkt vom Handy, wenn der PC aus ist
                 "google_stimme": s.google_stimme,
+                // gleiche Stimme wie am PC
+                "voice_engine": s.voice_engine,
+                "elevenlabs_voice_id": s.elevenlabs_voice_id,
+                "elevenlabs_model": s.elevenlabs_model,
                 "frei_google_key": s.frei_google_key,
                 "frei_groq_key": s.frei_groq_key,
                 "frei_openrouter_key": s.frei_openrouter_key,

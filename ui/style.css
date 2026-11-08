@@ -211,3 +211,16 @@ body.compact .settings { width: 100%; }
 .pair-ask button:first-of-type { background: #2f81f7; color: #fff; }
 .security-status { margin: 6px 0 12px; max-height: 180px; overflow-y: auto; }
 .security-status p { margin: 0 0 4px; }
+
+/* Einstellungen: Bereiche zum Aufklappen, Häkchen bei gespeicherten Schlüsseln */
+.settings details.group { border: 1px solid rgba(255,255,255,0.08); border-radius: 10px; margin: 10px 0; padding: 0 12px; }
+.settings details.group[open] { padding-bottom: 12px; }
+.settings details.group > summary { cursor: pointer; list-style: none; padding: 12px 0; display: flex; flex-direction: column; gap: 2px; }
+.settings details.group > summary::-webkit-details-marker { display: none; }
+.settings details.group > summary .g-title { font-size: 13px; font-weight: 600; letter-spacing: 0.04em; }
+.settings details.group > summary .g-title::before { content: "▸ "; color: var(--accent); }
+.settings details.group[open] > summary .g-title::before { content: "▾ "; }
+.settings details.group > summary .g-info { font-size: 12px; color: var(--faint); }
+.key-badge { display: inline-block; margin-top: 4px; font-size: 12px; color: var(--faint); }
+.key-badge.ok { color: #6ee7a0; font-weight: 600; }
+#settings-form > .row.end { position: sticky; bottom: 0; padding: 10px 0; background: var(--bg, #0b0f14); }
