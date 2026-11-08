@@ -3125,7 +3125,7 @@ dependencies = [
 
 [[package]]
 name = "nova"
-version = "0.21.1"
+version = "0.21.2"
 dependencies = [
  "async-trait",
  "base64 0.22.1",
@@ -3150,7 +3150,7 @@ dependencies = [
 
 [[package]]
 name = "nova-core"
-version = "0.21.1"
+version = "0.21.2"
 dependencies = [
  "aes-gcm",
  "anyhow",

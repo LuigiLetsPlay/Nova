@@ -208,8 +208,11 @@ impl Plugin for KiPlugin {
         ),
         tool(
             "video_erstellen",
-            "Erstellt ein kurzes Video (wenige Sekunden) mit kostenlosen Video-KIs über FreeLLMAPI. Dauert oft mehrere \
-             Minuten – sag ihm vorher, dass es dauert. Wird in seinem Videos-Ordner unter Nova gespeichert und geöffnet.",
+            "Erstellt einen kurzen KI-Clip (wenige Sekunden) mit kostenlosen Video-KIs über FreeLLMAPI. Er bevorzugt sein \
+             Video-Studio (Remotion, HyperFrames, FFmpeg, Whisper, yt-dlp): Schnitt, Untertitel, Motion Graphics und \
+             Edits immer zuerst dort machen. Dieses Werkzeug nur für KI-generierte Clips (z. B. B-Roll), wenn er es \
+             ausdrücklich will oder ihm das Studio-Ergebnis nicht gefällt. Dauert oft mehrere Minuten – vorher sagen. \
+             Wird in seinem Videos-Ordner unter Nova gespeichert und geöffnet.",
             json!({
                 "beschreibung": {"type": "string"},
                 "sekunden": {"type": "integer", "description": "Standard 5"},
