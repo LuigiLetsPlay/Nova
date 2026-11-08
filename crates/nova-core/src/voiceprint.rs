@@ -513,10 +513,13 @@ impl crate::tools::Plugin for StimmePlugin {
         ),
         crate::tools::tool(
             "sprechstimme",
-            "Wechselt, womit du sprichst: elevenlabs (die gute ElevenLabs-Stimme, solange Credits da sind) oder \
-             kostenlos (nur die freie Stimme, spart Credits). Wenn er sagt „nimm die kostenlose Stimme“ oder „wieder \
-             ElevenLabs“. Gilt sofort.",
-            serde_json::json!({"stimme": {"type": "string", "enum": ["elevenlabs", "kostenlos"]}}),
+            "Wechselt, womit du sprichst: elevenlabs (die ElevenLabs-Stimme, solange Credits da sind) oder \
+             kostenlos (gratis: zuerst die Google-Gemini-Stimme, sonst die Windows-Stimme). Mit google_stimme wählst du \
+             die Google-Stimme: Charon (männlich, ruhig, Standard), Fenrir (männlich, kräftig), Orus (männlich, fest), \
+             Puck (männlich, locker), Kore, Aoede, Leda, Sulafat (weiblich) oder aus. Spracherkennung schreibt Namen oft \
+             falsch (\"Sharon\" = Charon). Gilt sofort; die Antwort sagt dir, ob die Google-Stimme wirklich bereit ist.",
+            serde_json::json!({"stimme": {"type": "string", "enum": ["elevenlabs", "kostenlos"]},
+                "google_stimme": {"type": "string", "description": "Charon, Fenrir, Orus, Puck, Kore, Aoede, Leda, Sulafat oder aus"}}),
             &["stimme"],
         ),
         crate::tools::tool(
@@ -568,9 +571,25 @@ impl crate::tools::Plugin for StimmePlugin {
                 let free = arg("stimme").to_lowercase().contains("kosten") || arg("stimme").to_lowercase().contains("frei");
                 let mut s = self.settings.write().unwrap_or_else(|e| e.into_inner());
                 s.voice_engine = if free { "kostenlos" } else { "elevenlabs" }.into();
+                let wahl = google_voice_name(&arg("google_stimme"));
+                if let Some(v) = &wahl {
+                    s.google_stimme = v.clone();
+                }
                 s.save(&self.settings_path).map_err(|e| crate::tools::ToolError::new(e.to_string()))?;
+                let google = if s.frei_google_key.is_empty() {
+                    " Die Google-Stimme ist aber noch nicht bereit: In meinen Einstellungen unter „Kostenlose KIs“ fehlt \
+                     der Google-AI-Studio-Schlüssel (der im FreeLLMAPI-Dashboard zählt dafür nicht). Bis dahin klingt die \
+                     kostenlose Stimme nach Windows."
+                        .to_string()
+                } else if s.google_stimme == "aus" {
+                    " Die Google-Stimme ist ausgeschaltet, also Windows-Stimme.".to_string()
+                } else {
+                    format!(" Google-Stimme: {}.", s.google_stimme)
+                };
                 return Ok(if free {
-                    "Ab jetzt sprichst du am PC mit der kostenlosen Stimme.".into()
+                    format!("Ab jetzt sprichst du am PC und Handy kostenlos.{google}")
+                } else if wahl.is_some() {
+                    format!("ElevenLabs bleibt zuerst; ist es leer, kommt die Google-Stimme.{google}")
                 } else {
                     "Ab jetzt wieder ElevenLabs (solange Credits da sind).".into()
                 });
@@ -628,6 +647,28 @@ impl crate::tools::Plugin for StimmePlugin {
         };
         base + &known
     }
+}
+
+/// Google-Stimmennamen tolerant erkennen ("Sharon" → Charon).
+pub fn google_voice_name(raw: &str) -> Option<String> {
+    let r = raw.trim().to_lowercase();
+    if r.is_empty() {
+        return None;
+    }
+    if r == "aus" || r == "keine" {
+        return Some("aus".into());
+    }
+    const V: [(&str, &[&str]); 8] = [
+        ("Charon", &["charon", "sharon", "scharon", "karon", "charlon"]),
+        ("Fenrir", &["fenrir", "fenrier", "fenri"]),
+        ("Orus", &["orus", "horus", "oros"]),
+        ("Puck", &["puck", "pack", "pug"]),
+        ("Kore", &["kore", "kora", "core", "korre"]),
+        ("Aoede", &["aoede", "aöde", "oede"]),
+        ("Leda", &["leda", "lena", "lieda"]),
+        ("Sulafat", &["sulafat", "sulafad", "sula"]),
+    ];
+    V.iter().find(|(_, alias)| alias.iter().any(|a| r.contains(a))).map(|(n, _)| n.to_string())
 }
 
 #[cfg(test)]
@@ -719,6 +760,14 @@ mod tests {
         let last = v.samples().last().cloned().unwrap();
         assert!(last.iter().zip(&hoarse).all(|(a, b)| (a - b).abs() < 1e-9));
         assert!(v.people().iter().all(|p| p.name != "varo"), "er ist kein Gast");
+    }
+
+    #[test]
+    fn google_voice_names_survive_speech_recognition() {
+        assert_eq!(google_voice_name("die Sharon").as_deref(), Some("Charon"));
+        assert_eq!(google_voice_name("Fenrir").as_deref(), Some("Fenrir"));
+        assert_eq!(google_voice_name("aus").as_deref(), Some("aus"));
+        assert_eq!(google_voice_name(""), None);
     }
 
     #[test]
