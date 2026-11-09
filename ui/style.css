@@ -272,22 +272,32 @@ body.compact .settings { width: 100%; }
 #ck-close:hover { color: var(--text); background: var(--surface-2); }
 
 .ck-body { flex: 1; position: relative; display: flex; min-height: 0; }
-#ck-canvas { flex: 1; min-width: 0; display: block; }
+#ck-canvas { position: absolute; inset: 0; width: 100%; height: 100%; display: block; }
 .ck-side {
-  width: 340px; flex: none; border-left: 1px solid rgba(127, 232, 255, 0.1); overflow-y: auto;
-  padding: 18px 18px 24px; background: rgba(4, 8, 13, 0.4); backdrop-filter: blur(8px);
+  position: relative; margin-left: auto; width: 380px; flex: none; z-index: 2; overflow-y: auto;
+  padding: 18px 18px 24px;
 }
-.ck-side h5 { margin: 0 0 12px; font-size: 10px; letter-spacing: 0.24em; text-transform: uppercase; color: var(--faint); font-weight: 600; }
+/* Märkte: feste Seitenleiste. Welt-Netz: durchsichtig, die News schweben als Pop-ups über dem Globus. */
+.ck-side.markt { background: rgba(4, 8, 13, 0.45); backdrop-filter: blur(8px); border-left: 1px solid rgba(127, 232, 255, 0.1); }
+.ck-side.welt { background: linear-gradient(90deg, rgba(4,8,13,0) 0%, rgba(4,8,13,0.55) 40%); width: 420px; }
+.ck-side h5 { margin: 0 0 14px; font-size: 10px; letter-spacing: 0.24em; text-transform: uppercase; color: var(--faint); font-weight: 600; }
 
-/* News-Liste im Welt-Netz */
-.nitem { display: flex; gap: 10px; padding: 10px 0; border-bottom: 1px solid var(--line); cursor: pointer; transition: 0.2s; }
-.nitem:hover { padding-left: 4px; }
-.nitem:last-child { border-bottom: 0; }
-.nitem .ndot { width: 7px; height: 7px; border-radius: 50%; margin-top: 6px; flex: none; background: var(--faint); }
+/* News als Pop-up-Karten rechts, schweben über dem Globus */
+.nitem {
+  background: rgba(10, 16, 23, 0.82); border: 1px solid rgba(127, 232, 255, 0.14); border-radius: 12px;
+  padding: 12px 14px; margin-bottom: 10px; cursor: pointer; backdrop-filter: blur(10px);
+  box-shadow: 0 10px 28px rgba(0, 0, 0, 0.4); transition: border-color 0.2s, transform 0.2s;
+  animation: pop-in 0.5s var(--ease) both;
+}
+@keyframes pop-in { from { opacity: 0; transform: translateX(26px); } to { opacity: 1; transform: none; } }
+.nitem:hover { transform: translateX(-3px); border-color: rgba(127, 232, 255, 0.3); }
+.nitem.active { border-color: rgba(107, 255, 176, 0.6); box-shadow: 0 0 22px rgba(107, 255, 176, 0.18); }
+.nhead { display: flex; align-items: center; gap: 8px; margin-bottom: 6px; }
+.nitem .ndot { width: 7px; height: 7px; border-radius: 50%; flex: none; background: var(--faint); }
 .nitem.geo .ndot { background: var(--accent); box-shadow: 0 0 8px var(--accent); }
-.nitem.active { color: var(--accent); }
-.nitem .nt { font-size: 13.5px; line-height: 1.4; }
-.nitem .nr { font-size: 11px; color: var(--faint); margin-top: 2px; letter-spacing: 0.06em; text-transform: uppercase; }
+.nitem.active .ndot { background: #6bffb0; box-shadow: 0 0 8px #6bffb0; }
+.nitem .nr { font-size: 10.5px; color: var(--accent); letter-spacing: 0.1em; text-transform: uppercase; font-weight: 600; }
+.nitem .nt { font-size: 13.5px; line-height: 1.42; color: var(--text); }
 
 /* Markt-Board */
 .mk-tiles { display: flex; flex-direction: column; gap: 8px; }

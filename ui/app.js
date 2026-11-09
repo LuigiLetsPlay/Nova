@@ -858,16 +858,18 @@ async function loadSeries() {
 }
 
 function renderNewsSide() {
+  ckSide.className = "ck-side welt";
   ckSide.innerHTML = "";
-  ckSide.append(el("h5", "", "Schlagzeilen"));
+  ckSide.append(el("h5", "", "Schlagzeilen · live"));
   ckNews.forEach((n, i) => {
     const row = el("div", "nitem" + (n.verortet ? " geo" : ""));
-    row.append(el("span", "ndot"));
-    const txt = el("div", "");
-    txt.append(el("div", "nt", n.titel));
-    if (n.region) txt.append(el("div", "nr", n.region));
-    row.append(txt);
-    row.onclick = () => { if (n.verortet) { ckActive = i; ckTargetRot = -n.lon * Math.PI / 180; } highlightNews(); };
+    row.style.animationDelay = `${Math.min(i, 8) * 55}ms`;
+    const head = el("div", "nhead");
+    head.append(el("span", "ndot"));
+    if (n.region) head.append(el("span", "nr", n.region));
+    row.append(head);
+    row.append(el("div", "nt", n.titel));
+    row.onclick = () => { if (n.verortet) { ckActive = i; ckTargetRot = -n.lon * Math.PI / 180; ckGlobeNext = performance.now() + 9000; } highlightNews(); };
     ckSide.append(row);
   });
   highlightNews();
@@ -877,6 +879,7 @@ function highlightNews() {
 }
 
 function renderMarktSide() {
+  ckSide.className = "ck-side markt";
   ckSide.innerHTML = "";
   ckSide.append(el("h5", "", "Märkte"));
   const wrap = el("div", "mk-tiles");
@@ -914,24 +917,43 @@ function ckLoop() {
   if (ckMode === "welt") drawGlobe(w, h); else drawMarket(w, h);
 }
 
+let ckGlobeNext = 0;
 function drawGlobe(w, h) {
-  const cx = w / 2, cy = h / 2;
-  const R = Math.min(w, h) * 0.4;
-  // sanft drehen; auf ein Ziel zusteuern, wenn eine News angeklickt ist
+  const cx = w * 0.46, cy = h * 0.54;     // leicht links/unten – Platz für die News-Pop-ups rechts
+  const R = Math.min(w, h) * 0.66;         // riesig: läuft bewusst über den Bildschirmrand hinaus
+  const now = performance.now();
+  // alle 6 s automatisch die nächste verortete News in den Blick drehen
+  const geo = ckNews.map((n, i) => ({ n, i })).filter((o) => o.n.verortet);
+  if (geo.length && now > ckGlobeNext) {
+    ckGlobeNext = now + 6000;
+    const cur = geo.findIndex((o) => o.i === ckActive);
+    const nx = geo[(cur + 1) % geo.length];
+    ckActive = nx.i; ckTargetRot = -nx.n.lon * Math.PI / 180; highlightNews();
+  }
+  // sanft drehen; auf das Ziel zusteuern
   if (ckTargetRot != null) {
     let d = ckTargetRot - ckRot;
     while (d > Math.PI) d -= 2 * Math.PI; while (d < -Math.PI) d += 2 * Math.PI;
-    ckRot += d * 0.06;
+    ckRot += d * 0.05;
     if (Math.abs(d) < 0.01) ckTargetRot = null;
   } else {
-    ckRot += 0.0016;
+    ckRot += 0.0014;
   }
+  // Atmosphäre (Halo weit über den Rand hinaus)
+  const halo = ckCtx.createRadialGradient(cx, cy, R * 0.82, cx, cy, R * 1.28);
+  halo.addColorStop(0, "rgba(127,232,255,0.13)"); halo.addColorStop(0.5, "rgba(127,232,255,0.05)"); halo.addColorStop(1, "rgba(127,232,255,0)");
+  ckCtx.beginPath(); ckCtx.arc(cx, cy, R * 1.28, 0, 7); ckCtx.fillStyle = halo; ckCtx.fill();
   // Kugel-Grundfläche
-  const gl = ckCtx.createRadialGradient(cx - R * 0.3, cy - R * 0.3, R * 0.1, cx, cy, R);
-  gl.addColorStop(0, "rgba(18,40,58,0.95)"); gl.addColorStop(0.7, "rgba(8,18,28,0.95)"); gl.addColorStop(1, "rgba(3,8,13,0.98)");
+  const gl = ckCtx.createRadialGradient(cx - R * 0.3, cy - R * 0.35, R * 0.1, cx, cy, R);
+  gl.addColorStop(0, "rgba(20,46,66,0.96)"); gl.addColorStop(0.65, "rgba(7,18,30,0.97)"); gl.addColorStop(1, "rgba(2,6,11,0.99)");
   ckCtx.beginPath(); ckCtx.arc(cx, cy, R, 0, 7); ckCtx.fillStyle = gl; ckCtx.fill();
+  // leuchtender Kern (lebendige Energie in der Mitte)
+  const core = ckCtx.createRadialGradient(cx, cy, 0, cx, cy, R * 0.55);
+  const pulse = 0.06 + Math.sin(now / 900) * 0.03;
+  core.addColorStop(0, `rgba(127,232,255,${0.12 + pulse})`); core.addColorStop(0.4, "rgba(127,232,255,0.03)"); core.addColorStop(1, "rgba(127,232,255,0)");
+  ckCtx.beginPath(); ckCtx.arc(cx, cy, R * 0.55, 0, 7); ckCtx.fillStyle = core; ckCtx.fill();
   // Rand-Glühen
-  ckCtx.beginPath(); ckCtx.arc(cx, cy, R, 0, 7); ckCtx.strokeStyle = "rgba(127,232,255,0.35)"; ckCtx.lineWidth = 1.2; ckCtx.stroke();
+  ckCtx.beginPath(); ckCtx.arc(cx, cy, R, 0, 7); ckCtx.strokeStyle = "rgba(127,232,255,0.4)"; ckCtx.lineWidth = 1.4; ckCtx.stroke();
   // Gitternetz
   ckCtx.lineWidth = 1;
   const proj = (p) => ({ x: cx + p.x * R, y: cy - p.y * R, front: p.z > 0, z: p.z });
@@ -954,7 +976,7 @@ function drawGlobe(w, h) {
     ckCtx.strokeStyle = "rgba(127,232,255,0.1)"; ckCtx.stroke();
   }
   // Signal-Linien von Deutschland zu verorteten News + Punkte
-  const now = performance.now() / 1000;
+  const ts = now / 1000;
   const home3 = rotY(latlon3(HOME.lat, HOME.lon), ckRot);
   const homeP = proj(home3);
   ckNews.forEach((n, i) => {
@@ -964,25 +986,25 @@ function drawGlobe(w, h) {
     const active = i === ckActive;
     if (p3.z > -0.2 && home3.z > -0.2) {
       // gebogene Linie (Bogen) als Signal
-      const mx = (homeP.x + p.x) / 2, my = (homeP.y + p.y) / 2 - R * 0.35;
+      const mx = (homeP.x + p.x) / 2, my = (homeP.y + p.y) / 2 - R * 0.3;
       ckCtx.beginPath(); ckCtx.moveTo(homeP.x, homeP.y); ckCtx.quadraticCurveTo(mx, my, p.x, p.y);
-      ckCtx.strokeStyle = active ? "rgba(127,232,255,0.8)" : "rgba(127,232,255,0.28)";
-      ckCtx.lineWidth = active ? 1.8 : 1; ckCtx.setLineDash([5, 7]); ckCtx.lineDashOffset = -now * 26; ckCtx.stroke(); ckCtx.setLineDash([]);
+      ckCtx.strokeStyle = active ? "rgba(127,232,255,0.85)" : "rgba(127,232,255,0.26)";
+      ckCtx.lineWidth = active ? 2 : 1; ckCtx.setLineDash([5, 8]); ckCtx.lineDashOffset = -ts * 30; ckCtx.stroke(); ckCtx.setLineDash([]);
     }
     if (p.front) {
-      const pulse = 2 + Math.sin(now * 3 + i) * 1.3;
+      const pulse = 3 + Math.sin(ts * 3 + i) * 2;
       const col = active ? "#6bffb0" : "#7fe8ff";
-      ckCtx.beginPath(); ckCtx.arc(p.x, p.y, (active ? 4 : 3) + pulse, 0, 7); ckCtx.fillStyle = col + "22"; ckCtx.fill();
-      ckCtx.beginPath(); ckCtx.arc(p.x, p.y, active ? 3.4 : 2.4, 0, 7); ckCtx.fillStyle = col; ckCtx.fill();
+      ckCtx.beginPath(); ckCtx.arc(p.x, p.y, (active ? 6 : 4) + pulse, 0, 7); ckCtx.fillStyle = col + "22"; ckCtx.fill();
+      ckCtx.beginPath(); ckCtx.arc(p.x, p.y, active ? 4.5 : 3, 0, 7); ckCtx.fillStyle = col; ckCtx.fill();
       if (active || n.region) {
-        ckCtx.font = active ? "600 13px Segoe UI, sans-serif" : "11px Segoe UI, sans-serif";
+        ckCtx.font = active ? "600 16px Segoe UI, sans-serif" : "12px Segoe UI, sans-serif";
         ckCtx.fillStyle = active ? "#dff6ff" : "rgba(223,246,255,0.7)";
-        ckCtx.fillText(n.region.toUpperCase(), p.x + 8, p.y - 6);
+        ckCtx.fillText(n.region.toUpperCase(), p.x + 10, p.y - 8);
       }
     }
   });
   // Heimatpunkt
-  if (home3.z > 0) { ckCtx.beginPath(); ckCtx.arc(homeP.x, homeP.y, 3, 0, 7); ckCtx.fillStyle = "#ffd36b"; ckCtx.fill(); }
+  if (home3.z > 0) { ckCtx.beginPath(); ckCtx.arc(homeP.x, homeP.y, 3.5, 0, 7); ckCtx.fillStyle = "#ffd36b"; ckCtx.fill(); }
 }
 
 function drawMarket(w, h) {
@@ -994,7 +1016,7 @@ function drawMarket(w, h) {
     ckSel = (ckSel + 1) % ckQuotes.length;
     ckSeriesFor = ""; renderMarktSide(); loadSeries();
   }
-  const pad = 46, x0 = pad, x1 = w - pad, y0 = 40, y1 = h - 54;
+  const pad = 46, x0 = pad, x1 = w - 396 - pad, y0 = 40, y1 = h - 54;  // rechts Platz für die Seitenleiste lassen
   const q = ckQuotes[ckSel];
   // Raster
   ckCtx.strokeStyle = "rgba(127,232,255,0.07)"; ckCtx.lineWidth = 1;
