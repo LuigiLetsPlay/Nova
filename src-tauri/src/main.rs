@@ -257,12 +257,12 @@ fn place_home(app: &tauri::AppHandle) {
         let _ = main.set_min_size(Some(tauri::LogicalSize::new(300.0, 360.0)));
         let _ = main.set_size(tauri::LogicalSize::new(340.0, 440.0));
         let margin = (16.0 * scale) as i32;
-        // Unten auf dem langen Bildschirm (der wird am wenigsten benutzt); gibt es keinen, oben links wie bisher
+        // In der unteren rechten Ecke des langen Bildschirms (der wird am wenigsten benutzt); gibt es keinen, oben links wie bisher
         let wide = if s.home_place == "ecke" { None } else { desktop::widest(&mons).or_else(|| mons.get(2)) };
         if let Some(m) = wide {
             let (w, h) = ((340.0 * scale) as i32, (440.0 * scale) as i32);
-            // etwas Abstand zur Taskleiste
-            let x = m.x + (m.width as i32 - w) / 2;
+            // rechts anlegen, mit Abstand zum Rand und zur Taskleiste
+            let x = m.x + m.width as i32 - w - margin;
             let y = m.y + m.height as i32 - h - (56.0 * scale) as i32;
             let _ = main.set_position(tauri::PhysicalPosition::new(x, y));
         } else if let Some(m) = mons.get(idx).or_else(|| mons.iter().find(|m| m.primary)) {
@@ -665,6 +665,13 @@ fn list_facts(state: State<'_, AppState>) -> CmdResult<Vec<Fact>> {
 #[tauri::command]
 fn forget_fact(state: State<'_, AppState>, id: i64) -> CmdResult<bool> {
     state.memory.forget(id).map_err(err)
+}
+
+/// Live-Kurse für den Börsenticker in der Oberfläche (kostenlose Quellen, strukturiert).
+#[tauri::command]
+async fn markt_kurse(symbole: Option<String>) -> CmdResult<Vec<nova_core::tools::nachrichten::Kurs>> {
+    let p = nova_core::tools::nachrichten::NachrichtenPlugin::new();
+    Ok(p.quotes(symbole.as_deref().unwrap_or("")).await)
 }
 
 /// Öffnet einen Link von einer Whiteboard-Karte im Standardbrowser (nur https).
@@ -1108,6 +1115,7 @@ fn main() {
             delete_event,
             list_facts,
             forget_fact,
+            markt_kurse,
             get_focus,
             open_url,
             stop_nova,

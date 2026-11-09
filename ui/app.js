@@ -323,7 +323,7 @@ async function send(text, who = ME) {
   let finished = false, fillerP = null;
   const fillerTimer = target ? null : setTimeout(() => {
     if (!finished) fillerP = sayFiller(text).then(() => { if (!finished) setState("thinking"); });
-  }, 1400);
+  }, 850);
   // Wie sagt er es? (laut, schnell, müde …) – Nova bekommt das als Hinweis zur Frage
   if (who.wer === "ich" && lastBlob && Date.now() - lastBlob.at < 15000) {
     const b = lastBlob.blob; lastBlob = null;
@@ -364,7 +364,7 @@ async function send(text, who = ME) {
 // Whiteboard
 // ---------------------------------------------------------------------------
 const cardsEl = $("#cards");
-const KICKER = { notiz: "Notiz", liste: "Liste", kalender: "Kalender", gedaechtnis: "Gedächtnis", ort: "Ort", hinweis: "Hinweis", link: "Link", faehigkeit: "Neue Fähigkeit", aenderung: "Nova verändert sich" };
+const KICKER = { notiz: "Notiz", liste: "Liste", kalender: "Kalender", gedaechtnis: "Gedächtnis", ort: "Ort", hinweis: "Hinweis", link: "Link", boerse: "Börse · live", faehigkeit: "Neue Fähigkeit", aenderung: "Nova verändert sich" };
 const REC = { taeglich: "täglich", woechentlich: "wöchentlich", monatlich: "monatlich", jaehrlich: "jährlich" };
 const DAY_FMT = new Intl.DateTimeFormat("de-DE", { weekday: "long", day: "numeric", month: "long" });
 
@@ -439,6 +439,7 @@ function glanceAt(node, holdMs = 1500) {
 function removeCard(id) {
   const c = cardsEl.querySelector(`[data-id="${CSS.escape(id)}"]`);
   if (!c) return;
+  if (c._timer) clearInterval(c._timer);
   c.classList.add("leaving");
   setTimeout(() => c.remove(), 340);
 }
@@ -570,9 +571,119 @@ async function fillCard(node, card, body) {
     case "gedaechtnis":
       await fillMemory(body);
       break;
+    case "boerse":
+      node.classList.add("wide");
+      fillBoerse(node, body, card.text || "");
+      break;
     default:
       body.append(el("div", "body", card.text || ""));
   }
+}
+
+// ---------------------------------------------------------------------------
+// Live-Börsenticker: animierte Kurse, die sich von selbst aktualisieren
+// ---------------------------------------------------------------------------
+const nfmt = (x) => {
+  const d = Math.abs(x) >= 100 ? 0 : Math.abs(x) >= 1 ? 2 : 4;
+  return x.toLocaleString("de-DE", { minimumFractionDigits: d, maximumFractionDigits: d });
+};
+const CUR = { EUR: "€", USD: "$", GBP: "£" };
+
+function fillBoerse(node, body, symbole) {
+  const grid = el("div", "ticker");
+  body.append(grid);
+  body.append(el("div", "ticker-foot", "Kostenlose Quelle, leicht verzögert · keine Anlageberatung"));
+  node._rows = {};   // label -> {row, priceEl, chgEl, spark, hist, shown}
+  node._symbole = symbole;
+
+  const tick = async () => {
+    if (!node.isConnected) { clearInterval(node._timer); return; }
+    let data;
+    try { data = await invoke("markt_kurse", { symbole }); } catch { return; }
+    if (!node.isConnected) return;
+    for (const k of data) {
+      let r = node._rows[k.label];
+      if (!r) r = node._rows[k.label] = buildTickerRow(grid, k.label);
+      if (k.preis > 0) updateTickerRow(r, k);
+    }
+    node._lastOk = Date.now();
+  };
+  tick();
+  node._timer = setInterval(tick, 20000);
+}
+
+function buildTickerRow(grid, label) {
+  const row = el("div", "tk");
+  const name = el("div", "tk-name", label);
+  const spark = document.createElement("canvas");
+  spark.className = "tk-spark"; spark.width = 120; spark.height = 34;
+  const right = el("div", "tk-right");
+  const priceEl = el("div", "tk-price", "–");
+  const chgEl = el("div", "tk-chg", "");
+  right.append(priceEl, chgEl);
+  row.append(name, spark, right);
+  grid.append(row);
+  return { row, priceEl, chgEl, spark, hist: [], shown: null };
+}
+
+function updateTickerRow(r, k) {
+  const cur = CUR[k.waehrung] || k.waehrung || "";
+  const prev = r.shown;
+  r.shown = k.preis;
+  // Zahl hochzählen (animiert)
+  animateNumber(r.priceEl, prev == null ? k.preis : prev, k.preis, (v) => `${nfmt(v)} ${cur}`.trim());
+  // Veränderung in Prozent, Farbe + Pfeil
+  if (k.prozent !== 0 || k.vortag > 0) {
+    const up = k.prozent >= 0.05, down = k.prozent <= -0.05;
+    r.chgEl.textContent = `${up ? "▲" : down ? "▼" : "="} ${k.prozent >= 0 ? "+" : ""}${k.prozent.toLocaleString("de-DE", { minimumFractionDigits: 2, maximumFractionDigits: 2 })} %`;
+    r.chgEl.className = "tk-chg " + (up ? "up" : down ? "down" : "flat");
+  }
+  // kurz aufblitzen, wenn sich der Preis geändert hat
+  if (prev != null && Math.abs(k.preis - prev) > 1e-9) {
+    r.row.classList.remove("flash-up", "flash-down");
+    void r.row.offsetWidth;
+    r.row.classList.add(k.preis >= prev ? "flash-up" : "flash-down");
+  }
+  // Sparkline weiterzeichnen (beim ersten Mal den Vortagsschluss als Startpunkt nehmen, damit sofort eine Linie da ist)
+  if (r.hist.length === 0 && k.vortag > 0) r.hist.push(k.vortag);
+  r.hist.push(k.preis);
+  if (r.hist.length > 40) r.hist.shift();
+  drawSpark(r.spark, r.hist, k.prozent);
+}
+
+function animateNumber(elm, from, to, fmt) {
+  const t0 = performance.now(), dur = 650;
+  const step = (t) => {
+    const p = Math.min(1, (t - t0) / dur);
+    const e = 1 - Math.pow(1 - p, 3);
+    elm.textContent = fmt(from + (to - from) * e);
+    if (p < 1) requestAnimationFrame(step);
+  };
+  requestAnimationFrame(step);
+}
+
+function drawSpark(cv, hist, prozent) {
+  const ctx = cv.getContext("2d");
+  const w = cv.width, h = cv.height, pad = 3;
+  ctx.clearRect(0, 0, w, h);
+  if (hist.length < 2) return;
+  const lo = Math.min(...hist), hi = Math.max(...hist), span = hi - lo || 1;
+  const x = (i) => pad + (i / (hist.length - 1)) * (w - 2 * pad);
+  const y = (v) => h - pad - ((v - lo) / span) * (h - 2 * pad);
+  const col = prozent >= 0.05 ? "#6bffb0" : prozent <= -0.05 ? "#ff6b84" : "#7fe8ff";
+  // Fläche
+  const grad = ctx.createLinearGradient(0, 0, 0, h);
+  grad.addColorStop(0, col + "44"); grad.addColorStop(1, col + "00");
+  ctx.beginPath(); ctx.moveTo(x(0), y(hist[0]));
+  hist.forEach((v, i) => ctx.lineTo(x(i), y(v)));
+  ctx.lineTo(x(hist.length - 1), h); ctx.lineTo(x(0), h); ctx.closePath();
+  ctx.fillStyle = grad; ctx.fill();
+  // Linie
+  ctx.beginPath(); ctx.moveTo(x(0), y(hist[0]));
+  hist.forEach((v, i) => ctx.lineTo(x(i), y(v)));
+  ctx.strokeStyle = col; ctx.lineWidth = 1.5; ctx.lineJoin = "round"; ctx.stroke();
+  // Punkt am Ende
+  ctx.beginPath(); ctx.arc(x(hist.length - 1), y(hist[hist.length - 1]), 2.2, 0, 7); ctx.fillStyle = col; ctx.fill();
 }
 
 /** Nova hat sich selbst etwas geschrieben: der Nutzer gibt es mit einem Klick frei (nur hier, nie Nova selbst). */

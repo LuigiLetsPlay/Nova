@@ -5,7 +5,7 @@ use serde::Serialize;
 use serde_json::{json, Value};
 use std::sync::Arc;
 
-pub const CARD_TYPES: [&str; 7] = [
+pub const CARD_TYPES: [&str; 8] = [
     "notiz",
     "liste",
     "kalender",
@@ -13,6 +13,7 @@ pub const CARD_TYPES: [&str; 7] = [
     "ort",
     "hinweis",
     "link",
+    "boerse",
 ];
 
 #[derive(Debug, Clone, Default, Serialize, PartialEq)]
@@ -71,7 +72,9 @@ impl Plugin for DisplayPlugin {
                 "anzeigen",
                 "Schiebt eine Karte auf das Whiteboard neben dir. Nutze das, wann immer etwas Sichtbares hilft: \
                  Kalender bei Terminfragen, eine Liste (Einkauf, To-dos, Schritte), eine Notiz mit Details, die man nicht \
-                 vorlesen will (Zahlen, Code, Adressen), einen Ort auf der Karte, einen Link, oder das Gedächtnis. \
+                 vorlesen will (Zahlen, Code, Adressen), einen Ort auf der Karte, einen Link, das Gedächtnis, oder \
+                 einen Live-Börsenticker (typ boerse; in „text“ optional die Wunschkurse wie „Tesla, Bitcoin, DAX“, \
+                 sonst die Standard-Übersicht – der Ticker aktualisiert sich dann von selbst). \
                  Sag dabei nur kurz, was du zeigst – lies den Inhalt nicht komplett vor.",
                 json!({
                     "typ": {"type": "string", "enum": CARD_TYPES},

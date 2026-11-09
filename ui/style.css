@@ -70,15 +70,33 @@ svg { width: 18px; height: 18px; fill: none; stroke: currentColor; stroke-width:
   border: 1px solid var(--line); border-radius: var(--radius); padding: 18px 20px;
   box-shadow: 0 20px 50px rgba(0, 0, 0, 0.45);
 }
-.card.spawn { animation: spawn 0.7s var(--ease) both; }
+/* HUD-Ecken: dünne Akzentlinien in zwei Ecken jeder Karte */
+.card::before, .card::after {
+  content: ""; position: absolute; width: 14px; height: 14px; pointer-events: none;
+  border: 1px solid rgba(127, 232, 255, 0.5); opacity: 0.55; transition: opacity 0.3s;
+}
+.card::before { top: 7px; left: 7px; border-right: 0; border-bottom: 0; border-top-left-radius: 6px; }
+.card::after { bottom: 7px; right: 7px; border-left: 0; border-top: 0; border-bottom-right-radius: 6px; }
+.card:hover::before, .card:hover::after { opacity: 1; }
+.card.spawn { animation: spawn 0.72s var(--ease) both; }
+.card.spawn::after { animation: sweep 0.9s var(--ease) 0.1s both; }
 .card.refresh { animation: refresh 0.4s var(--ease) both; }
 .card.dragging { cursor: grabbing; z-index: 2; box-shadow: 0 26px 60px rgba(0, 0, 0, 0.6); }
 .card.leaving { animation: slide-out 0.35s ease both; }
 .card.wide { width: 420px; }
 .card.hinweis { border-color: rgba(255, 197, 107, 0.35); background: rgba(255, 197, 107, 0.05); }
-@keyframes spawn { from { opacity: 0; transform: var(--from); } 40% { opacity: 1; } to { opacity: 1; transform: none; } }
+@keyframes spawn {
+  0%   { opacity: 0; transform: var(--from); filter: blur(7px); }
+  45%  { opacity: 1; filter: blur(0); }
+  70%  { transform: scale(1.015); }
+  100% { opacity: 1; transform: none; box-shadow: 0 20px 50px rgba(0,0,0,0.45), 0 0 0 1px rgba(127,232,255,0); }
+}
+@keyframes sweep {
+  0%   { box-shadow: 0 0 22px 2px rgba(127, 232, 255, 0.55); }
+  100% { box-shadow: 0 0 0 0 rgba(127, 232, 255, 0); }
+}
 @keyframes refresh { from { opacity: 0.4; transform: scale(0.97); } to { opacity: 1; transform: none; } }
-@keyframes slide-out { to { opacity: 0; transform: scale(0.9); } }
+@keyframes slide-out { to { opacity: 0; transform: scale(0.9) translateY(8px); filter: blur(4px); } }
 .card .kicker { font-size: 10px; letter-spacing: 0.22em; text-transform: uppercase; color: var(--faint); margin-bottom: 6px; }
 .card.hinweis .kicker { color: var(--warn); }
 .card h4 { margin: 0 0 10px; font-size: 17px; font-weight: 500; }
@@ -108,6 +126,35 @@ svg { width: 18px; height: 18px; fill: none; stroke: currentColor; stroke-width:
 .rows .r:hover .x { opacity: 1; }
 .rows .x:hover { color: var(--danger); }
 .empty { color: var(--faint); font-size: 14px; }
+
+/* ---------- Live-Börsenticker ---------- */
+.card.boerse { border-color: rgba(127, 232, 255, 0.28); }
+.card.boerse .kicker { color: var(--accent); }
+.card.boerse .kicker::after {
+  content: ""; display: inline-block; width: 6px; height: 6px; border-radius: 50%; margin-left: 7px;
+  background: #6bffb0; box-shadow: 0 0 8px #6bffb0; animation: live-pulse 1.8s ease-in-out infinite; vertical-align: middle;
+}
+@keyframes live-pulse { 0%, 100% { opacity: 1; } 50% { opacity: 0.25; } }
+.ticker { display: flex; flex-direction: column; gap: 2px; }
+.tk {
+  display: grid; grid-template-columns: 1fr 120px auto; align-items: center; gap: 10px;
+  padding: 9px 8px; border-radius: 10px; border-bottom: 1px solid var(--line);
+  transition: background 0.5s ease;
+}
+.tk:last-child { border-bottom: 0; }
+.tk-name { font-size: 14px; font-weight: 500; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.tk-spark { width: 120px; height: 34px; opacity: 0.95; }
+.tk-right { text-align: right; }
+.tk-price { font-size: 15px; font-variant-numeric: tabular-nums; font-weight: 600; letter-spacing: 0.01em; }
+.tk-chg { font-size: 12px; font-variant-numeric: tabular-nums; margin-top: 1px; }
+.tk-chg.up { color: #6bffb0; }
+.tk-chg.down { color: #ff6b84; }
+.tk-chg.flat { color: var(--faint); }
+.ticker-foot { margin-top: 10px; font-size: 10.5px; color: var(--faint); letter-spacing: 0.02em; }
+.tk.flash-up { animation: flash-up 0.7s ease; }
+.tk.flash-down { animation: flash-down 0.7s ease; }
+@keyframes flash-up { 0% { background: rgba(107, 255, 176, 0.18); } 100% { background: transparent; } }
+@keyframes flash-down { 0% { background: rgba(255, 107, 132, 0.18); } 100% { background: transparent; } }
 
 .card.faehigkeit, .card.aenderung { border-color: rgba(127, 232, 255, 0.35); width: 360px; }
 .card.faehigkeit .kicker, .card.aenderung .kicker { color: var(--accent); }
