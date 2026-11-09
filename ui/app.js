@@ -770,9 +770,14 @@ function refreshLiveCards() {
 
 listen("nova-board", (e) => {
   const ev = e.payload;
-  if (ev.action === "show") showCard(ev);
-  else if (ev.action === "remove") removeCard(ev.id);
-  else if (ev.action === "clear") clearBoard();
+  if (ev.action === "show") {
+    // Börse und Welt-Netz öffnen das große Vollbild-Cockpit statt einer kleinen Karte
+    if (ev.type === "boerse") openCockpit("markt", ev.text || "");
+    else if (ev.type === "welt") openCockpit("welt", ev.text || "");
+    else showCard(ev);
+  } else if (ev.action === "remove") {
+    if (ev.id === "boerse" || ev.id === "welt") closeCockpit(); else removeCard(ev.id);
+  } else if (ev.action === "clear") { closeCockpit(); clearBoard(); }
 });
 
 $("#btn-board").onclick = () => {
@@ -780,6 +785,267 @@ $("#btn-board").onclick = () => {
   showCard({ id: "kalender-uebersicht", type: "kalender", title: "Die nächsten 14 Tage", days: 14 });
   showCard({ id: "gedaechtnis", type: "gedaechtnis", title: "Was ich über dich weiß" });
 };
+
+// ---------------------------------------------------------------------------
+// Vollbild-Cockpit: Welt-Netz (drehender Globus mit News) + Märkte (lebendiges Board)
+// ---------------------------------------------------------------------------
+const ckEl = $("#cockpit"), ckCanvas = $("#ck-canvas"), ckSide = $("#ck-side"), ckLabel = $("#ck-label");
+const ckCtx = ckCanvas.getContext("2d");
+let ckMode = "welt", ckRAF = null, ckTimer = null, ckRot = 0, ckTargetRot = null;
+let ckNews = [], ckQuotes = [], ckSel = 0, ckActive = -1, ckSeries = null, ckSeriesFor = "", ckCycleAt = 0;
+const HOME = { lat: 51.2, lon: 10.4 }; // Deutschland = Ausgangspunkt der Signal-Linien
+
+function openCockpit(mode, arg) {
+  ckMode = mode === "markt" ? "markt" : "welt";
+  ckArg = arg || "";
+  app.classList.add("cockpit-open");
+  ckEl.classList.add("open");
+  ckEl.setAttribute("aria-hidden", "false");
+  setState("idle");
+  [...document.querySelectorAll(".ck-tab")].forEach((b) => b.classList.toggle("on", b.dataset.mode === ckMode));
+  ckLabel.textContent = ckMode === "markt" ? "AKTIEN // MÄRKTE" : "SATELLIT // WELT‑NETZ";
+  ckSeriesFor = ""; ckActive = -1; ckTargetRot = null;
+  sizeCk();
+  loadCkData();
+  if (ckTimer) clearInterval(ckTimer);
+  ckTimer = setInterval(loadCkData, ckMode === "markt" ? 20000 : 45000);
+  if (!ckRAF) ckLoop();
+}
+let ckArg = "";
+
+function closeCockpit() {
+  if (!ckEl.classList.contains("open")) return;
+  ckEl.classList.remove("open");
+  ckEl.setAttribute("aria-hidden", "true");
+  app.classList.remove("cockpit-open");
+  if (ckTimer) { clearInterval(ckTimer); ckTimer = null; }
+  if (ckRAF) { cancelAnimationFrame(ckRAF); ckRAF = null; }
+}
+
+$("#ck-close").onclick = closeCockpit;
+document.addEventListener("keydown", (e) => { if (e.key === "Escape" && ckEl.classList.contains("open")) closeCockpit(); });
+[...document.querySelectorAll(".ck-tab")].forEach((b) => (b.onclick = () => openCockpit(b.dataset.mode, ckArg)));
+
+function sizeCk() {
+  const r = ckCanvas.getBoundingClientRect();
+  const dpr = Math.min(2, window.devicePixelRatio || 1);
+  ckCanvas.width = Math.max(1, Math.round(r.width * dpr));
+  ckCanvas.height = Math.max(1, Math.round(r.height * dpr));
+  ckCtx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  ckCanvas._w = r.width; ckCanvas._h = r.height;
+}
+window.addEventListener("resize", () => { if (ckEl.classList.contains("open")) sizeCk(); });
+
+async function loadCkData() {
+  try {
+    if (ckMode === "welt") {
+      ckNews = await invoke("welt_news", { thema: ckArg || null }) || [];
+      renderNewsSide();
+    } else {
+      ckQuotes = await invoke("markt_kurse", { symbole: ckArg || null }) || [];
+      if (ckSel >= ckQuotes.length) ckSel = 0;
+      renderMarktSide();
+      loadSeries();
+    }
+  } catch {}
+}
+
+async function loadSeries() {
+  const q = ckQuotes[ckSel];
+  if (!q || ckSeriesFor === q.label) return;
+  ckSeriesFor = q.label;
+  try { ckSeries = await invoke("markt_verlauf", { symbol: q.label }); } catch { ckSeries = null; }
+}
+
+function renderNewsSide() {
+  ckSide.innerHTML = "";
+  ckSide.append(el("h5", "", "Schlagzeilen"));
+  ckNews.forEach((n, i) => {
+    const row = el("div", "nitem" + (n.verortet ? " geo" : ""));
+    row.append(el("span", "ndot"));
+    const txt = el("div", "");
+    txt.append(el("div", "nt", n.titel));
+    if (n.region) txt.append(el("div", "nr", n.region));
+    row.append(txt);
+    row.onclick = () => { if (n.verortet) { ckActive = i; ckTargetRot = -n.lon * Math.PI / 180; } highlightNews(); };
+    ckSide.append(row);
+  });
+  highlightNews();
+}
+function highlightNews() {
+  [...ckSide.querySelectorAll(".nitem")].forEach((r, i) => r.classList.toggle("active", i === ckActive));
+}
+
+function renderMarktSide() {
+  ckSide.innerHTML = "";
+  ckSide.append(el("h5", "", "Märkte"));
+  const wrap = el("div", "mk-tiles");
+  ckQuotes.forEach((q, i) => {
+    const t = el("div", "mk-tile" + (i === ckSel ? " on" : ""));
+    t.append(el("div", "mk-name", q.label));
+    const cur = CUR[q.waehrung] || q.waehrung || "";
+    t.append(el("div", "mk-price", q.preis > 0 ? `${nfmt(q.preis)} ${cur}`.trim() : "–"));
+    const up = q.prozent >= 0.05, down = q.prozent <= -0.05;
+    const chg = el("div", "mk-chg " + (up ? "up" : down ? "down" : "flat"),
+      `${up ? "▲" : down ? "▼" : "="} ${q.prozent >= 0 ? "+" : ""}${q.prozent.toLocaleString("de-DE", { minimumFractionDigits: 2, maximumFractionDigits: 2 })} %`);
+    t.append(chg);
+    const heat = el("div", "mk-heat"); const bar = el("i");
+    const mag = Math.min(1, Math.abs(q.prozent) / 3);
+    bar.style.width = `${50 + (up ? 1 : down ? -1 : 0) * mag * 50}%`;
+    bar.style.background = up ? "#6bffb0" : down ? "#ff6b84" : "var(--faint)";
+    heat.append(bar); t.append(heat);
+    t.onclick = () => { ckSel = i; ckSeriesFor = ""; renderMarktSide(); loadSeries(); };
+    wrap.append(t);
+  });
+  ckSide.append(wrap);
+}
+
+// --- Globus-Mathematik (orthografische Projektion) ---
+function latlon3(lat, lon) {
+  const a = lat * Math.PI / 180, b = lon * Math.PI / 180;
+  return { x: Math.cos(a) * Math.sin(b), y: Math.sin(a), z: Math.cos(a) * Math.cos(b) };
+}
+function rotY(p, r) { return { x: p.x * Math.cos(r) + p.z * Math.sin(r), y: p.y, z: -p.x * Math.sin(r) + p.z * Math.cos(r) }; }
+
+function ckLoop() {
+  ckRAF = requestAnimationFrame(ckLoop);
+  const w = ckCanvas._w || 1, h = ckCanvas._h || 1;
+  ckCtx.clearRect(0, 0, w, h);
+  if (ckMode === "welt") drawGlobe(w, h); else drawMarket(w, h);
+}
+
+function drawGlobe(w, h) {
+  const cx = w / 2, cy = h / 2;
+  const R = Math.min(w, h) * 0.4;
+  // sanft drehen; auf ein Ziel zusteuern, wenn eine News angeklickt ist
+  if (ckTargetRot != null) {
+    let d = ckTargetRot - ckRot;
+    while (d > Math.PI) d -= 2 * Math.PI; while (d < -Math.PI) d += 2 * Math.PI;
+    ckRot += d * 0.06;
+    if (Math.abs(d) < 0.01) ckTargetRot = null;
+  } else {
+    ckRot += 0.0016;
+  }
+  // Kugel-Grundfläche
+  const gl = ckCtx.createRadialGradient(cx - R * 0.3, cy - R * 0.3, R * 0.1, cx, cy, R);
+  gl.addColorStop(0, "rgba(18,40,58,0.95)"); gl.addColorStop(0.7, "rgba(8,18,28,0.95)"); gl.addColorStop(1, "rgba(3,8,13,0.98)");
+  ckCtx.beginPath(); ckCtx.arc(cx, cy, R, 0, 7); ckCtx.fillStyle = gl; ckCtx.fill();
+  // Rand-Glühen
+  ckCtx.beginPath(); ckCtx.arc(cx, cy, R, 0, 7); ckCtx.strokeStyle = "rgba(127,232,255,0.35)"; ckCtx.lineWidth = 1.2; ckCtx.stroke();
+  // Gitternetz
+  ckCtx.lineWidth = 1;
+  const proj = (p) => ({ x: cx + p.x * R, y: cy - p.y * R, front: p.z > 0, z: p.z });
+  for (let lat = -60; lat <= 60; lat += 30) {
+    ckCtx.beginPath(); let started = false;
+    for (let lon = 0; lon <= 360; lon += 4) {
+      const p = proj(rotY(latlon3(lat, lon), ckRot));
+      if (p.front) { started ? ckCtx.lineTo(p.x, p.y) : (ckCtx.moveTo(p.x, p.y), started = true); }
+      else started = false;
+    }
+    ckCtx.strokeStyle = "rgba(127,232,255,0.14)"; ckCtx.stroke();
+  }
+  for (let lon = 0; lon < 360; lon += 30) {
+    ckCtx.beginPath(); let started = false;
+    for (let lat = -90; lat <= 90; lat += 4) {
+      const p = proj(rotY(latlon3(lat, lon), ckRot));
+      if (p.front) { started ? ckCtx.lineTo(p.x, p.y) : (ckCtx.moveTo(p.x, p.y), started = true); }
+      else started = false;
+    }
+    ckCtx.strokeStyle = "rgba(127,232,255,0.1)"; ckCtx.stroke();
+  }
+  // Signal-Linien von Deutschland zu verorteten News + Punkte
+  const now = performance.now() / 1000;
+  const home3 = rotY(latlon3(HOME.lat, HOME.lon), ckRot);
+  const homeP = proj(home3);
+  ckNews.forEach((n, i) => {
+    if (!n.verortet) return;
+    const p3 = rotY(latlon3(n.lat, n.lon), ckRot);
+    const p = proj(p3);
+    const active = i === ckActive;
+    if (p3.z > -0.2 && home3.z > -0.2) {
+      // gebogene Linie (Bogen) als Signal
+      const mx = (homeP.x + p.x) / 2, my = (homeP.y + p.y) / 2 - R * 0.35;
+      ckCtx.beginPath(); ckCtx.moveTo(homeP.x, homeP.y); ckCtx.quadraticCurveTo(mx, my, p.x, p.y);
+      ckCtx.strokeStyle = active ? "rgba(127,232,255,0.8)" : "rgba(127,232,255,0.28)";
+      ckCtx.lineWidth = active ? 1.8 : 1; ckCtx.setLineDash([5, 7]); ckCtx.lineDashOffset = -now * 26; ckCtx.stroke(); ckCtx.setLineDash([]);
+    }
+    if (p.front) {
+      const pulse = 2 + Math.sin(now * 3 + i) * 1.3;
+      const col = active ? "#6bffb0" : "#7fe8ff";
+      ckCtx.beginPath(); ckCtx.arc(p.x, p.y, (active ? 4 : 3) + pulse, 0, 7); ckCtx.fillStyle = col + "22"; ckCtx.fill();
+      ckCtx.beginPath(); ckCtx.arc(p.x, p.y, active ? 3.4 : 2.4, 0, 7); ckCtx.fillStyle = col; ckCtx.fill();
+      if (active || n.region) {
+        ckCtx.font = active ? "600 13px Segoe UI, sans-serif" : "11px Segoe UI, sans-serif";
+        ckCtx.fillStyle = active ? "#dff6ff" : "rgba(223,246,255,0.7)";
+        ckCtx.fillText(n.region.toUpperCase(), p.x + 8, p.y - 6);
+      }
+    }
+  });
+  // Heimatpunkt
+  if (home3.z > 0) { ckCtx.beginPath(); ckCtx.arc(homeP.x, homeP.y, 3, 0, 7); ckCtx.fillStyle = "#ffd36b"; ckCtx.fill(); }
+}
+
+function drawMarket(w, h) {
+  // alle paar Sekunden den nächsten Wert zeigen
+  const now = performance.now();
+  if (now > ckCycleAt && ckQuotes.length) {
+    ckCycleAt = now + 8000;
+    if (ckActive >= 0) {} // (kein Auto-Wechsel bei manueller Wahl in dieser Sekunde)
+    ckSel = (ckSel + 1) % ckQuotes.length;
+    ckSeriesFor = ""; renderMarktSide(); loadSeries();
+  }
+  const pad = 46, x0 = pad, x1 = w - pad, y0 = 40, y1 = h - 54;
+  const q = ckQuotes[ckSel];
+  // Raster
+  ckCtx.strokeStyle = "rgba(127,232,255,0.07)"; ckCtx.lineWidth = 1;
+  for (let i = 0; i <= 4; i++) { const y = y0 + (y1 - y0) * i / 4; ckCtx.beginPath(); ckCtx.moveTo(x0, y); ckCtx.lineTo(x1, y); ckCtx.stroke(); }
+  const pts = ckSeries && ckSeries.punkte && ckSeries.punkte.length > 1 ? ckSeries.punkte : null;
+  if (pts) {
+    const lo = Math.min(...pts), hi = Math.max(...pts), span = hi - lo || 1;
+    const vortag = ckSeries.vortag || pts[0];
+    const up = pts[pts.length - 1] >= vortag;
+    const col = up ? "#6bffb0" : "#ff6b84";
+    const X = (i) => x0 + (i / (pts.length - 1)) * (x1 - x0);
+    const Y = (v) => y1 - ((v - lo) / span) * (y1 - y0);
+    // Vortags-Linie
+    if (ckSeries.vortag) {
+      ckCtx.setLineDash([4, 6]); ckCtx.strokeStyle = "rgba(233,243,255,0.25)"; ckCtx.beginPath();
+      ckCtx.moveTo(x0, Y(vortag)); ckCtx.lineTo(x1, Y(vortag)); ckCtx.stroke(); ckCtx.setLineDash([]);
+    }
+    // wie weit die Linie schon „gezeichnet“ ist (animiert von links nach rechts beim Wechsel)
+    const prog = Math.min(1, (now - (ckCycleAt - 8000)) / 900);
+    const nShow = Math.max(2, Math.floor(pts.length * (0.15 + 0.85 * prog)));
+    // Fläche
+    const grad = ckCtx.createLinearGradient(0, y0, 0, y1);
+    grad.addColorStop(0, col + "33"); grad.addColorStop(1, col + "00");
+    ckCtx.beginPath(); ckCtx.moveTo(X(0), Y(pts[0]));
+    for (let i = 1; i < nShow; i++) ckCtx.lineTo(X(i), Y(pts[i]));
+    ckCtx.lineTo(X(nShow - 1), y1); ckCtx.lineTo(X(0), y1); ckCtx.closePath(); ckCtx.fillStyle = grad; ckCtx.fill();
+    // Linie
+    ckCtx.beginPath(); ckCtx.moveTo(X(0), Y(pts[0]));
+    for (let i = 1; i < nShow; i++) ckCtx.lineTo(X(i), Y(pts[i]));
+    ckCtx.strokeStyle = col; ckCtx.lineWidth = 2; ckCtx.lineJoin = "round"; ckCtx.stroke();
+    // laufender Punkt mit Glühen
+    const ex = X(nShow - 1), ey = Y(pts[nShow - 1]);
+    ckCtx.beginPath(); ckCtx.arc(ex, ey, 5 + Math.sin(now / 200) * 1.5, 0, 7); ckCtx.fillStyle = col + "33"; ckCtx.fill();
+    ckCtx.beginPath(); ckCtx.arc(ex, ey, 3, 0, 7); ckCtx.fillStyle = col; ckCtx.fill();
+  } else {
+    ckCtx.fillStyle = "rgba(233,243,255,0.4)"; ckCtx.font = "14px Segoe UI, sans-serif"; ckCtx.textAlign = "center";
+    ckCtx.fillText("Lade Tagesverlauf …", w / 2, (y0 + y1) / 2); ckCtx.textAlign = "left";
+  }
+  // Kopf: Name + großer Kurs
+  if (q) {
+    const cur = CUR[q.waehrung] || q.waehrung || "";
+    ckCtx.fillStyle = "#e9f3ff"; ckCtx.font = "600 22px Segoe UI, sans-serif"; ckCtx.fillText(q.label, x0, y0 - 12);
+    ckCtx.textAlign = "right";
+    ckCtx.font = "600 24px Segoe UI, sans-serif"; ckCtx.fillStyle = "#e9f3ff";
+    ckCtx.fillText(q.preis > 0 ? `${nfmt(q.preis)} ${cur}`.trim() : "–", x1, y0 - 12);
+    const up = q.prozent >= 0.05, down = q.prozent <= -0.05;
+    ckCtx.font = "600 14px Segoe UI, sans-serif"; ckCtx.fillStyle = up ? "#6bffb0" : down ? "#ff6b84" : "rgba(233,243,255,0.5)";
+    ckCtx.fillText(`${up ? "▲" : down ? "▼" : "="} ${q.prozent >= 0 ? "+" : ""}${q.prozent.toLocaleString("de-DE", { minimumFractionDigits: 2, maximumFractionDigits: 2 })} %`, x1, y1 + 36);
+    ckCtx.textAlign = "left";
+  }
+}
 
 // ---------------------------------------------------------------------------
 // Stimme

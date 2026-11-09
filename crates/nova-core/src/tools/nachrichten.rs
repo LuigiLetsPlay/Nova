@@ -20,6 +20,27 @@ pub struct Kurs {
     pub prozent: f64,
 }
 
+/// Tagesverlauf eines Wertes (echte Intraday-Daten) für das große Chart im Cockpit.
+#[derive(Debug, Clone, Serialize)]
+pub struct Verlauf {
+    pub label: String,
+    pub waehrung: String,
+    pub vortag: f64,
+    /// Schlusskurse im Tagesverlauf (älteste zuerst)
+    pub punkte: Vec<f64>,
+}
+
+/// Eine Schlagzeile mit grober Verortung für den Globus (Welt-Netz).
+#[derive(Debug, Clone, Serialize)]
+pub struct NewsPunkt {
+    pub titel: String,
+    pub region: String,
+    pub lat: f64,
+    pub lon: f64,
+    /// true = einem Ort zugeordnet; false = kein Ort erkannt (nur in der Liste, nicht auf dem Globus)
+    pub verortet: bool,
+}
+
 pub struct NachrichtenPlugin {
     pub client: reqwest::Client,
 }
@@ -104,6 +125,39 @@ impl NachrichtenPlugin {
             out.push(Kurs { label: label.clone(), preis, vortag, waehrung, prozent });
         }
         out
+    }
+
+    /// Echter Tagesverlauf (Intraday) für das große Chart im Cockpit.
+    pub async fn verlauf(&self, eingabe: &str) -> Verlauf {
+        let (label, sym) = yahoo_symbol(eingabe.trim());
+        let url = format!("https://query1.finance.yahoo.com/v8/finance/chart/{}?range=1d&interval=5m", enc(&sym));
+        let (punkte, waehrung, vortag) = match self.hole(&url).await {
+            Ok(body) => parse_yahoo_series(&body),
+            Err(_) => (vec![], String::new(), 0.0),
+        };
+        Verlauf { label: label.to_string(), waehrung, vortag, punkte }
+    }
+
+    /// Schlagzeilen mit grober Verortung für den Globus.
+    pub async fn news_punkte(&self, thema: &str) -> Vec<NewsPunkt> {
+        let t = thema.trim();
+        let url = if t.is_empty() {
+            "https://www.tagesschau.de/index~rss2.xml".to_string()
+        } else {
+            format!("https://news.google.com/rss/search?q={}&hl=de&gl=DE&ceid=DE:de", enc(t))
+        };
+        let xml = match self.hole(&url).await {
+            Ok(x) => x,
+            Err(_) => return vec![],
+        };
+        parse_rss(&xml)
+            .into_iter()
+            .take(12)
+            .map(|(titel, _)| {
+                let (region, lat, lon, verortet) = ort_fuer(&titel);
+                NewsPunkt { titel, region, lat, lon, verortet }
+            })
+            .collect()
     }
 
     /// Einzelkurs: erst Yahoo, dann Stooq. (Preis, Vortagsschluss, Währung)
@@ -359,6 +413,70 @@ pub fn parse_yahoo(body: &str) -> Option<(f64, f64, String)> {
     Some((preis, vortag, waehrung))
 }
 
+/// Yahoo-Chart-JSON (Intraday) → (Schlusskurse, Währung, Vortagsschluss).
+pub fn parse_yahoo_series(body: &str) -> (Vec<f64>, String, f64) {
+    let v: Value = match serde_json::from_str(body) {
+        Ok(v) => v,
+        Err(_) => return (vec![], String::new(), 0.0),
+    };
+    let Some(res) = v["chart"]["result"].get(0) else { return (vec![], String::new(), 0.0) };
+    let waehrung = res["meta"]["currency"].as_str().unwrap_or("").to_string();
+    let vortag = res["meta"]["chartPreviousClose"].as_f64().or_else(|| res["meta"]["previousClose"].as_f64()).unwrap_or(0.0);
+    let punkte = res["indicators"]["quote"]
+        .get(0)
+        .and_then(|q| q["close"].as_array())
+        .map(|a| a.iter().filter_map(Value::as_f64).collect())
+        .unwrap_or_default();
+    (punkte, waehrung, vortag)
+}
+
+/// Grobe Verortung einer Schlagzeile: erstes bekanntes Land/Stadt im Titel → (Name, lat, lon, true).
+pub fn ort_fuer(titel: &str) -> (String, f64, f64, bool) {
+    let t = format!(" {} ", titel.to_lowercase());
+    for (keys, name, lat, lon) in ORTE {
+        if keys.iter().any(|k| t.contains(&format!(" {k} ")) || t.contains(&format!(" {k}s ")) || t.contains(&format!(" {k}, "))) {
+            return (name.to_string(), *lat, *lon, true);
+        }
+    }
+    (String::new(), 0.0, 0.0, false)
+}
+
+/// Bekannte Orte (Suchbegriffe, Anzeigename, Breitengrad, Längengrad). Grob, reicht für den Globus.
+const ORTE: &[(&[&str], &str, f64, f64)] = &[
+    (&["deutschland", "berlin", "bundestag", "scholz", "merz"], "Deutschland", 52.52, 13.40),
+    (&["münchen", "muenchen", "bayern"], "München", 48.14, 11.58),
+    (&["hamburg"], "Hamburg", 53.55, 10.00),
+    (&["köln", "koeln", "nrw"], "Köln", 50.94, 6.96),
+    (&["usa", "amerika", "washington", "trump", "biden", "us-"], "USA", 38.90, -77.04),
+    (&["new york", "wall street"], "New York", 40.71, -74.01),
+    (&["ukraine", "kiew", "selenskyj"], "Ukraine", 50.45, 30.52),
+    (&["russland", "moskau", "putin", "kreml"], "Russland", 55.75, 37.62),
+    (&["israel", "tel aviv", "jerusalem", "netanjahu"], "Israel", 31.78, 35.22),
+    (&["gaza", "palästina", "palaestina"], "Gaza", 31.50, 34.47),
+    (&["iran", "teheran"], "Iran", 35.69, 51.39),
+    (&["china", "peking", "xi"], "China", 39.90, 116.40),
+    (&["frankreich", "paris", "macron"], "Frankreich", 48.85, 2.35),
+    (&["großbritannien", "grossbritannien", "london", "uk", "england"], "Großbritannien", 51.51, -0.13),
+    (&["italien", "rom"], "Italien", 41.90, 12.50),
+    (&["spanien", "madrid"], "Spanien", 40.42, -3.70),
+    (&["türkei", "tuerkei", "ankara", "erdogan"], "Türkei", 39.93, 32.86),
+    (&["japan", "tokio"], "Japan", 35.68, 139.69),
+    (&["indien", "neu-delhi", "delhi"], "Indien", 28.61, 77.21),
+    (&["brasilien"], "Brasilien", -15.79, -47.88),
+    (&["polen", "warschau"], "Polen", 52.23, 21.01),
+    (&["österreich", "oesterreich", "wien"], "Österreich", 48.21, 16.37),
+    (&["schweiz", "bern", "zürich", "zuerich"], "Schweiz", 46.95, 7.45),
+    (&["nordkorea", "pjöngjang"], "Nordkorea", 39.04, 125.76),
+    (&["südkorea", "suedkorea", "seoul"], "Südkorea", 37.57, 126.98),
+    (&["afghanistan", "kabul"], "Afghanistan", 34.56, 69.21),
+    (&["syrien", "damaskus"], "Syrien", 33.51, 36.29),
+    (&["ägypten", "aegypten", "kairo"], "Ägypten", 30.04, 31.24),
+    (&["australien", "sydney", "canberra"], "Australien", -35.28, 149.13),
+    (&["kanada", "ottawa"], "Kanada", 45.42, -75.70),
+    (&["mexiko"], "Mexiko", 19.43, -99.13),
+    (&["niederlande", "amsterdam"], "Niederlande", 52.37, 4.90),
+];
+
 /// Stooq-CSV (eine Datenzeile) → (Close, 0, ""). Stooq liefert keinen Vortag, darum ohne Prozentangabe.
 pub fn parse_stooq(csv: &str) -> Option<(f64, f64, String)> {
     let zeile = csv.lines().find(|l| !l.to_lowercase().starts_with("symbol"))?;
@@ -455,6 +573,20 @@ mod tests {
         assert_eq!(close, 200.5);
         assert_eq!(vortag, 0.0);
         assert!(parse_stooq("Symbol,Date\n").is_none());
+    }
+
+    #[test]
+    fn parses_intraday_series_and_locates_news() {
+        let body = r#"{"chart":{"result":[{"meta":{"currency":"USD","chartPreviousClose":190.0},"indicators":{"quote":[{"close":[191.0,null,192.5,193.0]}]}}],"error":null}}"#;
+        let (pts, w, vortag) = parse_yahoo_series(body);
+        assert_eq!(pts, vec![191.0, 192.5, 193.0]);
+        assert_eq!(w, "USD");
+        assert_eq!(vortag, 190.0);
+        let (region, lat, _lon, ok) = ort_fuer("Scholz trifft sich in Berlin mit der EU");
+        assert_eq!(region, "Deutschland");
+        assert!(ok && lat > 52.0 && lat < 53.0);
+        assert!(!ort_fuer("Neue Studie zu Schlaf veröffentlicht").3);
+        assert_eq!(ort_fuer("Spannung im Iran wächst").0, "Iran");
     }
 
     #[test]

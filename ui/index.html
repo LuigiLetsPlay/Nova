@@ -25,6 +25,22 @@
 
     <section class="cards" id="cards" aria-label="Whiteboard"></section>
 
+    <!-- Vollbild-Cockpit: drehender Globus (Welt-Netz) und lebendiges Markt-Board. Der Assistent tritt beiseite. -->
+    <section class="cockpit" id="cockpit" aria-hidden="true">
+      <header class="ck-top">
+        <div class="ck-title"><span class="ck-dot"></span><span id="ck-label">SATELLIT // WELT&#8209;NETZ</span></div>
+        <div class="ck-tabs">
+          <button type="button" class="ck-tab" data-mode="welt">Welt&#8209;Netz</button>
+          <button type="button" class="ck-tab" data-mode="markt">Märkte</button>
+        </div>
+        <button type="button" class="icon-btn" id="ck-close" aria-label="Schließen" title="Schließen (Esc)">✕</button>
+      </header>
+      <div class="ck-body">
+        <canvas id="ck-canvas"></canvas>
+        <aside class="ck-side" id="ck-side"></aside>
+      </div>
+    </section>
+
     <nav class="corner-right">
       <button class="icon-btn" id="btn-size" title="Klein in der Ecke / großes Fenster" aria-label="Größe">
         <svg viewBox="0 0 24 24"><path d="M4 9V4h5M20 15v5h-5M4 4l6 6M20 20l-6-6" /></svg>

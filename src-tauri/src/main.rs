@@ -674,6 +674,20 @@ async fn markt_kurse(symbole: Option<String>) -> CmdResult<Vec<nova_core::tools:
     Ok(p.quotes(symbole.as_deref().unwrap_or("")).await)
 }
 
+/// Echter Tagesverlauf (Intraday) eines Wertes für das große Chart im Cockpit.
+#[tauri::command]
+async fn markt_verlauf(symbol: String) -> CmdResult<nova_core::tools::nachrichten::Verlauf> {
+    let p = nova_core::tools::nachrichten::NachrichtenPlugin::new();
+    Ok(p.verlauf(&symbol).await)
+}
+
+/// Schlagzeilen mit grober Verortung für den Globus (Welt-Netz).
+#[tauri::command]
+async fn welt_news(thema: Option<String>) -> CmdResult<Vec<nova_core::tools::nachrichten::NewsPunkt>> {
+    let p = nova_core::tools::nachrichten::NachrichtenPlugin::new();
+    Ok(p.news_punkte(thema.as_deref().unwrap_or("")).await)
+}
+
 /// Öffnet einen Link von einer Whiteboard-Karte im Standardbrowser (nur https).
 #[tauri::command]
 fn open_url(url: String) -> CmdResult<()> {
@@ -1116,6 +1130,8 @@ fn main() {
             list_facts,
             forget_fact,
             markt_kurse,
+            markt_verlauf,
+            welt_news,
             get_focus,
             open_url,
             stop_nova,
