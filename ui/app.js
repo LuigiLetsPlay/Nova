@@ -945,7 +945,7 @@ function setFocus(i) {
 }
 
 function drawGlobe(w, h) {
-  const cx = w * 0.44, cy = h * 0.5, R = Math.min(w, h) * 0.62;
+  const cx = w * 0.60, cy = h * 0.5, R = Math.min(w, h) * 0.62;
   const now = performance.now(), ts = now / 1000;
   // alle ~6,5 s automatisch zur nächsten verorteten News reisen
   const geo = ckNews.map((n, i) => ({ n, i })).filter((o) => o.n.verortet);
@@ -987,8 +987,12 @@ function drawGlobe(w, h) {
         if (run.length >= 2) {
           ckCtx.beginPath(); ckCtx.moveTo(run[0].x, run[0].y);
           for (let k = 1; k < run.length; k++) ckCtx.lineTo(run[k].x, run[k].y);
-          ckCtx.closePath(); ckCtx.fillStyle = "rgba(46,78,102,0.62)"; ckCtx.fill();
-          ckCtx.strokeStyle = "rgba(140,205,240,0.5)"; ckCtx.stroke();
+          ckCtx.closePath();
+          // dunkler Schlagschatten nach unten-rechts → Kontinent steht leicht hervor
+          ckCtx.save(); ckCtx.shadowColor = "rgba(0,0,0,0.55)"; ckCtx.shadowBlur = 6; ckCtx.shadowOffsetX = 1.5; ckCtx.shadowOffsetY = 2.5;
+          ckCtx.fillStyle = "rgba(52,88,114,0.72)"; ckCtx.fill(); ckCtx.restore();
+          // heller Grat an der Lichtkante (oben links)
+          ckCtx.strokeStyle = "rgba(165,222,255,0.6)"; ckCtx.lineWidth = 0.9; ckCtx.stroke();
         }
         run = [];
       };
@@ -1011,6 +1015,19 @@ function drawGlobe(w, h) {
     for (let lat = -90; lat <= 90; lat += 5) { const p = pt(lat, lon); if (p.front) { s ? ckCtx.lineTo(p.x, p.y) : (ckCtx.moveTo(p.x, p.y), s = true); } else s = false; }
     ckCtx.strokeStyle = "rgba(127,232,255,0.06)"; ckCtx.stroke();
   }
+  // 3D-Volumen: Kugel-Schattierung (Licht oben links, Terminator unten rechts)
+  const shade = ckCtx.createRadialGradient(cx - R * 0.4, cy - R * 0.45, R * 0.1, cx + R * 0.25, cy + R * 0.3, R * 1.25);
+  shade.addColorStop(0, "rgba(255,255,255,0.22)");
+  shade.addColorStop(0.42, "rgba(255,255,255,0)");
+  shade.addColorStop(0.7, "rgba(0,0,0,0.18)");
+  shade.addColorStop(1, "rgba(0,0,0,0.5)");
+  ckCtx.save(); ckCtx.globalCompositeOperation = "soft-light";
+  ckCtx.beginPath(); ckCtx.arc(cx, cy, R, 0, 7); ckCtx.fillStyle = shade; ckCtx.fill();
+  ckCtx.restore();
+  // Glanzlicht oben links (Specular) für den plastischen Ball-Look
+  const spec = ckCtx.createRadialGradient(cx - R * 0.42, cy - R * 0.46, 0, cx - R * 0.42, cy - R * 0.46, R * 0.7);
+  spec.addColorStop(0, "rgba(190,240,255,0.14)"); spec.addColorStop(1, "rgba(190,240,255,0)");
+  ckCtx.beginPath(); ckCtx.arc(cx, cy, R, 0, 7); ckCtx.fillStyle = spec; ckCtx.fill();
   ckCtx.restore();
   // Rand-Glühen
   ckCtx.beginPath(); ckCtx.arc(cx, cy, R, 0, 7); ckCtx.strokeStyle = "rgba(127,232,255,0.45)"; ckCtx.lineWidth = 1.4; ckCtx.stroke();
@@ -1034,18 +1051,30 @@ function drawGlobe(w, h) {
       }
     });
   }
-  // Marker an jedem verorteten Punkt
+  // Marker an jedem verorteten Punkt – erhaben über der Kugel (3D)
   geo.forEach((o) => {
     const p = pt(o.n.lat, o.n.lon);
     if (!p.front) return;
     const active = o.i === ckActive;
-    const glow = (active ? 5 : 3) + Math.sin(ts * 3 + o.i) * (active ? 2.5 : 1.3);
     const col = active ? "#ffd36b" : "#ffb45a";
-    ckCtx.beginPath(); ckCtx.arc(p.x, p.y, glow + (active ? 4 : 2), 0, 7); ckCtx.fillStyle = (active ? "rgba(255,211,107," : "rgba(255,180,90,") + "0.18)"; ckCtx.fill();
-    ckCtx.beginPath(); ckCtx.arc(p.x, p.y, active ? 4.5 : 3, 0, 7); ckCtx.fillStyle = col; ckCtx.fill();
+    // Richtung "aus der Kugel heraus" (vom Mittelpunkt nach außen auf dem Schirm)
+    let nx = p.x - cx, ny = p.y - cy; const nl = Math.hypot(nx, ny) || 1; nx /= nl; ny /= nl;
+    const lift = (active ? 11 : 7) + (active ? Math.sin(ts * 3 + o.i) * 1.5 : 0);
+    const bx = p.x, by = p.y;            // Fußpunkt auf der Oberfläche
+    const tx = p.x + nx * lift, ty = p.y + ny * lift;  // angehobene Spitze
+    // Schatten/Fuß auf der Oberfläche
+    ckCtx.beginPath(); ckCtx.ellipse(bx, by, 4.5, 2.2, Math.atan2(ny, nx), 0, 7); ckCtx.fillStyle = "rgba(0,0,0,0.4)"; ckCtx.fill();
+    // Stiel vom Fuß zur Spitze
+    ckCtx.beginPath(); ckCtx.moveTo(bx, by); ckCtx.lineTo(tx, ty);
+    ckCtx.strokeStyle = active ? "rgba(255,211,107,0.7)" : "rgba(255,180,90,0.55)"; ckCtx.lineWidth = 1.5; ckCtx.stroke();
+    // Glühen + Kopf an der angehobenen Spitze
+    const glow = (active ? 5 : 3) + Math.sin(ts * 3 + o.i) * (active ? 2.5 : 1.3);
+    ckCtx.beginPath(); ckCtx.arc(tx, ty, glow + (active ? 4 : 2), 0, 7); ckCtx.fillStyle = (active ? "rgba(255,211,107," : "rgba(255,180,90,") + "0.2)"; ckCtx.fill();
+    ckCtx.beginPath(); ckCtx.arc(tx, ty, active ? 4.5 : 3, 0, 7); ckCtx.fillStyle = col; ckCtx.fill();
+    ckCtx.beginPath(); ckCtx.arc(tx - 1, ty - 1, active ? 1.6 : 1, 0, 7); ckCtx.fillStyle = "rgba(255,255,255,0.8)"; ckCtx.fill();
     if (active) {
       const rr = 8 + (ts * 18 % 22);
-      ckCtx.beginPath(); ckCtx.arc(p.x, p.y, rr, 0, 7); ckCtx.strokeStyle = `rgba(255,211,107,${Math.max(0, 0.6 - rr / 40)})`; ckCtx.lineWidth = 1.4; ckCtx.stroke();
+      ckCtx.beginPath(); ckCtx.arc(tx, ty, rr, 0, 7); ckCtx.strokeStyle = `rgba(255,211,107,${Math.max(0, 0.6 - rr / 40)})`; ckCtx.lineWidth = 1.4; ckCtx.stroke();
     }
   });
 }
