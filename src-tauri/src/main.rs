@@ -893,6 +893,7 @@ fn main() {
                 Arc::new(skills::PowerShell),
             )))?;
             registry.register(Arc::new(PcPlugin { settings: settings.clone(), system: Arc::new(RealSystem) }))?;
+            registry.register(Arc::new(nova_core::tools::citrus::CitrusPlugin { system: Arc::new(nova_core::tools::pc::RealSystem) }))?;
             let handle = app.handle().clone();
             let emit: Emit = Arc::new(move |event: BoardEvent| {
                 let _ = handle.emit("nova-board", event);
