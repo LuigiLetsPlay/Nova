@@ -790,7 +790,9 @@ $("#btn-board").onclick = () => {
 // Vollbild-Cockpit: Welt-Netz (drehender Globus mit News) + Märkte (lebendiges Board)
 // ---------------------------------------------------------------------------
 const ckEl = $("#cockpit"), ckCanvas = $("#ck-canvas"), ckSide = $("#ck-side"), ckLabel = $("#ck-label");
+const ckGrid = $("#ck-grid"), ckFocusEl = $("#ck-focus");
 const ckCtx = ckCanvas.getContext("2d");
+let ckRaster = [], ckWetter = null;
 let ckMode = "welt", ckRAF = null, ckTimer = null, ckRot = 0, ckTargetRot = null, ckTilt = 0.35;
 let ckNews = [], ckQuotes = [], ckSel = 0, ckActive = -1, ckSeries = null, ckSeriesFor = "", ckCycleAt = 0;
 const HOME = { lat: 51.2, lon: 10.4 }; // Deutschland = Ausgangspunkt der Signal-Linien
@@ -805,11 +807,14 @@ function openCockpit(mode, arg) {
   [...document.querySelectorAll(".ck-tab")].forEach((b) => b.classList.toggle("on", b.dataset.mode === ckMode));
   ckLabel.textContent = ckMode === "markt" ? "AKTIEN // MÄRKTE" : "SATELLIT // WELT‑NETZ";
   ckSeriesFor = ""; ckActive = -1; ckTargetRot = null;
+  const markt = ckMode === "markt";
+  ckCanvas.hidden = markt; ckFocusEl.hidden = markt; ckGrid.hidden = !markt;
+  if (markt && ckRAF) { cancelAnimationFrame(ckRAF); ckRAF = null; }
   sizeCk();
   loadCkData();
   if (ckTimer) clearInterval(ckTimer);
-  ckTimer = setInterval(loadCkData, ckMode === "markt" ? 20000 : 45000);
-  if (!ckRAF) ckLoop();
+  ckTimer = setInterval(loadCkData, markt ? 30000 : 45000);
+  if (!markt && !ckRAF) ckLoop();
 }
 let ckArg = "";
 
@@ -842,10 +847,11 @@ async function loadCkData() {
       ckNews = await invoke("welt_news", { thema: ckArg || null }) || [];
       renderNewsSide();
     } else {
-      ckQuotes = await invoke("markt_kurse", { symbole: ckArg || null }) || [];
-      if (ckSel >= ckQuotes.length) ckSel = 0;
+      ckRaster = await invoke("markt_raster", { symbole: ckArg || null }) || [];
+      ckQuotes = ckRaster.map((v) => ({ label: v.label, preis: v.preis, vortag: v.vortag, waehrung: v.waehrung, prozent: v.prozent }));
+      renderMarktGrid();
       renderMarktSide();
-      loadSeries();
+      try { ckWetter = await invoke("wetter"); renderMarktSide(); } catch {}
     }
   } catch {}
 }
@@ -874,12 +880,14 @@ function renderNewsSide() {
     }
     const body = el("div", "nbody");
     const head = el("div", "nhead");
-    head.append(el("span", "ndot"));
-    if (n.region) head.append(el("span", "nr", n.region));
+    head.append(el("span", "ndot" + (n.konflikt ? " kon" : "")));
+    if (n.region) head.append(el("span", "nr" + (n.konflikt ? " kon" : ""), n.region));
+    if (n.konflikt) head.append(el("span", "nflag", "⚠ Krisenzone"));
     body.append(head);
     body.append(el("div", "nt", n.titel));
+    if (n.info) body.append(el("div", "ninfo", n.info));
     row.append(body);
-    row.onclick = () => { if (n.verortet) { ckActive = i; ckTargetRot = -n.lon * Math.PI / 180; ckGlobeNext = performance.now() + 9000; setFocus(i); ckFocusShown = i; } highlightNews(); };
+    row.onclick = () => { if (n.verortet) { ckActive = i; ckFocusAt = performance.now() + 9000; setFocus(i); ckFocusShown = i; } highlightNews(); };
     ckSide.append(row);
   });
   highlightNews();
@@ -888,29 +896,120 @@ function highlightNews() {
   [...ckSide.querySelectorAll(".nitem")].forEach((r, i) => r.classList.toggle("active", i === ckActive));
 }
 
+// Seitenleiste Märkte: Top-Bewegungen + Wetter Südtirol
 function renderMarktSide() {
   ckSide.className = "ck-side markt";
   ckSide.innerHTML = "";
-  ckSide.append(el("h5", "", "Märkte"));
-  const wrap = el("div", "mk-tiles");
-  ckQuotes.forEach((q, i) => {
-    const t = el("div", "mk-tile" + (i === ckSel ? " on" : ""));
-    t.append(el("div", "mk-name", q.label));
-    const cur = CUR[q.waehrung] || q.waehrung || "";
-    t.append(el("div", "mk-price", q.preis > 0 ? `${nfmt(q.preis)} ${cur}`.trim() : "–"));
+  // Top-Bewegungen (stärkste Gewinner/Verlierer)
+  ckSide.append(el("h5", "", "Top‑Bewegungen"));
+  const mv = el("div", "mv-list");
+  [...ckQuotes].filter((q) => q.preis > 0).sort((a, b) => Math.abs(b.prozent) - Math.abs(a.prozent)).slice(0, 6).forEach((q) => {
     const up = q.prozent >= 0.05, down = q.prozent <= -0.05;
-    const chg = el("div", "mk-chg " + (up ? "up" : down ? "down" : "flat"),
-      `${up ? "▲" : down ? "▼" : "="} ${q.prozent >= 0 ? "+" : ""}${q.prozent.toLocaleString("de-DE", { minimumFractionDigits: 2, maximumFractionDigits: 2 })} %`);
-    t.append(chg);
-    const heat = el("div", "mk-heat"); const bar = el("i");
-    const mag = Math.min(1, Math.abs(q.prozent) / 3);
-    bar.style.width = `${50 + (up ? 1 : down ? -1 : 0) * mag * 50}%`;
-    bar.style.background = up ? "#6bffb0" : down ? "#ff6b84" : "var(--faint)";
-    heat.append(bar); t.append(heat);
-    t.onclick = () => { ckSel = i; ckSeriesFor = ""; renderMarktSide(); loadSeries(); };
-    wrap.append(t);
+    const r = el("div", "mv-row");
+    r.append(el("span", "mv-name", q.label));
+    const cur = CUR[q.waehrung] || q.waehrung || "";
+    r.append(el("span", "mv-price", `${nfmt(q.preis)} ${cur}`.trim()));
+    r.append(el("span", "mv-chg " + (up ? "up" : down ? "down" : "flat"),
+      `${up ? "▲" : down ? "▼" : "="} ${q.prozent >= 0 ? "+" : ""}${q.prozent.toLocaleString("de-DE", { minimumFractionDigits: 2, maximumFractionDigits: 2 })} %`));
+    mv.append(r);
   });
-  ckSide.append(wrap);
+  ckSide.append(mv);
+  // Wetter Südtirol
+  if (ckWetter) {
+    ckSide.append(el("h5", "", "Wetter · " + (ckWetter.ort || "Südtirol")));
+    const wx = el("div", "wx");
+    const now = el("div", "wx-now");
+    now.append(el("span", "wx-ico", WX_ICON(ckWetter.code)));
+    now.append(el("span", "wx-temp", `${Math.round(ckWetter.temp)}°`));
+    now.append(el("span", "wx-txt", ckWetter.text || ""));
+    wx.append(now);
+    const days = el("div", "wx-days");
+    (ckWetter.tage || []).slice(0, 4).forEach((d, i) => {
+      const c = el("div", "wx-day");
+      c.append(el("span", "wx-dn", i === 0 ? "Heute" : WDAY(d.tag)));
+      c.append(el("span", "wx-di", WX_ICON(d.code)));
+      c.append(el("span", "wx-dt", `${Math.round(d.max)}° / ${Math.round(d.min)}°`));
+      days.append(c);
+    });
+    wx.append(days);
+    ckSide.append(wx);
+  }
+}
+
+const WX_ICON = (c) => c === 0 ? "☀️" : c <= 2 ? "🌤️" : c === 3 ? "☁️" : (c === 45 || c === 48) ? "🌫️" : (c >= 51 && c <= 67) ? "🌧️" : (c >= 71 && c <= 86) ? "🌨️" : (c >= 95) ? "⛈️" : "🌡️";
+const WDAY = (iso) => { try { return new Date(iso).toLocaleDateString("de-DE", { weekday: "short" }); } catch { return ""; } };
+
+// Markt-Raster: 6+ echte Intraday-Charts mit Preis- (links) und Zeitachse (unten)
+function renderMarktGrid() {
+  ckGrid.innerHTML = "";
+  ckRaster.forEach((v) => {
+    const card = el("div", "mc");
+    const head = el("div", "mc-head");
+    head.append(el("span", "mc-name", v.label));
+    const up = v.prozent >= 0.05, down = v.prozent <= -0.05;
+    const cur = CUR[v.waehrung] || v.waehrung || "";
+    head.append(el("span", "mc-price", v.preis > 0 ? `${nfmt(v.preis)} ${cur}`.trim() : "–"));
+    head.append(el("span", "mc-chg " + (up ? "up" : down ? "down" : "flat"),
+      `${up ? "▲" : down ? "▼" : "="} ${v.prozent >= 0 ? "+" : ""}${v.prozent.toLocaleString("de-DE", { minimumFractionDigits: 2, maximumFractionDigits: 2 })} %`));
+    card.append(head);
+    const cv = el("canvas", "mc-chart");
+    card.append(cv);
+    ckGrid.append(card);
+    requestAnimationFrame(() => drawMiniChart(cv, v));
+  });
+}
+
+// Ein Intraday-Chart mit Achsen in eine Karte zeichnen
+function drawMiniChart(cv, v) {
+  const rect = cv.getBoundingClientRect();
+  const dpr = Math.min(2, window.devicePixelRatio || 1);
+  cv.width = Math.max(1, Math.round(rect.width * dpr));
+  cv.height = Math.max(1, Math.round(rect.height * dpr));
+  const g = cv.getContext("2d");
+  g.setTransform(dpr, 0, 0, dpr, 0, 0);
+  const w = rect.width, h = rect.height;
+  g.clearRect(0, 0, w, h);
+  const pts = v.punkte || [];
+  const padL = 52, padB = 18, padT = 8, padR = 10;
+  const x0 = padL, x1 = w - padR, y0 = padT, y1 = h - padB;
+  if (pts.length < 2) { g.fillStyle = "rgba(233,243,255,0.4)"; g.font = "12px system-ui"; g.fillText("Keine Daten", x0, (y0 + y1) / 2); return; }
+  const lo = Math.min(...pts), hi = Math.max(...pts), span = hi - lo || 1;
+  const vortag = v.vortag || pts[0];
+  const up = pts[pts.length - 1] >= vortag;
+  const col = up ? "#6bffb0" : "#ff6b84";
+  const X = (i) => x0 + (i / (pts.length - 1)) * (x1 - x0);
+  const Y = (val) => y1 - ((val - lo) / span) * (y1 - y0);
+  // Preisachse links (3 Marken)
+  g.strokeStyle = "rgba(127,232,255,0.08)"; g.lineWidth = 1;
+  g.fillStyle = "rgba(233,243,255,0.5)"; g.font = "10px system-ui"; g.textBaseline = "middle";
+  for (let i = 0; i <= 2; i++) {
+    const val = lo + (span * i) / 2, y = Y(val);
+    g.beginPath(); g.moveTo(x0, y); g.lineTo(x1, y); g.stroke();
+    g.fillText(nfmt(val), 4, y);
+  }
+  // Vortagslinie
+  if (v.vortag) { g.setLineDash([3, 5]); g.strokeStyle = "rgba(233,243,255,0.22)"; g.beginPath(); g.moveTo(x0, Y(vortag)); g.lineTo(x1, Y(vortag)); g.stroke(); g.setLineDash([]); }
+  // Fläche + Linie
+  const grad = g.createLinearGradient(0, y0, 0, y1);
+  grad.addColorStop(0, col + "33"); grad.addColorStop(1, col + "00");
+  g.beginPath(); g.moveTo(X(0), Y(pts[0]));
+  for (let i = 1; i < pts.length; i++) g.lineTo(X(i), Y(pts[i]));
+  g.lineTo(X(pts.length - 1), y1); g.lineTo(X(0), y1); g.closePath(); g.fillStyle = grad; g.fill();
+  g.beginPath(); g.moveTo(X(0), Y(pts[0]));
+  for (let i = 1; i < pts.length; i++) g.lineTo(X(i), Y(pts[i]));
+  g.strokeStyle = col; g.lineWidth = 1.8; g.lineJoin = "round"; g.stroke();
+  // Endpunkt
+  g.beginPath(); g.arc(X(pts.length - 1), Y(pts[pts.length - 1]), 2.6, 0, 7); g.fillStyle = col; g.fill();
+  // Zeitachse unten (Start–Ende aus echten Zeitstempeln)
+  g.fillStyle = "rgba(233,243,255,0.45)"; g.textBaseline = "alphabetic";
+  const zt = v.zeiten || [];
+  const lab = (u) => { try { return new Date(u * 1000).toLocaleTimeString("de-DE", { hour: "2-digit", minute: "2-digit" }); } catch { return ""; } };
+  if (zt.length) {
+    g.textAlign = "left"; g.fillText(lab(zt[0]), x0, h - 5);
+    g.textAlign = "center"; g.fillText(lab(zt[Math.floor(zt.length / 2)]), (x0 + x1) / 2, h - 5);
+    g.textAlign = "right"; g.fillText(lab(zt[zt.length - 1]), x1, h - 5);
+    g.textAlign = "left";
+  }
 }
 
 // --- Globus-Mathematik (orthografische Projektion) ---
@@ -921,7 +1020,10 @@ function latlon3(lat, lon) {
 function rotY(p, r) { return { x: p.x * Math.cos(r) + p.z * Math.sin(r), y: p.y, z: -p.x * Math.sin(r) + p.z * Math.cos(r) }; }
 function rotX(p, r) { return { x: p.x, y: p.y * Math.cos(r) - p.z * Math.sin(r), z: p.y * Math.sin(r) + p.z * Math.cos(r) }; }
 function rotZ(p, r) { return { x: p.x * Math.cos(r) - p.y * Math.sin(r), y: p.x * Math.sin(r) + p.y * Math.cos(r), z: p.z }; }
-const CK_ROLL = -0.26; // diagonale Neigung
+const CK_ROLL = -0.22;            // diagonale Neigung
+const CK_FIX_ROT = -12 * Math.PI / 180;  // feste Ausrichtung: Europa/Afrika vorne
+const CK_FIX_TILT = 0.5;          // feste Kippung (Nordhalbkugel leicht nach vorn)
+let ckFocusAt = 0;                // wann als Nächstes der Brennpunkt (nur Label/Marker) wechselt
 
 function ckLoop() {
   ckRAF = requestAnimationFrame(ckLoop);
@@ -950,29 +1052,19 @@ function setFocus(i) {
 function drawGlobe(w, h) {
   const cx = w * 0.48, cy = h * 0.5, R = Math.min(w, h) * 0.80;
   const now = performance.now(), ts = now / 1000;
-  // alle ~6,5 s automatisch zur nächsten verorteten News reisen
   const geo = ckNews.map((n, i) => ({ n, i })).filter((o) => o.n.verortet);
-  if (geo.length && now > ckGlobeNext) {
-    ckGlobeNext = now + 6500;
-    const cur = geo.findIndex((o) => o.i === ckActive);
-    const nx = geo[(cur + 1) % geo.length];
-    ckActive = nx.i; ckTargetRot = -nx.n.lon * Math.PI / 180; highlightNews();
+  // Globus steht FEST – nur der Brennpunkt (Label + Marker) wechselt, die Kugel dreht sich nicht.
+  if (geo.length) {
+    if (ckActive < 0 || now > ckFocusAt) {
+      ckFocusAt = now + 5000;
+      const cur = geo.findIndex((o) => o.i === ckActive);
+      ckActive = geo[(cur + 1) % geo.length].i; highlightNews();
+    }
   }
   if (ckActive !== ckFocusShown) { setFocus(ckActive); ckFocusShown = ckActive; }
-  if (ckTargetRot != null) {
-    let d = ckTargetRot - ckRot;
-    while (d > Math.PI) d -= 2 * Math.PI; while (d < -Math.PI) d += 2 * Math.PI;
-    ckRot += d * 0.045;
-    if (Math.abs(d) < 0.008) ckTargetRot = null;
-  } else {
-    ckRot += 0.0011;
-  }
-  // Kugel kippt so, dass der aktive Punkt frontal zur Mitte zeigt (+ Grundneigung für Diagonale)
-  const aLat = ckNews[ckActive] && ckNews[ckActive].verortet ? ckNews[ckActive].lat : 20;
-  const tiltTarget = (aLat * Math.PI / 180) * 0.8 + 0.12;
-  ckTilt += (tiltTarget - ckTilt) * 0.05;
+  // feste Ausrichtung + Diagonale
   const proj = (p) => ({ x: cx + p.x * R, y: cy - p.y * R, front: p.z > 0 });
-  const pt = (lat, lon) => proj(rotZ(rotX(rotY(latlon3(lat, lon), ckRot), ckTilt), CK_ROLL));
+  const pt = (lat, lon) => proj(rotZ(rotX(rotY(latlon3(lat, lon), CK_FIX_ROT), CK_FIX_TILT), CK_ROLL));
 
   // Atmosphäre: warmer Außen-Schein + zarter Rand
   const halo = ckCtx.createRadialGradient(cx, cy, R * 0.9, cx, cy, R * 1.22);
@@ -996,10 +1088,12 @@ function drawGlobe(w, h) {
           for (let k = 1; k < run.length; k++) ckCtx.lineTo(run[k].x, run[k].y);
           ckCtx.closePath();
           // kräftiger Schlagschatten nach unten-rechts → Kontinent steht deutlich hervor
-          ckCtx.save(); ckCtx.shadowColor = "rgba(0,0,0,0.65)"; ckCtx.shadowBlur = 11; ckCtx.shadowOffsetX = 3; ckCtx.shadowOffsetY = 4.5;
-          ckCtx.fillStyle = "rgba(58,96,124,0.82)"; ckCtx.fill(); ckCtx.restore();
-          // kräftiger heller Grat an der Lichtkante (oben links)
-          ckCtx.strokeStyle = "rgba(188,234,255,0.8)"; ckCtx.lineWidth = 1.6; ckCtx.stroke();
+          ckCtx.save(); ckCtx.shadowColor = "rgba(0,0,0,0.7)"; ckCtx.shadowBlur = 13; ckCtx.shadowOffsetX = 3.5; ckCtx.shadowOffsetY = 5;
+          ckCtx.fillStyle = "rgba(60,99,128,0.86)"; ckCtx.fill(); ckCtx.restore();
+          // dicker dunkler Rand (Tiefe) + heller Grat an der Lichtkante → wirkt erhaben
+          ckCtx.lineJoin = "round";
+          ckCtx.strokeStyle = "rgba(6,14,24,0.6)"; ckCtx.lineWidth = 3.4; ckCtx.stroke();
+          ckCtx.strokeStyle = "rgba(196,238,255,0.9)"; ckCtx.lineWidth = 1.6; ckCtx.stroke();
         }
         run = [];
       };
@@ -1039,53 +1133,54 @@ function drawGlobe(w, h) {
   // Rand-Glühen
   ckCtx.beginPath(); ckCtx.arc(cx, cy, R, 0, 7); ckCtx.strokeStyle = "rgba(127,232,255,0.45)"; ckCtx.lineWidth = 1.4; ckCtx.stroke();
 
-  // Laufende Linien von den anderen Punkten zum aktiven Brennpunkt
+  // Echte Reise-Linien: sie ZEICHNEN sich vom Brennpunkt zu jedem anderen Punkt (wachsen, halten, verblassen)
   const aN = ckNews[ckActive];
   const aP = aN && aN.verortet ? pt(aN.lat, aN.lon) : null;
   if (aP && aP.front) {
-    geo.forEach((o, gi) => {
-      if (o.i === ckActive) return;
-      const p = pt(o.n.lat, o.n.lon);
-      if (!p.front) return;
-      const c = { x: (p.x + aP.x) / 2, y: (p.y + aP.y) / 2 - R * 0.28 };
-      // weicher Glow unter der Linie
-      ckCtx.beginPath(); ckCtx.moveTo(p.x, p.y); ckCtx.quadraticCurveTo(c.x, c.y, aP.x, aP.y);
-      ckCtx.strokeStyle = "rgba(255,190,80,0.2)"; ckCtx.lineWidth = 9; ckCtx.lineCap = "round"; ckCtx.stroke();
+    const others = geo.filter((o) => o.i !== ckActive).map((o) => ({ o, p: pt(o.n.lat, o.n.lon) })).filter((e) => e.p.front);
+    others.forEach((e, gi) => {
+      const p = e.p;
+      const c = { x: (p.x + aP.x) / 2, y: (p.y + aP.y) / 2 - R * 0.26 };
+      // Fortschritt pro Linie: 0→1 zeichnen (0,65 s), halten, dann verblassen – versetzt je Linie
+      const cyc = 2.8, local = ((ts + gi * 0.45) % cyc) / cyc;
+      const draw = Math.min(1, local / 0.42);
+      const alpha = local < 0.5 ? 1 : Math.max(0, 1 - (local - 0.5) / 0.5);
+      if (alpha <= 0.02) return;
+      const steps = Math.max(2, Math.round(26 * draw));
+      const kon = e.o.n.konflikt;
+      const base = kon ? "255,120,90" : "255,210,115";
+      // Glow-Unterlage
+      ckCtx.beginPath();
+      for (let s = 0; s <= steps; s++) { const b = bezier(p, c, aP, (s / steps) * draw); s ? ckCtx.lineTo(b.x, b.y) : ckCtx.moveTo(b.x, b.y); }
+      ckCtx.strokeStyle = `rgba(${base},${0.16 * alpha})`; ckCtx.lineWidth = 9; ckCtx.lineCap = "round"; ckCtx.lineJoin = "round"; ckCtx.stroke();
       // kräftige Linie
-      ckCtx.beginPath(); ckCtx.moveTo(p.x, p.y); ckCtx.quadraticCurveTo(c.x, c.y, aP.x, aP.y);
-      ckCtx.strokeStyle = "rgba(255,212,115,0.55)"; ckCtx.lineWidth = 3.6; ckCtx.stroke();
-      // laufende Lichtpunkte entlang der Linie
-      for (let s = 0; s < 2; s++) {
-        const t = (ts * 0.5 + gi * 0.3 + s * 0.5) % 1;
-        const b = bezier(p, c, aP, t);
-        ckCtx.beginPath(); ckCtx.arc(b.x, b.y, 4.2, 0, 7); ckCtx.fillStyle = `rgba(255,232,165,${0.95 * (1 - t)})`; ckCtx.fill();
-      }
+      ckCtx.beginPath();
+      for (let s = 0; s <= steps; s++) { const b = bezier(p, c, aP, (s / steps) * draw); s ? ckCtx.lineTo(b.x, b.y) : ckCtx.moveTo(b.x, b.y); }
+      ckCtx.strokeStyle = `rgba(${base},${0.75 * alpha})`; ckCtx.lineWidth = 3.4; ckCtx.stroke();
+      // heller Kopf an der Spitze der wachsenden Linie
+      const tip = bezier(p, c, aP, draw);
+      ckCtx.beginPath(); ckCtx.arc(tip.x, tip.y, 4, 0, 7); ckCtx.fillStyle = `rgba(255,245,210,${alpha})`; ckCtx.fill();
     });
   }
-  // Marker an jedem verorteten Punkt – erhaben über der Kugel (3D)
+  // Marker an jedem verorteten Punkt – flach auf der Kugel, sauber (keine Stäbe)
   geo.forEach((o) => {
     const p = pt(o.n.lat, o.n.lon);
     if (!p.front) return;
     const active = o.i === ckActive;
-    const col = active ? "#ffd36b" : "#ffb45a";
-    // Richtung "aus der Kugel heraus" (vom Mittelpunkt nach außen auf dem Schirm)
-    let nx = p.x - cx, ny = p.y - cy; const nl = Math.hypot(nx, ny) || 1; nx /= nl; ny /= nl;
-    const lift = (active ? 18 : 12) + (active ? Math.sin(ts * 3 + o.i) * 2 : 0);
-    const bx = p.x, by = p.y;            // Fußpunkt auf der Oberfläche
-    const tx = p.x + nx * lift, ty = p.y + ny * lift;  // angehobene Spitze
-    // Schatten/Fuß auf der Oberfläche
-    ckCtx.beginPath(); ckCtx.ellipse(bx, by, 6, 3, Math.atan2(ny, nx), 0, 7); ckCtx.fillStyle = "rgba(0,0,0,0.45)"; ckCtx.fill();
-    // Stiel vom Fuß zur Spitze
-    ckCtx.beginPath(); ckCtx.moveTo(bx, by); ckCtx.lineTo(tx, ty);
-    ckCtx.strokeStyle = active ? "rgba(255,211,107,0.8)" : "rgba(255,180,90,0.65)"; ckCtx.lineWidth = 2.4; ckCtx.lineCap = "round"; ckCtx.stroke();
-    // Glühen + Kopf an der angehobenen Spitze
-    const glow = (active ? 7 : 4.5) + Math.sin(ts * 3 + o.i) * (active ? 3 : 1.6);
-    ckCtx.beginPath(); ckCtx.arc(tx, ty, glow + (active ? 6 : 3.5), 0, 7); ckCtx.fillStyle = (active ? "rgba(255,211,107," : "rgba(255,180,90,") + "0.22)"; ckCtx.fill();
-    ckCtx.beginPath(); ckCtx.arc(tx, ty, active ? 6.5 : 4.5, 0, 7); ckCtx.fillStyle = col; ckCtx.fill();
-    ckCtx.beginPath(); ckCtx.arc(tx - 1.4, ty - 1.4, active ? 2.2 : 1.5, 0, 7); ckCtx.fillStyle = "rgba(255,255,255,0.85)"; ckCtx.fill();
-    if (active) {
-      const rr = 8 + (ts * 18 % 22);
-      ckCtx.beginPath(); ckCtx.arc(tx, ty, rr, 0, 7); ckCtx.strokeStyle = `rgba(255,211,107,${Math.max(0, 0.6 - rr / 40)})`; ckCtx.lineWidth = 1.4; ckCtx.stroke();
+    const kon = o.n.konflikt;
+    const col = kon ? "#ff7a5a" : active ? "#ffd36b" : "#ffb45a";
+    const pulse = 0.5 + 0.5 * Math.sin(ts * 3 + o.i);
+    // weicher Halo
+    ckCtx.beginPath(); ckCtx.arc(p.x, p.y, (active ? 11 : 7) + pulse * 3, 0, 7);
+    ckCtx.fillStyle = (kon ? "rgba(255,110,80," : active ? "rgba(255,211,107," : "rgba(255,180,90,") + (0.14 + pulse * 0.1) + ")"; ckCtx.fill();
+    // Kern
+    ckCtx.beginPath(); ckCtx.arc(p.x, p.y, active ? 5 : 3.6, 0, 7); ckCtx.fillStyle = col; ckCtx.fill();
+    ckCtx.beginPath(); ckCtx.arc(p.x - 1, p.y - 1, active ? 1.8 : 1.2, 0, 7); ckCtx.fillStyle = "rgba(255,255,255,0.85)"; ckCtx.fill();
+    // Puls-Ring beim aktiven / bei Krisenzonen
+    if (active || kon) {
+      const rr = (active ? 7 : 6) + ((ts * (kon ? 22 : 18)) % (kon ? 26 : 22));
+      ckCtx.beginPath(); ckCtx.arc(p.x, p.y, rr, 0, 7);
+      ckCtx.strokeStyle = (kon ? "rgba(255,110,80," : "rgba(255,211,107,") + Math.max(0, 0.6 - rr / 40) + ")"; ckCtx.lineWidth = 1.6; ckCtx.stroke();
     }
   });
 }
@@ -1754,7 +1849,7 @@ function fillSettings(s) {
     else if (f.type === "checkbox") f.checked = !!s[f.name];
     else if (f.type === "password") {
       f.value = "";
-      const has = { anthropic_api_key: s.has_anthropic_key, elevenlabs_api_key: s.has_elevenlabs_key, discord_bot_token: s.has_discord_token, freellm_key: s.has_freellm_key, azure_speech_key: s.has_azure_key, email_app_passwort: s.email_app_passwort === "gespeichert", frei_google_key: s.frei_google_key === "gespeichert", frei_groq_key: s.frei_groq_key === "gespeichert", frei_openrouter_key: s.frei_openrouter_key === "gespeichert" }[f.name];
+      const has = { anthropic_api_key: s.has_anthropic_key, elevenlabs_api_key: s.has_elevenlabs_key, cartesia_api_key: s.has_cartesia_key, discord_bot_token: s.has_discord_token, freellm_key: s.has_freellm_key, azure_speech_key: s.has_azure_key, email_app_passwort: s.email_app_passwort === "gespeichert", frei_google_key: s.frei_google_key === "gespeichert", frei_groq_key: s.frei_groq_key === "gespeichert", frei_openrouter_key: s.frei_openrouter_key === "gespeichert" }[f.name];
       f.placeholder = has ? "gespeichert – leer lassen zum Behalten" : "noch nicht eingetragen";
       keyBadge(f, has);
     } else if (s[f.name] !== undefined) f.value = s[f.name];
@@ -1798,6 +1893,9 @@ $("#settings-form").addEventListener("submit", async (e) => {
     discord_bot_token: f.discord_bot_token.value,
     discord_user_id: f.discord_user_id.value.trim(),
     elevenlabs_voice_id: f.elevenlabs_voice_id.value.trim(),
+    cartesia_api_key: f.cartesia_api_key.value.trim(),
+    cartesia_voice_id: f.cartesia_voice_id.value.trim(),
+    cartesia_model: f.cartesia_model.value.trim() || "sonic-2",
     voice_engine: f.voice_engine.value,
     home_place: f.home_place.value,
     email_adresse: f.email_adresse.value.trim(),

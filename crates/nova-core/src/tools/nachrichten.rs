@@ -26,8 +26,31 @@ pub struct Verlauf {
     pub label: String,
     pub waehrung: String,
     pub vortag: f64,
+    pub preis: f64,
+    pub prozent: f64,
     /// Schlusskurse im Tagesverlauf (älteste zuerst)
     pub punkte: Vec<f64>,
+    /// Zeitstempel (Unix-Sekunden) je Punkt – für die Zeitachse
+    pub zeiten: Vec<i64>,
+}
+
+/// Kleine Wettervorschau (Südtirol) fürs Cockpit – kostenlos über open-meteo, kein Schlüssel.
+#[derive(Debug, Clone, Serialize, Default)]
+pub struct Wetter {
+    pub ort: String,
+    pub temp: f64,
+    pub code: i64,
+    pub text: String,
+    pub tage: Vec<WetterTag>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct WetterTag {
+    pub tag: String,
+    pub max: f64,
+    pub min: f64,
+    pub code: i64,
+    pub text: String,
 }
 
 /// Eine Schlagzeile mit grober Verortung für den Globus (Welt-Netz).
@@ -41,6 +64,10 @@ pub struct NewsPunkt {
     pub verortet: bool,
     /// Bild-URL der Schlagzeile (für die News-Karte), falls im Feed vorhanden
     pub bild: String,
+    /// true = Konflikt/Krieg erkannt (Globus zeigt eine Krisenzone-Markierung)
+    pub konflikt: bool,
+    /// kurze Beschreibung (für die News-Karte)
+    pub info: String,
 }
 
 pub struct NachrichtenPlugin {
@@ -129,37 +156,86 @@ impl NachrichtenPlugin {
         out
     }
 
-    /// Echter Tagesverlauf (Intraday) für das große Chart im Cockpit.
+    /// Echter Tagesverlauf (Intraday) für ein Chart im Cockpit.
     pub async fn verlauf(&self, eingabe: &str) -> Verlauf {
         let (label, sym) = yahoo_symbol(eingabe.trim());
-        let url = format!("https://query1.finance.yahoo.com/v8/finance/chart/{}?range=1d&interval=5m", enc(&sym));
-        let (punkte, waehrung, vortag) = match self.hole(&url).await {
-            Ok(body) => parse_yahoo_series(&body),
-            Err(_) => (vec![], String::new(), 0.0),
-        };
-        Verlauf { label: label.to_string(), waehrung, vortag, punkte }
+        self.verlauf_sym(label, &sym).await
     }
 
-    /// Schlagzeilen mit grober Verortung für den Globus.
+    async fn verlauf_sym(&self, label: &str, sym: &str) -> Verlauf {
+        let url = format!("https://query1.finance.yahoo.com/v8/finance/chart/{}?range=1d&interval=5m", enc(sym));
+        let (punkte, zeiten, waehrung, vortag) = match self.hole(&url).await {
+            Ok(body) => parse_yahoo_series(&body),
+            Err(_) => (vec![], vec![], String::new(), 0.0),
+        };
+        let preis = punkte.last().copied().unwrap_or(0.0);
+        let prozent = if vortag > 0.0 && preis > 0.0 { (preis - vortag) / vortag * 100.0 } else { 0.0 };
+        Verlauf { label: label.to_string(), waehrung, vortag, preis, prozent, punkte, zeiten }
+    }
+
+    /// Mehrere Tagesverläufe fürs Markt-Raster (6+ Charts).
+    pub async fn verlauf_viele(&self, symbole: &str) -> Vec<Verlauf> {
+        let liste = symbole_oder_raster(symbole);
+        let mut out = Vec::with_capacity(liste.len());
+        for (label, sym) in &liste {
+            out.push(self.verlauf_sym(label, sym).await);
+        }
+        out
+    }
+
+    /// Kleine Wettervorschau für Südtirol (open-meteo, kostenlos, kein Schlüssel).
+    pub async fn wetter(&self) -> Wetter {
+        // Bozen / Südtirol
+        let url = "https://api.open-meteo.com/v1/forecast?latitude=46.50&longitude=11.35\
+                   &current=temperature_2m,weather_code&daily=temperature_2m_max,temperature_2m_min,weather_code\
+                   &timezone=auto&forecast_days=4";
+        let Ok(body) = self.hole(url).await else { return Wetter { ort: "Südtirol".into(), ..Default::default() } };
+        parse_wetter(&body)
+    }
+
+    /// Schlagzeilen (weltweit: Politik + Wirtschaft) mit Verortung + Bild für den Globus.
     pub async fn news_punkte(&self, thema: &str) -> Vec<NewsPunkt> {
         let t = thema.trim();
-        let url = if t.is_empty() {
-            "https://www.tagesschau.de/index~rss2.xml".to_string()
+        let roh: Vec<(String, String, String)> = if t.is_empty() {
+            // Weltweite Politik + Wirtschaft, mit Bildern (Spiegel-Feeds); Fallback tagesschau.
+            let quellen = [
+                "https://www.spiegel.de/politik/index.rss",
+                "https://www.spiegel.de/wirtschaft/index.rss",
+                "https://www.spiegel.de/ausland/index.rss",
+            ];
+            let mut alle = Vec::new();
+            for q in quellen {
+                if let Ok(xml) = self.hole(q).await {
+                    alle.extend(parse_rss_full(&xml).into_iter().take(8));
+                }
+            }
+            if alle.is_empty() {
+                if let Ok(xml) = self.hole("https://www.tagesschau.de/index~rss2.xml").await {
+                    alle = parse_rss_full(&xml);
+                }
+            }
+            alle
         } else {
-            format!("https://news.google.com/rss/search?q={}&hl=de&gl=DE&ceid=DE:de", enc(t))
+            match self.hole(&format!("https://news.google.com/rss/search?q={}&hl=de&gl=DE&ceid=DE:de", enc(t))).await {
+                Ok(xml) => parse_rss_full(&xml),
+                Err(_) => vec![],
+            }
         };
-        let xml = match self.hole(&url).await {
-            Ok(x) => x,
-            Err(_) => return vec![],
-        };
-        parse_rss_full(&xml)
+        // Sport raus, Duplikate raus, verortete zuerst.
+        let mut gesehen = std::collections::HashSet::new();
+        let mut punkte: Vec<NewsPunkt> = roh
             .into_iter()
-            .take(12)
-            .map(|(titel, _, bild)| {
+            .filter(|(titel, _, _)| !ist_sport(titel))
+            .filter(|(titel, _, _)| gesehen.insert(titel.chars().take(40).collect::<String>()))
+            .map(|(titel, info, bild)| {
                 let (region, lat, lon, verortet) = ort_fuer(&titel);
-                NewsPunkt { titel, region, lat, lon, verortet, bild }
+                let konflikt = ist_konflikt(&titel);
+                NewsPunkt { titel, region, lat, lon, verortet, bild, konflikt, info }
             })
-            .collect()
+            .collect();
+        punkte.sort_by_key(|p| !p.verortet); // verortete nach oben
+        punkte.truncate(14);
+        punkte
     }
 
     /// Einzelkurs: erst Yahoo, dann Stooq. (Preis, Vortagsschluss, Währung)
@@ -466,21 +542,103 @@ pub fn parse_yahoo(body: &str) -> Option<(f64, f64, String)> {
     Some((preis, vortag, waehrung))
 }
 
-/// Yahoo-Chart-JSON (Intraday) → (Schlusskurse, Währung, Vortagsschluss).
-pub fn parse_yahoo_series(body: &str) -> (Vec<f64>, String, f64) {
+/// Yahoo-Chart-JSON (Intraday) → (Schlusskurse, Zeitstempel, Währung, Vortagsschluss).
+pub fn parse_yahoo_series(body: &str) -> (Vec<f64>, Vec<i64>, String, f64) {
     let v: Value = match serde_json::from_str(body) {
         Ok(v) => v,
-        Err(_) => return (vec![], String::new(), 0.0),
+        Err(_) => return (vec![], vec![], String::new(), 0.0),
     };
-    let Some(res) = v["chart"]["result"].get(0) else { return (vec![], String::new(), 0.0) };
+    let Some(res) = v["chart"]["result"].get(0) else { return (vec![], vec![], String::new(), 0.0) };
     let waehrung = res["meta"]["currency"].as_str().unwrap_or("").to_string();
     let vortag = res["meta"]["chartPreviousClose"].as_f64().or_else(|| res["meta"]["previousClose"].as_f64()).unwrap_or(0.0);
-    let punkte = res["indicators"]["quote"]
+    let ts: Vec<i64> = res["timestamp"].as_array().map(|a| a.iter().filter_map(Value::as_i64).collect()).unwrap_or_default();
+    let roh = res["indicators"]["quote"]
         .get(0)
         .and_then(|q| q["close"].as_array())
-        .map(|a| a.iter().filter_map(Value::as_f64).collect())
+        .cloned()
         .unwrap_or_default();
-    (punkte, waehrung, vortag)
+    // Nur Punkte mit echtem Wert (Yahoo liefert null in Lücken) – samt passendem Zeitstempel.
+    let mut punkte = Vec::new();
+    let mut zeiten = Vec::new();
+    for (i, c) in roh.iter().enumerate() {
+        if let Some(p) = c.as_f64() {
+            punkte.push(p);
+            zeiten.push(ts.get(i).copied().unwrap_or(0));
+        }
+    }
+    (punkte, zeiten, waehrung, vortag)
+}
+
+/// Standard-Raster fürs Markt-Cockpit (6 Werte), wenn er nichts Bestimmtes nennt.
+fn symbole_oder_raster(eingabe: &str) -> Vec<(String, String)> {
+    let e = eingabe.trim();
+    if e.is_empty() {
+        return [
+            ("DAX", "^GDAXI"), ("S&P 500", "^GSPC"), ("Nasdaq", "^IXIC"),
+            ("Bitcoin", "BTC-USD"), ("Ethereum", "ETH-USD"), ("Gold", "GC=F"),
+            ("Öl (Brent)", "BZ=F"), ("Nvidia", "NVDA"), ("Tesla", "TSLA"),
+        ].iter().map(|(a, b)| (a.to_string(), b.to_string())).collect();
+    }
+    symbole_oder_standard(e)
+}
+
+/// Grobe Sport-Erkennung, damit Sport-Schlagzeilen rausfallen.
+fn ist_sport(titel: &str) -> bool {
+    let t = titel.to_lowercase();
+    ["fußball", "fussball", "bundesliga", "champions league", "bayern münchen", "dfb", "tennis",
+     "formel 1", "formel1", "olympia", "wm-", "em-", "transfer", "trainer", "tor gegen", "sieg gegen",
+     "nba", "nfl", "biathlon", "ski alpin", "handball", "eishockey"]
+        .iter().any(|k| t.contains(k))
+}
+
+/// Konflikt/Krieg-Erkennung für die Krisenzonen-Markierung auf dem Globus.
+fn ist_konflikt(titel: &str) -> bool {
+    let t = titel.to_lowercase();
+    ["krieg", "angriff", "angriffe", "rakete", "raketen", "offensive", "gefecht", "bombard", "luftangriff",
+     "eskal", "konflikt", "front", "invasion", "drohnen", "beschuss", "militär", "truppen", "gaza", "explosion"]
+        .iter().any(|k| t.contains(k))
+}
+
+/// open-meteo-JSON → Wetter (aktuell + nächste Tage).
+pub fn parse_wetter(body: &str) -> Wetter {
+    let v: Value = serde_json::from_str(body).unwrap_or(Value::Null);
+    let temp = v["current"]["temperature_2m"].as_f64().unwrap_or(0.0);
+    let code = v["current"]["weather_code"].as_i64().unwrap_or(0);
+    let mut tage = Vec::new();
+    if let (Some(ds), Some(mx), Some(mn), Some(cs)) = (
+        v["daily"]["time"].as_array(),
+        v["daily"]["temperature_2m_max"].as_array(),
+        v["daily"]["temperature_2m_min"].as_array(),
+        v["daily"]["weather_code"].as_array(),
+    ) {
+        for i in 0..ds.len().min(4) {
+            let c = cs.get(i).and_then(Value::as_i64).unwrap_or(0);
+            tage.push(WetterTag {
+                tag: ds.get(i).and_then(Value::as_str).unwrap_or("").to_string(),
+                max: mx.get(i).and_then(Value::as_f64).unwrap_or(0.0),
+                min: mn.get(i).and_then(Value::as_f64).unwrap_or(0.0),
+                code: c,
+                text: wetter_text(c).to_string(),
+            });
+        }
+    }
+    Wetter { ort: "Südtirol".into(), temp, code, text: wetter_text(code).to_string(), tage }
+}
+
+/// WMO-Wettercode → kurzer deutscher Text.
+fn wetter_text(code: i64) -> &'static str {
+    match code {
+        0 => "Klar",
+        1 | 2 => "Leicht bewölkt",
+        3 => "Bewölkt",
+        45 | 48 => "Nebel",
+        51 | 53 | 55 | 56 | 57 => "Nieselregen",
+        61 | 63 | 65 | 80 | 81 | 82 => "Regen",
+        66 | 67 => "Gefrierregen",
+        71 | 73 | 75 | 77 | 85 | 86 => "Schnee",
+        95 | 96 | 99 => "Gewitter",
+        _ => "—",
+    }
 }
 
 /// Grobe Verortung einer Schlagzeile: erstes bekanntes Land/Stadt im Titel → (Name, lat, lon, true).
@@ -528,6 +686,25 @@ const ORTE: &[(&[&str], &str, f64, f64)] = &[
     (&["kanada", "ottawa"], "Kanada", 45.42, -75.70),
     (&["mexiko"], "Mexiko", 19.43, -99.13),
     (&["niederlande", "amsterdam"], "Niederlande", 52.37, 4.90),
+    (&["israel", "jerusalem", "tel aviv", "netanyahu", "netanjahu"], "Israel", 31.78, 35.22),
+    (&["libanon", "beirut", "hisbollah"], "Libanon", 33.89, 35.50),
+    (&["jemen", "huthi"], "Jemen", 15.37, 44.19),
+    (&["sudan", "khartum"], "Sudan", 15.50, 32.56),
+    (&["taiwan", "taipeh"], "Taiwan", 25.03, 121.57),
+    (&["nigeria", "lagos", "abuja"], "Nigeria", 9.08, 7.40),
+    (&["südafrika", "suedafrika", "johannesburg", "kapstadt"], "Südafrika", -26.20, 28.05),
+    (&["argentinien", "buenos aires", "milei"], "Argentinien", -34.60, -58.38),
+    (&["venezuela", "caracas", "maduro"], "Venezuela", 10.49, -66.88),
+    (&["griechenland", "athen"], "Griechenland", 37.98, 23.73),
+    (&["schweden", "stockholm"], "Schweden", 59.33, 18.07),
+    (&["belgien", "brüssel", "bruessel", "eu-kommission", "europäische union"], "Brüssel / EU", 50.85, 4.35),
+    (&["pakistan", "islamabad"], "Pakistan", 33.69, 73.06),
+    (&["indonesien", "jakarta"], "Indonesien", -6.21, 106.85),
+    (&["saudi", "saudi-arabien", "riad"], "Saudi-Arabien", 24.71, 46.68),
+    (&["dubai", "vae", "emirate", "abu dhabi"], "VAE", 25.20, 55.27),
+    (&["katar", "doha"], "Katar", 25.29, 51.53),
+    (&["südtirol", "suedtirol", "bozen", "meran"], "Südtirol", 46.50, 11.35),
+    (&["venedig", "mailand", "neapel", "turin"], "Italien", 45.46, 9.19),
 ];
 
 /// Stooq-CSV (eine Datenzeile) → (Close, 0, ""). Stooq liefert keinen Vortag, darum ohne Prozentangabe.
@@ -644,8 +821,9 @@ mod tests {
     #[test]
     fn parses_intraday_series_and_locates_news() {
         let body = r#"{"chart":{"result":[{"meta":{"currency":"USD","chartPreviousClose":190.0},"indicators":{"quote":[{"close":[191.0,null,192.5,193.0]}]}}],"error":null}}"#;
-        let (pts, w, vortag) = parse_yahoo_series(body);
+        let (pts, zt, w, vortag) = parse_yahoo_series(body);
         assert_eq!(pts, vec![191.0, 192.5, 193.0]);
+        assert_eq!(zt.len(), 3);
         assert_eq!(w, "USD");
         assert_eq!(vortag, 190.0);
         let (region, lat, _lon, ok) = ort_fuer("Scholz trifft sich in Berlin mit der EU");

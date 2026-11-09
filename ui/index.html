@@ -38,6 +38,7 @@
       <div class="ck-body">
         <canvas id="ck-canvas"></canvas>
         <div class="ck-focus" id="ck-focus"></div>
+        <div class="ck-grid" id="ck-grid" hidden></div>
         <aside class="ck-side" id="ck-side"></aside>
       </div>
     </section>
@@ -145,6 +146,12 @@
           <button type="button" class="ghost" id="btn-check-key">Prüfen</button>
         </div>
         <p class="hint" id="key-hint"></p>
+        <label>Cartesia (Sonic) API-Schlüssel <small>sehr schnelle Stimme mit Deutsch, kostenloser Einstieg mit begrenzten Credits – wird, wenn gesetzt, zuerst benutzt</small>
+          <input name="cartesia_api_key" type="password" autocomplete="off" /></label>
+        <div class="row">
+          <label>Cartesia-Stimmen-ID <input name="cartesia_voice_id" placeholder="z. B. deutsche Sonic-Stimme" /></label>
+          <label>Cartesia-Modell <input name="cartesia_model" placeholder="sonic-2" /></label>
+        </div>
         <label>Kostenlose KI-Stimme: Azure-Speech-Schlüssel <small>Gratis-Stufe F0, 500.000 Zeichen im Monat</small>
           <input name="azure_speech_key" type="password" autocomplete="off" /></label>
         <div class="row">

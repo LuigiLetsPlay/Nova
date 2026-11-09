@@ -71,6 +71,48 @@ pub async fn speak(settings: &Settings, text: &str) -> anyhow::Result<Vec<u8>> {
     Ok(resp.bytes().await?.to_vec())
 }
 
+/// Cartesia (Sonic): sehr schnelle Stimme mit Deutsch. Gibt MP3-Bytes zurück.
+pub async fn speak_cartesia(settings: &Settings, text: &str) -> anyhow::Result<Vec<u8>> {
+    anyhow::ensure!(!settings.cartesia_api_key.is_empty(), "Kein Cartesia-Schlüssel");
+    let model = if settings.cartesia_model.is_empty() { "sonic-2" } else { &settings.cartesia_model };
+    let resp = client()
+        .post("https://api.cartesia.ai/tts/bytes")
+        .header("X-API-Key", &settings.cartesia_api_key)
+        .header("Cartesia-Version", "2024-11-13")
+        .json(&serde_json::json!({
+            "model_id": model,
+            "transcript": text,
+            "voice": {"mode": "id", "id": settings.cartesia_voice_id},
+            "language": "de",
+            "output_format": {"container": "mp3", "sample_rate": 44100, "bit_rate": 128000}
+        }))
+        .send()
+        .await?;
+    let status = resp.status().as_u16();
+    if status != 200 {
+        let body = resp.text().await.unwrap_or_default();
+        anyhow::bail!(cartesia_error(status, &body));
+    }
+    Ok(resp.bytes().await?.to_vec())
+}
+
+fn cartesia_error(status: u16, body: &str) -> String {
+    let lower = body.to_lowercase();
+    if status == 401 || lower.contains("api key") || lower.contains("unauthorized") {
+        return "Cartesia-Schlüssel ungültig. Der Schlüssel steht im Cartesia-Dashboard unter API Keys.".into();
+    }
+    if lower.contains("credit") || lower.contains("quota") || status == 402 || status == 429 {
+        return "Cartesia-Credits aufgebraucht – bis zum Nachladen springt Nova auf eine andere Stimme.".into();
+    }
+    format!("Cartesia-Fehler {status}: {}", body.chars().take(300).collect::<String>())
+}
+
+/// Lohnt sich Cartesia gerade? (Schlüssel da und nicht pausiert)
+pub fn cartesia_usable(settings: &Settings) -> bool {
+    !settings.cartesia_api_key.is_empty() && now() >= CARTESIA_PAUSE.load(std::sync::atomic::Ordering::Relaxed)
+}
+static CARTESIA_PAUSE: std::sync::atomic::AtomicI64 = std::sync::atomic::AtomicI64::new(0);
+
 /// ElevenLabs gerade überspringen? (Schlüssel ungültig oder Credits leer: bis wann, Unix-Sekunden)
 static ELEVEN_PAUSE: std::sync::atomic::AtomicI64 = std::sync::atomic::AtomicI64::new(0);
 
@@ -451,6 +493,20 @@ pub async fn speak_any(settings: &Settings, text: &str, free_only: bool) -> anyh
 /// Wie speak_any; `gemini = false` spart das knappe Google-Kontingent (z. B. für vorab vertonte Füllsätze).
 pub async fn speak_any_opts(settings: &Settings, text: &str, free_only: bool, gemini: bool) -> anyhow::Result<(Vec<u8>, &'static str)> {
     let mut why = String::new();
+    // Cartesia zuerst, wenn eingerichtet (sehr schnell, Deutsch) – außer im Nur-kostenlos-Modus.
+    if !free_only && settings.voice_engine != "kostenlos" && cartesia_usable(settings) {
+        match speak_cartesia(settings, text).await {
+            Ok(mp3) => return Ok((mp3, "audio/mpeg")),
+            Err(e) => {
+                why = e.to_string();
+                let low = why.to_lowercase();
+                if low.contains("credit") || low.contains("ungültig") {
+                    CARTESIA_PAUSE.store(now() + 6 * 3600, std::sync::atomic::Ordering::Relaxed);
+                }
+                *LAST_PROBLEM.lock().unwrap_or_else(|e| e.into_inner()) = why.clone();
+            }
+        }
+    }
     if !free_only && eleven_usable(settings) {
         match speak(settings, text).await {
             Ok(mp3) => return Ok((mp3, "audio/mpeg")),

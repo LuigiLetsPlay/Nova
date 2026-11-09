@@ -688,6 +688,20 @@ async fn welt_news(thema: Option<String>) -> CmdResult<Vec<nova_core::tools::nac
     Ok(p.news_punkte(thema.as_deref().unwrap_or("")).await)
 }
 
+/// Mehrere Tagesverläufe fürs Markt-Raster (6+ Charts) im Cockpit.
+#[tauri::command]
+async fn markt_raster(symbole: Option<String>) -> CmdResult<Vec<nova_core::tools::nachrichten::Verlauf>> {
+    let p = nova_core::tools::nachrichten::NachrichtenPlugin::new();
+    Ok(p.verlauf_viele(symbole.as_deref().unwrap_or("")).await)
+}
+
+/// Kleine Wettervorschau (Südtirol) fürs Cockpit.
+#[tauri::command]
+async fn wetter() -> CmdResult<nova_core::tools::nachrichten::Wetter> {
+    let p = nova_core::tools::nachrichten::NachrichtenPlugin::new();
+    Ok(p.wetter().await)
+}
+
 /// Öffnet einen Link von einer Whiteboard-Karte im Standardbrowser (nur https).
 #[tauri::command]
 fn open_url(url: String) -> CmdResult<()> {
@@ -1131,6 +1145,8 @@ fn main() {
             forget_fact,
             markt_kurse,
             markt_verlauf,
+            markt_raster,
+            wetter,
             welt_news,
             get_focus,
             open_url,

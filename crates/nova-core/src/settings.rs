@@ -40,6 +40,10 @@ pub struct Settings {
     pub google_stimme: String,
     pub elevenlabs_voice_id: String,
     pub elevenlabs_model: String,
+    /// Cartesia (Sonic): sehr schnelle Stimme mit Deutsch, kostenloser Einstieg mit begrenzten Credits
+    pub cartesia_api_key: String,
+    pub cartesia_voice_id: String,
+    pub cartesia_model: String,
     pub stt_model: String,
     pub language: String,
     pub wake_word: String,
@@ -210,6 +214,10 @@ impl Default for Settings {
             // "Adam" – eine Standardstimme, die auch im Gratis-Tarif über die API geht
             elevenlabs_voice_id: "pNInz6obpgDQGcFmaJgB".into(),
             elevenlabs_model: "eleven_flash_v2_5".into(),
+            cartesia_api_key: String::new(),
+            // deutsche Cartesia-Standardstimme (Sonic); über die Einstellungen änderbar
+            cartesia_voice_id: "a0e99841-438c-4a64-b679-ae501e7d6091".into(),
+            cartesia_model: "sonic-2".into(),
             stt_model: "scribe_v1".into(),
             language: "de".into(),
             wake_word: "nova".into(),
@@ -258,6 +266,7 @@ pub struct PublicSettings {
     pub settings: Settings,
     pub has_anthropic_key: bool,
     pub has_elevenlabs_key: bool,
+    pub has_cartesia_key: bool,
     pub has_azure_key: bool,
     pub has_discord_token: bool,
     pub has_handy_app: bool,
@@ -284,6 +293,7 @@ impl Settings {
         let mut v: Vec<&mut String> = vec![
             &mut self.anthropic_api_key,
             &mut self.elevenlabs_api_key,
+            &mut self.cartesia_api_key,
             &mut self.azure_speech_key,
             &mut self.discord_bot_token,
             &mut self.handy_token,
@@ -323,6 +333,7 @@ impl Settings {
         let mut s = self.clone();
         s.anthropic_api_key.clear();
         s.elevenlabs_api_key.clear();
+        s.cartesia_api_key.clear();
         s.azure_speech_key.clear();
         s.discord_bot_token.clear();
         s.handy_token.clear();
@@ -346,6 +357,7 @@ impl Settings {
             settings: s,
             has_anthropic_key: !self.anthropic_api_key.is_empty(),
             has_elevenlabs_key: !self.elevenlabs_api_key.is_empty(),
+            has_cartesia_key: !self.cartesia_api_key.is_empty(),
             has_azure_key: !self.azure_speech_key.is_empty(),
             has_discord_token: !self.discord_bot_token.is_empty(),
             has_handy_app: !self.handy_token.is_empty(),
@@ -361,6 +373,13 @@ impl Settings {
         if incoming.elevenlabs_api_key.trim().is_empty() {
             incoming.elevenlabs_api_key = self.elevenlabs_api_key.clone();
         }
+        if incoming.cartesia_api_key.trim().is_empty() || incoming.cartesia_api_key == MASK {
+            incoming.cartesia_api_key = self.cartesia_api_key.clone();
+        }
+        incoming.cartesia_api_key = incoming.cartesia_api_key.trim().to_string();
+        incoming.cartesia_voice_id = incoming.cartesia_voice_id.trim().to_string();
+        if incoming.cartesia_voice_id.is_empty() { incoming.cartesia_voice_id = self.cartesia_voice_id.clone(); }
+        if incoming.cartesia_model.trim().is_empty() { incoming.cartesia_model = "sonic-2".into(); }
         if incoming.azure_speech_key.trim().is_empty() {
             incoming.azure_speech_key = self.azure_speech_key.clone();
         }
