@@ -948,7 +948,7 @@ function setFocus(i) {
 }
 
 function drawGlobe(w, h) {
-  const cx = w * 0.58, cy = h * 0.5, R = Math.min(w, h) * 0.80;
+  const cx = w * 0.48, cy = h * 0.5, R = Math.min(w, h) * 0.80;
   const now = performance.now(), ts = now / 1000;
   // alle ~6,5 s automatisch zur nächsten verorteten News reisen
   const geo = ckNews.map((n, i) => ({ n, i })).filter((o) => o.n.verortet);
@@ -996,10 +996,10 @@ function drawGlobe(w, h) {
           for (let k = 1; k < run.length; k++) ckCtx.lineTo(run[k].x, run[k].y);
           ckCtx.closePath();
           // kräftiger Schlagschatten nach unten-rechts → Kontinent steht deutlich hervor
-          ckCtx.save(); ckCtx.shadowColor = "rgba(0,0,0,0.6)"; ckCtx.shadowBlur = 9; ckCtx.shadowOffsetX = 2.5; ckCtx.shadowOffsetY = 3.5;
-          ckCtx.fillStyle = "rgba(55,92,120,0.78)"; ckCtx.fill(); ckCtx.restore();
-          // heller Grat an der Lichtkante (oben links)
-          ckCtx.strokeStyle = "rgba(180,230,255,0.7)"; ckCtx.lineWidth = 1; ckCtx.stroke();
+          ckCtx.save(); ckCtx.shadowColor = "rgba(0,0,0,0.65)"; ckCtx.shadowBlur = 11; ckCtx.shadowOffsetX = 3; ckCtx.shadowOffsetY = 4.5;
+          ckCtx.fillStyle = "rgba(58,96,124,0.82)"; ckCtx.fill(); ckCtx.restore();
+          // kräftiger heller Grat an der Lichtkante (oben links)
+          ckCtx.strokeStyle = "rgba(188,234,255,0.8)"; ckCtx.lineWidth = 1.6; ckCtx.stroke();
         }
         run = [];
       };
@@ -1050,15 +1050,15 @@ function drawGlobe(w, h) {
       const c = { x: (p.x + aP.x) / 2, y: (p.y + aP.y) / 2 - R * 0.28 };
       // weicher Glow unter der Linie
       ckCtx.beginPath(); ckCtx.moveTo(p.x, p.y); ckCtx.quadraticCurveTo(c.x, c.y, aP.x, aP.y);
-      ckCtx.strokeStyle = "rgba(255,190,80,0.18)"; ckCtx.lineWidth = 6; ckCtx.lineCap = "round"; ckCtx.stroke();
+      ckCtx.strokeStyle = "rgba(255,190,80,0.2)"; ckCtx.lineWidth = 9; ckCtx.lineCap = "round"; ckCtx.stroke();
       // kräftige Linie
       ckCtx.beginPath(); ckCtx.moveTo(p.x, p.y); ckCtx.quadraticCurveTo(c.x, c.y, aP.x, aP.y);
-      ckCtx.strokeStyle = "rgba(255,210,110,0.5)"; ckCtx.lineWidth = 2.6; ckCtx.stroke();
+      ckCtx.strokeStyle = "rgba(255,212,115,0.55)"; ckCtx.lineWidth = 3.6; ckCtx.stroke();
       // laufende Lichtpunkte entlang der Linie
       for (let s = 0; s < 2; s++) {
         const t = (ts * 0.5 + gi * 0.3 + s * 0.5) % 1;
         const b = bezier(p, c, aP, t);
-        ckCtx.beginPath(); ckCtx.arc(b.x, b.y, 3.4, 0, 7); ckCtx.fillStyle = `rgba(255,230,160,${0.95 * (1 - t)})`; ckCtx.fill();
+        ckCtx.beginPath(); ckCtx.arc(b.x, b.y, 4.2, 0, 7); ckCtx.fillStyle = `rgba(255,232,165,${0.95 * (1 - t)})`; ckCtx.fill();
       }
     });
   }
