@@ -316,6 +316,23 @@ fn claude_estimate(prompt: &str) -> (usize, usize) {
     (lo.div_ceil(5) * 5, hi.max(lo + 20))
 }
 
+/// Lohnt sich für diesen Auftrag überhaupt das starke (teure) Modell? Für Geplauder und kurze Sachen nicht –
+/// dann nervt Nova nicht mit der Claude-Kostenfrage, sondern nimmt still die freie KI bzw. ChatGPT.
+fn is_heavy(task: &str) -> bool {
+    let l = task.to_lowercase();
+    let heavy_word = [
+        "programmier", "code", "coden", "bug", "fehler beheb", "compil", "kompil", "skript", "script", "website",
+        "webseite bau", "app ", "funktion", "debug", "recherch", "analysier", "analyse", "vergleich", "zusammenfass",
+        "plan ", "konzept", "strategie", "rechne", "berechne", "übersetze den", "schreib mir einen", "schreib einen",
+        "schreib mir eine", "erstell mir", "bau mir", "baue", "fähigkeit", "skill", "programm", "blockify", "git",
+        "terminal", "powershell",
+    ]
+    .iter()
+    .any(|w| l.contains(w));
+    // Lange Aufträge sind meist echte Arbeit; kurzes Geplauder nicht.
+    heavy_word || task.chars().count() > 160
+}
+
 /// Verlangt er ausdrücklich ein bestimmtes starkes Modell?
 fn wants_model(text: &str) -> Option<&'static str> {
     let l = text.to_lowercase();
@@ -512,6 +529,8 @@ pub struct Brain {
     claude_ok_once: AtomicBool,
     /// Gemessener Tonfall für die laufende Frage
     tone: std::sync::Mutex<String>,
+    /// Wann zuletzt nach dem Claude-Abo gefragt (gegen ständiges Nachfragen)
+    claude_asked_at: std::sync::Mutex<Option<std::time::Instant>>,
     /// Was er zuletzt gesagt hat (für die Rückfrage zur bezahlten API)
     last_task: std::sync::Mutex<String>,
 }
@@ -566,6 +585,7 @@ impl Brain {
             claude_pending: Default::default(),
             claude_ok_once: Default::default(),
             tone: Default::default(),
+            claude_asked_at: Default::default(),
             last_task: Default::default(),
         }
     }
@@ -858,6 +878,7 @@ impl Brain {
             (_, Some(t)) if !self.guest_mode() && is_yes(text) && wants_model(text) != Some("ChatGPT") => {
                 log::info!("Er erlaubt einmal Claude");
                 self.claude_ok_once.store(true, Ordering::SeqCst);
+                *self.claude_asked_at.lock().unwrap_or_else(|e| e.into_inner()) = None;
                 task = format!("{t}\n(Er hat Ja gesagt: mach es jetzt mit Claude.)");
                 task.as_str()
             }
@@ -1123,20 +1144,44 @@ impl Brain {
         for (name, abo) in list {
             let prompt = abo_prompt(&s.user_name, system, messages, owner);
             if name == "Claude" && owner && !claude_ok {
-                // Sein Claude-Kontingent braucht er für Wichtiges (z. B. Programmieren): erst fragen
-                *self.claude_pending.lock().unwrap_or_else(|e| e.into_inner()) =
-                    Some(self.last_task.lock().unwrap_or_else(|e| e.into_inner()).clone());
+                let task = self.last_task.lock().unwrap_or_else(|e| e.into_inner()).clone();
+                let heavy = is_heavy(&task);
+                // Schon vor Kurzem gefragt und keine Antwort? Dann nicht nochmal nerven.
+                let asked_recently = self
+                    .claude_asked_at
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .is_some_and(|t| t.elapsed().as_secs() < 8 * 60);
+                let have_chatgpt = self.abo.iter().any(|(n, _)| *n == "ChatGPT") && s.chatgpt_abo;
+                if !heavy || asked_recently {
+                    // Nicht fragen: ChatGPT still nehmen (nächstes Abo in der Liste), sonst kurz Bescheid geben.
+                    if have_chatgpt && problems.is_empty() {
+                        continue;
+                    }
+                    if !heavy {
+                        return Some((
+                            "Dafür bräuchte ich das starke Modell. Für so was lass ich dein Claude-Kontingent lieber in Ruhe –                              sag „frag Claude“, wenn du's trotzdem willst.".into(),
+                            false,
+                        ));
+                    }
+                    // Schwer, aber eben erst gefragt: nicht erneut fragen, kurz hängen lassen.
+                    return Some((
+                        "Ich warte noch auf dein Okay von vorhin (Claude oder ChatGPT).".into(),
+                        false,
+                    ));
+                }
+                // Echte Arbeit, und noch nicht gefragt: einmal fragen, abwechslungsreich.
+                *self.claude_pending.lock().unwrap_or_else(|e| e.into_inner()) = Some(task);
+                *self.claude_asked_at.lock().unwrap_or_else(|e| e.into_inner()) = Some(std::time::Instant::now());
                 let (lo, hi) = claude_estimate(&prompt);
-                let before = if problems.is_empty() { String::new() } else { "ChatGPT hat es gerade nicht geschafft. ".into() };
-                let alt = if problems.is_empty() && self.abo.iter().any(|(n, _)| *n == "ChatGPT") && s.chatgpt_abo {
-                    " Oder soll ich ChatGPT nehmen?"
-                } else {
-                    ""
+                let before = if problems.is_empty() { String::new() } else { "ChatGPT hat's gerade nicht geschafft. ".into() };
+                let alt = if problems.is_empty() && have_chatgpt { " Oder lieber ChatGPT?" } else { "" };
+                let frage = match (prompt.chars().count() + lo) % 3 {
+                    0 => format!("Das ist was Größeres – mit Claude ungefähr {lo} bis {hi} Tausend Tokens aus deinem Abo. Mach ich?{alt}"),
+                    1 => format!("Dafür würde ich Claude nehmen, grob {lo} bis {hi} Tausend Tokens von deinem Abo. Soll ich loslegen?{alt}"),
+                    _ => format!("Das kostet dich bei Claude etwa {lo} bis {hi} Tausend Tokens. Soll ich?{alt}"),
                 };
-                return Some((
-                    format!("{before}Das würde ich mit Claude machen. Das kostet ungefähr {lo} bis {hi} Tausend Tokens von deinem Claude-Abo. Soll ich? Sag einfach ja.{alt}"),
-                    false,
-                ));
+                return Some((format!("{before}{frage}"), false));
             }
             log::info!("{name} über sein Abo");
             self.abo_active.store(true, Ordering::SeqCst);
@@ -1659,7 +1704,7 @@ mod tests {
         let (brain, claude, abo) = setup_abo(vec![handoff()], vec![Ok("Fertig programmiert.".into())]);
         brain.settings.write().unwrap().claude_fragen = true;
         let r = brain.ask("Bau mir eine neue Fähigkeit", true).await;
-        assert!(r.contains("Tausend Tokens") && r.contains("Soll ich"), "{r}");
+        assert!(r.contains("Tausend Tokens") && r.contains('?'), "{r}");
         assert!(abo.prompts.lock().unwrap().is_empty(), "erst fragen");
         assert_eq!(brain.ask("Ja", true).await, "Fertig programmiert.");
         assert!(abo.prompts.lock().unwrap()[0].0.contains("Bau mir eine neue Fähigkeit"));
