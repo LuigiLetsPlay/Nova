@@ -324,6 +324,11 @@ async function send(text, who = ME) {
   const fillerTimer = target ? null : setTimeout(() => {
     if (!finished) fillerP = sayFiller(text).then(() => { if (!finished) setState("thinking"); });
   }, 1400);
+  // Wie sagt er es? (laut, schnell, müde …) – Nova bekommt das als Hinweis zur Frage
+  if (who.wer === "ich" && lastBlob && Date.now() - lastBlob.at < 15000) {
+    const b = lastBlob.blob; lastBlob = null;
+    try { await invoke("tonfall", { pcmB64: await blobToPcm16(b), text }); } catch {}
+  }
   try {
     // Fremde oder bekannte andere Stimme: Nova plaudert, lernt sie kennen, führt aber keine Befehle aus
     const reply = await (who.wer === "ich"
@@ -331,6 +336,12 @@ async function send(text, who = ME) {
       : invoke("ask_guest", { text, name: who.name || null })
     ).finally(() => { finished = true; clearTimeout(fillerTimer); });
     if (fillerP) await fillerP;
+    // Nicht an Nova gerichtet oder braucht keine Antwort: einfach still bleiben
+    if (/^\(?\s*still\s*\)?\.?$/i.test((reply || "").trim())) {
+      caption("nova", "");
+      setState("idle");
+      return "";
+    }
     if (reply && reply.trim()) {
       caption("nova", reply);
       await say(reply);
@@ -930,7 +941,9 @@ async function showVoiceProblem() {
   }
 }
 
+let lastBlob = null; // letzte Aufnahme (für den Tonfall)
 async function blobToText(blob) {
+  lastBlob = { blob, at: Date.now() };
   const buf = new Uint8Array(await blob.arrayBuffer());
   let bin = "";
   for (let i = 0; i < buf.length; i += 0x8000) bin += String.fromCharCode(...buf.subarray(i, i + 0x8000));

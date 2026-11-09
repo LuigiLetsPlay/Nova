@@ -807,6 +807,10 @@ class NovaService : Service() {
             }
         }
         scope.launch(Dispatchers.IO) { shared.flush(viaInternet = false) }
+        // Nicht an Nova gerichtet oder braucht keine Antwort: still bleiben
+        if (Regex("^\\(?\\s*still\\s*\\)?\\.?$", RegexOption.IGNORE_CASE).matches(reply.trim())) {
+            bubble.say("", 1); setMood(Mood.IDLE); return
+        }
         speak(reply)
         if (switchAfterReply) {
             switchAfterReply = false

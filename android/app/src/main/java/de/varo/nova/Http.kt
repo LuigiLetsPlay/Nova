@@ -16,10 +16,11 @@ object Http {
         body: ByteArray? = null,
         contentType: String = "application/json",
         timeoutMs: Int = 60_000,
+        connectMs: Int = 8_000,
     ): Pair<Int, ByteArray> {
         val c = URL(url).openConnection() as HttpURLConnection
         c.requestMethod = method
-        c.connectTimeout = minOf(timeoutMs, 8_000)
+        c.connectTimeout = minOf(timeoutMs, connectMs)
         c.readTimeout = timeoutMs
         headers.forEach { (k, v) -> c.setRequestProperty(k, v) }
         try {
@@ -45,8 +46,9 @@ object Http {
         headers: Map<String, String> = emptyMap(),
         body: JSONObject? = null,
         timeoutMs: Int = 60_000,
+        connectMs: Int = 8_000,
     ): JSONObject {
-        val (status, bytes) = request(url, method, headers, body?.toString()?.toByteArray(), timeoutMs = timeoutMs)
+        val (status, bytes) = request(url, method, headers, body?.toString()?.toByteArray(), timeoutMs = timeoutMs, connectMs = connectMs)
         val text = String(bytes)
         val obj = runCatching { JSONObject(text) }.getOrNull()
         if (status !in 200..299) {

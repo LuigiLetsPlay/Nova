@@ -23,6 +23,8 @@ class PcLink(private val context: Context, private val prefs: Prefs, private val
 
     companion object {
         const val PORT = 7341
+        /** So lange gilt der PC nach einem Fehlschlag als aus (der Hintergrund-Check prüft regelmäßig nach) */
+        const val DOWN_MS = 90_000L
 
         /** Broadcast-Adresse des WLANs, in dem das Handy gerade ist (z. B. 192.168.178.255). */
         fun wifiBroadcast(context: Context): String? = runCatching {
@@ -94,7 +96,9 @@ class PcLink(private val context: Context, private val prefs: Prefs, private val
         val req = JSONObject().put("id", id).put("zeit", System.currentTimeMillis() / 1000)
             .put("method", method).put("path", path).put("body", body ?: JSONObject.NULL)
         val outer = try {
-            Http.json(url("/sicher"), "POST", body = JSONObject().put("zu", RelayCrypto.seal(key, req.toString().toByteArray())), timeoutMs = timeoutMs)
+            // Im Heimnetz antwortet ein eingeschalteter PC sofort; ist er aus, nicht 8 Sekunden warten
+            Http.json(url("/sicher"), "POST", body = JSONObject().put("zu", RelayCrypto.seal(key, req.toString().toByteArray())),
+                timeoutMs = timeoutMs, connectMs = 2_500)
         } catch (e: HttpException) {
             if (e.status == 401) throw HttpException(401, "Nova am PC kennt dieses Handy nicht mehr. Bitte neu koppeln.")
             throw e
@@ -113,7 +117,27 @@ class PcLink(private val context: Context, private val prefs: Prefs, private val
      * Anfrage an Nova am PC. [viaInternet] = darf die Fernverbindung benutzen, wenn das Heimnetz nicht klappt
      * (sparsam einsetzen: ntfy.sh erlaubt nur begrenzt viele Nachrichten am Tag).
      */
-    fun call(method: String, path: String, body: JSONObject? = null, timeoutMs: Int = 10_000, viaInternet: Boolean = true): JSONObject {
+    fun call(method: String, path: String, body: JSONObject? = null, timeoutMs: Int = 10_000, viaInternet: Boolean = true,
+             force: Boolean = false): JSONObject {
+        // PC war gerade eben nicht erreichbar (aus): sofort aufgeben statt bei jedem Schritt erneut lange zu warten.
+        // Nur /status (force) prüft wirklich nach und hebt das wieder auf.
+        if (!force && System.currentTimeMillis() < downUntil) throw ConnectException("PC ist gerade aus")
+        try {
+            return callOnce(method, path, body, timeoutMs, viaInternet).also { downUntil = 0L }
+        } catch (e: HttpException) {
+            downUntil = 0L // der PC hat geantwortet, nur mit einem Fehler
+            throw e
+        } catch (e: Exception) {
+            downUntil = System.currentTimeMillis() + DOWN_MS
+            throw e
+        }
+    }
+
+    /** Bis wann der PC als „aus“ gilt (nach einem Fehlschlag) */
+    @Volatile var downUntil = 0L
+    val pcSeemsOff get() = System.currentTimeMillis() < downUntil
+
+    private fun callOnce(method: String, path: String, body: JSONObject?, timeoutMs: Int, viaInternet: Boolean): JSONObject {
         try {
             return lan(method, path, body, timeoutMs)
         } catch (e: HttpException) {
@@ -246,7 +270,7 @@ class PcLink(private val context: Context, private val prefs: Prefs, private val
 
     /** Wo lebt Nova laut PC? null = PC nicht erreichbar. */
     fun status(viaInternet: Boolean = false): Status? = runCatching {
-        val r = call("GET", "/status", timeoutMs = 3000, viaInternet = viaInternet)
+        val r = call("GET", "/status", timeoutMs = 3000, viaInternet = viaInternet, force = true)
         applyCommon(r)
         val n = r.optJSONArray("nachrichten") ?: JSONArray()
         val j = r.optJSONArray("handy_auftraege") ?: JSONArray()

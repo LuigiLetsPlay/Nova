@@ -97,32 +97,55 @@ class MainActivity : Activity() {
         startBtn = button("Nova starten", primary = true) { toggleNova() }
         col.addView(startBtn)
 
-        col.addView(heading("1  BERECHTIGUNGEN"))
-        permInfo = text("", 14f, Color.rgb(139, 148, 158))
-        col.addView(permInfo)
-        col.addView(button("Berechtigungen erteilen") { askPermissions() })
+        // Einstellungen als aufklappbare Gruppen: nur die Überschriften sind sichtbar, Tippen klappt auf
+        var box: LinearLayout = col
+        fun section(title: String, info: String) {
+            val content = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; visibility = android.view.View.GONE; setPadding(dp(6f), 0, 0, dp(10f)) }
+            val head = LinearLayout(this).apply {
+                orientation = LinearLayout.VERTICAL
+                setPadding(dp(14f), dp(12f), dp(14f), dp(12f))
+                background = android.graphics.drawable.GradientDrawable().apply { cornerRadius = dp(12f).toFloat(); setColor(Color.rgb(13, 17, 23)) }
+                layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply { topMargin = dp(10f) }
+            }
+            val t = text("▸  $title", 16f, bold = true)
+            head.addView(t)
+            head.addView(text(info, 12.5f, Color.rgb(110, 118, 129)))
+            head.setOnClickListener {
+                val open = content.visibility != android.view.View.VISIBLE
+                content.visibility = if (open) android.view.View.VISIBLE else android.view.View.GONE
+                t.text = (if (open) "▾  " else "▸  ") + title
+            }
+            col.addView(head)
+            col.addView(content)
+            box = content
+        }
 
-        col.addView(heading("2  MIT DEM PC KOPPELN"))
-        col.addView(text("Einfach: Handy und PC im selben WLAN, Nova am PC läuft. „Automatisch koppeln“ tippen und am PC auf „Erlauben“ klicken (oder „ja“ sagen). Danach findet Nova den PC auch unterwegs übers Internet.", 14f, Color.rgb(139, 148, 158)))
-        col.addView(button("Automatisch koppeln (ohne Code)", primary = true) { pairAuto() })
-        col.addView(text("Oder mit Code: Am PC zu Nova sagen „Verbinde mein Handy“ und den Code hier eingeben.", 13f, Color.rgb(110, 118, 129)))
+        section("🔐  Berechtigungen", "Mikrofon, Symbol, Benachrichtigungen")
+        permInfo = text("", 14f, Color.rgb(139, 148, 158))
+        box.addView(permInfo)
+        box.addView(button("Berechtigungen erteilen") { askPermissions() })
+
+        section("💻  Mit dem PC koppeln", "Verbindung testen, PC einschalten")
+        box.addView(text("Einfach: Handy und PC im selben WLAN, Nova am PC läuft. „Automatisch koppeln“ tippen und am PC auf „Erlauben“ klicken (oder „ja“ sagen). Danach findet Nova den PC auch unterwegs übers Internet.", 14f, Color.rgb(139, 148, 158)))
+        box.addView(button("Automatisch koppeln (ohne Code)", primary = true) { pairAuto() })
+        box.addView(text("Oder mit Code: Am PC zu Nova sagen „Verbinde mein Handy“ und den Code hier eingeben.", 13f, Color.rgb(110, 118, 129)))
         val code = field("Code vom PC (6 Ziffern)", number = true)
         val host = field("IP-Adresse des PCs (leer = automatisch suchen)", prefs.pcHost)
-        col.addView(code); col.addView(host)
+        box.addView(code); col.addView(host)
         pairInfo = text("", 14f, Color.rgb(139, 148, 158))
-        col.addView(button("Koppeln") { pair(code.text.toString(), host.text.toString()) })
-        col.addView(pairInfo)
+        box.addView(button("Koppeln") { pair(code.text.toString(), host.text.toString()) })
+        box.addView(pairInfo)
 
         val diag = text("", 14f, Color.rgb(139, 148, 158))
-        col.addView(button("Verbindung zum PC testen") { testPc(diag) })
-        col.addView(button("PC einschalten (Test)") { wakeTest(diag) })
-        col.addView(diag)
+        box.addView(button("Verbindung zum PC testen") { testPc(diag) })
+        box.addView(button("PC einschalten (Test)") { wakeTest(diag) })
+        box.addView(diag)
 
-        col.addView(heading("3  ZUHÖREN"))
-        col.addView(switch("Immer zuhören (auf „Nova“). Aus = nur nach Tippen aufs Symbol.", prefs.listenMode == "immer") {
+        section("👂  Zuhören", "Immer zuhören, Bildschirm aus, Empfindlichkeit")
+        box.addView(switch("Immer zuhören (auf „Nova“). Aus = nur nach Tippen aufs Symbol.", prefs.listenMode == "immer") {
             prefs.listenMode = if (it) "immer" else "tippen"
         })
-        col.addView(switch("Auch bei ausgeschaltetem Bildschirm zuhören (aus = spart Akku)", prefs.listenScreenOff) {
+        box.addView(switch("Auch bei ausgeschaltetem Bildschirm zuhören (aus = spart Akku)", prefs.listenScreenOff) {
             prefs.listenScreenOff = it
         })
         val sensLabel = text("", 14f, Color.rgb(139, 148, 158))
@@ -130,8 +153,8 @@ class MainActivity : Activity() {
             1 -> "(nur laut und nah)"; 2 -> "(eher unempfindlich)"; 4 -> "(empfindlich)"; 5 -> "(sehr empfindlich, auch leise)"; else -> "(normal)"
         }
         sensLabel.text = sensText(prefs.sensitivity)
-        col.addView(sensLabel)
-        col.addView(SeekBar(this).apply {
+        box.addView(sensLabel)
+        box.addView(SeekBar(this).apply {
             max = 4; progress = prefs.sensitivity - 1
             setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
                 override fun onProgressChanged(sb: SeekBar?, p: Int, user: Boolean) { sensLabel.text = sensText(p + 1) }
@@ -140,17 +163,17 @@ class MainActivity : Activity() {
             })
         })
 
-        col.addView(heading("4  NUR MEINE STIMME"))
-        col.addView(text("Nova lernt deine Stimme mit fünf kurzen Sätzen und reagiert danach nur noch auf dich. Das ist ein Komfort-Schutz, kein Passwort: eine sehr ähnliche Stimme kann durchrutschen.", 14f, Color.rgb(139, 148, 158)))
+        section("🎙  Nur meine Stimme", "Stimme einlernen, Stimmschloss")
+        box.addView(text("Nova lernt deine Stimme mit fünf kurzen Sätzen und reagiert danach nur noch auf dich. Das ist ein Komfort-Schutz, kein Passwort: eine sehr ähnliche Stimme kann durchrutschen.", 14f, Color.rgb(139, 148, 158)))
         val enrollInfo = text(if (prefs.voicePrint.isNotEmpty()) "Deine Stimme ist eingelernt." else "Noch nicht eingelernt.", 14f, Color.rgb(139, 148, 158))
         lateinit var lockSwitch: Switch
-        col.addView(button("Stimme einlernen") { enroll(enrollInfo) { lockSwitch.isEnabled = true; lockSwitch.isChecked = true } })
-        col.addView(enrollInfo)
+        box.addView(button("Stimme einlernen") { enroll(enrollInfo) { lockSwitch.isEnabled = true; lockSwitch.isChecked = true } })
+        box.addView(enrollInfo)
         lockSwitch = switch("Nur auf meine Stimme hören", prefs.voiceLock && prefs.voicePrint.isNotEmpty()) { prefs.voiceLock = it }
         lockSwitch.isEnabled = prefs.voicePrint.isNotEmpty()
-        col.addView(lockSwitch)
+        box.addView(lockSwitch)
 
-        col.addView(heading("5  NOVAS STIMME"))
+        section("🔊  Novas Stimme", "ElevenLabs, Google oder Handy-Stimme")
         val voiceInfo = text("", 14f, Color.rgb(139, 148, 158))
         fun voiceText(): String {
             val google = prefs.freiGoogle.isNotEmpty() && prefs.googleStimme != "aus"
@@ -159,8 +182,9 @@ class MainActivity : Activity() {
             return if (prefs.voiceEngine != "kostenlos") "Zuerst ElevenLabs. Sind die Credits leer: $free." else "Nur kostenlos: $free."
         }
         voiceInfo.text = voiceText()
-        col.addView(voiceInfo)
-        col.addView(button("Kostenlose Stimme wechseln") {
+        box.addView(voiceInfo)
+        box.addView(text("Klingt Nova am Handy manchmal nach einer Frau? Das ist die Ersatzstimme des Handys, wenn Google gerade im Limit ist. Tipp unten so oft, bis dir die Stimme gefällt; Nova merkt sich deine Wahl.", 13f, Color.rgb(110, 118, 129)))
+        box.addView(button("Ersatzstimme wechseln und probehören") {
             val v = voice ?: Voice(this, prefs).also { voice = it }
             val list = v.germanVoices()
             if (list.isEmpty()) { voiceInfo.text = "Noch keine deutsche Stimme bereit, gleich nochmal tippen."; return@button }
@@ -168,27 +192,27 @@ class MainActivity : Activity() {
             prefs.androidVoice = list[(i + 1) % list.size].name
             v.pickVoice()
             voiceInfo.text = voiceText() + " (${(i + 1) % list.size + 1} von ${list.size})"
-            thread { runBlocking { v.speak("Hallo ${prefs.userName}, so klinge ich ohne Credits.", freeOnly = true) } }
+            thread { runBlocking { v.speak("Hallo ${prefs.userName}, so klinge ich, wenn die anderen Stimmen gerade nicht gehen.", freeOnly = true) } }
             reloadService()
         })
-        col.addView(switch("ElevenLabs nutzen, solange Credits da sind", prefs.voiceEngine != "kostenlos") {
+        box.addView(switch("ElevenLabs nutzen, solange Credits da sind", prefs.voiceEngine != "kostenlos") {
             prefs.voiceEngine = if (it) "elevenlabs" else "kostenlos"
             prefs.elevenPauseUntil = 0
             voiceInfo.text = voiceText()
         })
 
-        col.addView(heading("6  NACHRICHTEN"))
-        col.addView(text("Damit Nova WhatsApp, Discord, Telegram & Co. vorlesen und darauf antworten kann (wie eine Smartwatch), braucht er Zugriff auf Benachrichtigungen. Für neue WhatsApps an jemanden braucht er deine Kontakte.", 14f, Color.rgb(139, 148, 158)))
-        col.addView(button("Zugriff auf Benachrichtigungen") {
+        section("💬  Nachrichten & Handy steuern", "WhatsApp, Discord, Apps bedienen")
+        box.addView(text("Damit Nova WhatsApp, Discord, Telegram & Co. vorlesen und darauf antworten kann (wie eine Smartwatch), braucht er Zugriff auf Benachrichtigungen. Für neue WhatsApps an jemanden braucht er deine Kontakte.", 14f, Color.rgb(139, 148, 158)))
+        box.addView(button("Zugriff auf Benachrichtigungen") {
             startActivity(Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS))
         })
-        col.addView(button("Kontakte erlauben") { requestPermissions(arrayOf(Manifest.permission.READ_CONTACTS), 2) })
+        box.addView(button("Kontakte erlauben") { requestPermissions(arrayOf(Manifest.permission.READ_CONTACTS), 2) })
         // Handy-Steuerung
-        col.addView(text("Handy steuern: Nova liest, wer dir schreibt, öffnet Apps und den Kalender, tippt und wischt für dich und schickt Nachrichten, aber nur, wenn du es sagst.", 14f, Color.rgb(139, 148, 158)))
-        col.addView(button("Handy steuern erlauben", primary = true) { Freigabe.ask(this) })
+        box.addView(text("Handy steuern: Nova liest, wer dir schreibt, öffnet Apps und den Kalender, tippt und wischt für dich und schickt Nachrichten, aber nur, wenn du es sagst.", 14f, Color.rgb(139, 148, 158)))
+        box.addView(button("Handy steuern erlauben", primary = true) { Freigabe.ask(this) })
 
-        col.addView(heading("SCHLÜSSEL (KOMMEN VOM PC)"))
-        col.addView(text("Die Schlüssel trägst du am PC ein, das Handy bekommt sie automatisch. ✓ = gespeichert.", 13f, Color.rgb(110, 118, 129)))
+        section("🔑  Schlüssel", "kommen automatisch vom PC")
+        box.addView(text("Die Schlüssel trägst du am PC ein, das Handy bekommt sie automatisch. ✓ = gespeichert.", 13f, Color.rgb(110, 118, 129)))
         val keyList = text("", 14f, Color.rgb(139, 148, 158))
         fun keyLine(name: String, has: Boolean) = (if (has) "✓  " else "–  ") + name + (if (has) "" else " (fehlt)")
         fun keyText() = listOf(
@@ -200,13 +224,13 @@ class MainActivity : Activity() {
             keyLine("Claude API (nur nach deinem Ja)", prefs.anthropicKey.isNotEmpty()),
         ).joinToString("\n")
         keyList.text = keyText()
-        col.addView(keyList)
-        col.addView(text("Von Hand eintragen (nur falls nötig):", 13f, Color.rgb(110, 118, 129)))
+        box.addView(keyList)
+        box.addView(text("Von Hand eintragen (nur falls nötig):", 13f, Color.rgb(110, 118, 129)))
         val anth = field(if (prefs.anthropicKey.isNotEmpty()) "Claude-Schlüssel gespeichert" else "Claude API-Schlüssel", secret = true)
         val eleven = field(if (prefs.elevenKey.isNotEmpty()) "ElevenLabs-Schlüssel gespeichert" else "ElevenLabs API-Schlüssel", secret = true)
         val mac = field("MAC-Adresse des PCs (für Einschalten)", prefs.pcMac)
-        col.addView(anth); col.addView(eleven); col.addView(mac)
-        col.addView(button("Speichern") {
+        box.addView(anth); col.addView(eleven); col.addView(mac)
+        box.addView(button("Speichern") {
             if (anth.text.isNotBlank()) prefs.anthropicKey = anth.text.toString()
             if (eleven.text.isNotBlank()) prefs.elevenKey = eleven.text.toString()
             prefs.pcMac = mac.text.toString()
@@ -216,19 +240,19 @@ class MainActivity : Activity() {
             refresh()
         })
 
-        col.addView(heading("WAS MACHT NOVA?"))
+        section("📋  Was macht Nova?", "Protokoll ansehen und kopieren")
         val logView = text("", 12f, Color.rgb(139, 148, 158))
-        col.addView(button("Protokoll anzeigen") {
+        box.addView(button("Protokoll anzeigen") {
             logView.text = NovaService.log.toList().takeLast(30).reversed().joinToString("\n").ifEmpty {
                 if (NovaService.running) "Noch nichts passiert." else "Nova läuft gerade nicht."
             }
         })
-        col.addView(button("Protokoll kopieren") {
+        box.addView(button("Protokoll kopieren") {
             val cm = getSystemService(android.content.ClipboardManager::class.java)
             cm.setPrimaryClip(android.content.ClipData.newPlainText("Nova", NovaService.log.joinToString("\n")))
             logView.text = "Kopiert. Schick es Claude, dann sieht man, woran es hängt."
         })
-        col.addView(logView)
+        box.addView(logView)
 
         col.addView(text("\nTipp: Halte das Symbol gedrückt, um hierher zu kommen. Ziehen verschiebt es in eine andere Ecke.", 13f, Color.rgb(110, 118, 129)))
         setContentView(ScrollView(this).apply { setBackgroundColor(Color.rgb(2, 3, 5)); addView(col) })

@@ -68,9 +68,16 @@ fn prompt(text: &str, wake_word: &str, followup: bool, last_reply: &str) -> Stri
     }
     p.push_str(
         "Ist der Satz an den Assistenten gerichtet (eine Frage, Bitte oder ein Befehl an ihn, eine Antwort auf \
-         seine Frage, oder das Gespräch geht einfach weiter)? Oder redet die Person erkennbar mit einem anderen \
-         Menschen, telefoniert, oder spricht nur über den Assistenten? Im Zweifel JA. Antworte nur mit JA oder NEIN.",
+         seine Frage, oder das Gespräch mit ihm geht weiter)? Oder redet die Person erkennbar mit einem anderen \
+         Menschen, telefoniert, kommentiert nur für sich (\"okay\", \"danke\", \"lol\") oder spricht über den Assistenten? ",
     );
+    // Hat der Assistent gerade etwas gefragt, ist die Antwort meist für ihn; sonst ist ein Satz ohne Namen
+    // oft schon für jemand anderen: dann lieber still sein als reinreden.
+    if !followup || last_reply.trim_end().ends_with('?') {
+        p.push_str("Im Zweifel JA. Antworte nur mit JA oder NEIN.");
+    } else {
+        p.push_str("Der Assistent hat nichts gefragt: im Zweifel NEIN. Antworte nur mit JA oder NEIN.");
+    }
     p
 }
 
@@ -128,7 +135,9 @@ pub async fn check(client: &reqwest::Client, s: &Settings, text: &str, followup:
     // Nur sehr kurze Füllsätze („ja“, „okay“, „hm“) ohne Anrede nicht als neuen Auftrag nehmen.
     if followup {
         let words: Vec<String> = text.split_whitespace().map(norm).filter(|w| !w.is_empty()).collect();
-        words.iter().any(|w| YOU.contains(&w.as_str())) || words.len() >= 3 || text.trim().ends_with('?')
+        let asked = last_reply.trim_end().ends_with('?');
+        let filler = words.iter().all(|w| ["hm", "hmm", "okay", "ok", "aha", "achso", "lol", "haha", "mhm"].contains(&w.as_str()));
+        words.iter().any(|w| YOU.contains(&w.as_str())) || (asked && !filler) || text.trim().ends_with('?')
     } else {
         true
     }
@@ -168,5 +177,7 @@ mod tests {
         assert_eq!(hear(&s, "Hey Nova", false, "").await.as_deref(), Some(""));
         assert_eq!(hear(&s, "Komm mal runter", false, "").await, None);
         assert_eq!(hear(&s, "Hm okay", true, "Soll ich?").await, None);
+        assert_eq!(hear(&s, "Ja", true, "Soll ich?").await.as_deref(), Some("Ja"), "Antwort auf seine Frage");
+        assert_eq!(hear(&s, "Ich geh gleich noch einkaufen", true, "Erledigt.").await, None, "redet mit jemand anderem");
     }
 }

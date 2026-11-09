@@ -16,6 +16,7 @@ pub mod relay;
 pub mod scheduler;
 pub mod schutz;
 pub mod settings;
+pub mod tonfall;
 pub mod tools;
 pub mod voice;
 pub mod voiceprint;

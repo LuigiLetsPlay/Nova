@@ -521,6 +521,18 @@ fn voice_check(state: State<'_, AppState>, pcm_b64: String) -> CmdResult<serde_j
     })
 }
 
+/// Tonfall seines Satzes messen (laut, schnell, müde …); der Hinweis geht mit seiner nächsten Frage an Nova
+#[tauri::command]
+fn tonfall(state: State<'_, AppState>, pcm_b64: String, text: String) -> CmdResult<String> {
+    let pcm = pcm_from_b64(&pcm_b64)?;
+    let h = nova_core::tonfall::pruefen(&state.memory, &pcm, &text);
+    if !h.is_empty() {
+        log::info!("Tonfall: {}", h.trim());
+    }
+    nova_core::tonfall::setzen(h.clone());
+    Ok(h)
+}
+
 /// Jemand anderes spricht Nova an (bekannte Person oder fremde Stimme)
 #[tauri::command]
 async fn ask_guest(state: State<'_, AppState>, text: String, name: Option<String>) -> CmdResult<String> {
@@ -1108,6 +1120,7 @@ fn main() {
             check_voice_key,
             voice_status,
             voice_check,
+            tonfall,
             ask_guest,
             voice_features,
             voice_enroll,
