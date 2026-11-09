@@ -55,6 +55,10 @@ class Prefs(context: Context) {
         get() = str("wake_word", "nova")
         set(v) = put("wake_word", v)
 
+    var snapWake: Boolean
+        get() = p.getBoolean("snap_wake", true)
+        set(v) = p.edit().putBoolean("snap_wake", v).apply()
+
     /** "immer" = hört dauerhaft aufs Weckwort, "tippen" = nur nach Tippen auf das Symbol */
     var listenMode: String
         get() = str("listen_mode", "immer")

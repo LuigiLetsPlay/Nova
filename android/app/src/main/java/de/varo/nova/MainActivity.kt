@@ -148,6 +148,9 @@ class MainActivity : Activity() {
         box.addView(switch("Auch bei ausgeschaltetem Bildschirm zuhören (aus = spart Akku)", prefs.listenScreenOff) {
             prefs.listenScreenOff = it
         })
+        box.addView(switch("Mit zweimal Schnipsen wecken (zusätzlich zum Weckwort)", prefs.snapWake) {
+            prefs.snapWake = it; reloadService()
+        })
         val sensLabel = text("", 14f, Color.rgb(139, 148, 158))
         fun sensText(v: Int) = "Empfindlichkeit: $v von 5 " + when (v) {
             1 -> "(nur laut und nah)"; 2 -> "(eher unempfindlich)"; 4 -> "(empfindlich)"; 5 -> "(sehr empfindlich, auch leise)"; else -> "(normal)"

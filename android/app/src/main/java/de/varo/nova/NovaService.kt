@@ -164,6 +164,7 @@ class NovaService : Service() {
 
     private fun reloadSettings() {
         ear.sensitivity = prefs.sensitivity
+        ear.snapWake = prefs.snapWake
         voices = prefs.voices()
         voice.pickVoice()
         updateWakeLock()
@@ -580,6 +581,13 @@ class NovaService : Service() {
     private fun whoName(w: Who) = when (w) { Who.Owner -> "deine Stimme"; is Who.Guest -> w.name; Who.Unknown -> "fremde Stimme" }
 
     /** Einmal zuhören (nach Tippen oder bei einer Rückfrage). */
+    /** Zweimal geschnippt: wie das Weckwort. Kurz bestätigen, dann den Befehl aufnehmen (gilt als von ihm). */
+    private suspend fun wakeBySnap() {
+        val h = run { speak("Ja?"); listenOnce(6000) } ?: return
+        if (h.who !is Who.Owner) return handleGuest(h.text, h.who)
+        handle(h.text)
+    }
+
     private suspend fun listenOnce(waitMs: Long): Heard? {
         pttActive = true
         setMood(Mood.LISTENING)
@@ -661,7 +669,11 @@ class NovaService : Service() {
                 continue
             }
             try {
-                val u = ear.record(Long.MAX_VALUE) { !mayListen() } ?: continue
+                val u = ear.record(Long.MAX_VALUE) { !mayListen() }
+                if (u == null) {
+                    if (ear.snapped) { ear.snapped = false; inTurn { wakeBySnap() } }
+                    continue
+                }
                 // Stimme prüfen und verstehen gleichzeitig (spart Zeit)
                 val whoJob = scope.async { whoSpeaks(u) }
                 val heard = voice.transcribe(u)
@@ -1055,6 +1067,7 @@ class NovaService : Service() {
         when (name.trim().lowercase()) {
             "zuhoeren", "listen_mode" -> prefs.listenMode = if (v.startsWith("imm")) "immer" else "tippen"
             "weckwort", "wake_word" -> { if (v.isBlank()) return "Kein Weckwort angegeben."; prefs.wakeWord = v }
+            "schnipsen", "schnippen", "snap", "snap_wake" -> { prefs.snapWake = v !in listOf("aus", "false", "nein", "off"); ear.snapWake = prefs.snapWake }
             "stimme", "voice_engine" -> {
                 if (v.startsWith("eleven") && prefs.elevenKey.isEmpty()) return "Dafür fehlt der ElevenLabs-Schlüssel."
                 prefs.voiceEngine = if (v.startsWith("eleven")) "elevenlabs" else "kostenlos"

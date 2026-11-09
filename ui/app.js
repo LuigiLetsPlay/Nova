@@ -882,6 +882,34 @@ async function whoSpeaks(blob) {
   }
 }
 
+let snapFreq = null, snapArmed = true, lastSnapT = 0;
+// Merkmale eines Fingerschnippens: kurzer, lauter, sehr breitbandiger Knall (viel Höhen) – anders als Sprache.
+function snapFeatures() {
+  micAnalyser.getByteTimeDomainData(micBuf);
+  let peak = 0;
+  for (const v of micBuf) { const a = Math.abs((v - 128) / 128); if (a > peak) peak = a; }
+  if (!snapFreq) snapFreq = new Uint8Array(micAnalyser.frequencyBinCount);
+  micAnalyser.getByteFrequencyData(snapFreq);
+  let hi = 0, all = 0;
+  const cut = Math.floor(snapFreq.length * 0.38); // grob oberhalb ~4,5 kHz
+  for (let i = 0; i < snapFreq.length; i++) { all += snapFreq[i]; if (i >= cut) hi += snapFreq[i]; }
+  return { peak, hf: all > 0 ? hi / all : 0 };
+}
+// Ein zweites Schnippen 0,11–0,9 s nach dem ersten. Gibt true zurück, wenn das Paar gerade voll ist.
+function snapHeard() {
+  const { peak, hf } = snapFeatures();
+  const loud = peak > Math.max(0.14, noiseFloor * 12) && hf > 0.42;
+  const now = performance.now();
+  if (loud && snapArmed) {
+    snapArmed = false;
+    if (lastSnapT && now - lastSnapT > 110 && now - lastSnapT < 900) { lastSnapT = 0; return true; }
+    lastSnapT = now;
+  } else if (!loud && peak < Math.max(0.08, noiseFloor * 5)) {
+    snapArmed = true;
+  }
+  return false;
+}
+
 let micFreq = null;
 function micLevel() {
   if (!micFreq) micFreq = new Uint8Array(micAnalyser.frequencyBinCount);
@@ -892,17 +920,20 @@ function micLevel() {
   return Math.sqrt(sum / micBuf.length);
 }
 
-async function recordUtterance({ waitForSpeech = 6000, maxMs = 60000, silenceMs = 1100, cancel = () => false } = {}) {
+const SNAP = { snap: true };
+async function recordUtterance({ waitForSpeech = 6000, maxMs = 60000, silenceMs = 1100, cancel = () => false, detectSnap = false } = {}) {
   const threshold = () => Math.max(0.025, noiseFloor * 3);
+  const snap = detectSnap && settings && settings.snap_wake;
   const startWait = performance.now();
   while (true) {
     if (cancel()) return null;
+    if (snap && snapHeard()) return SNAP;
     const l = micLevel();
     if (state === "listening" || hearing) level = Math.min(1, l * 6);
     if (l > threshold()) break;
     noiseFloor = noiseFloor * 0.98 + l * 0.02;
     if (performance.now() - startWait > waitForSpeech) return null;
-    await sleep(40);
+    await sleep(snap ? 20 : 40);
   }
   const mime = MediaRecorder.isTypeSupported("audio/webm;codecs=opus") ? "audio/webm;codecs=opus" : "audio/webm";
   setPhase("hoert");
@@ -1002,6 +1033,19 @@ async function followUp(lastReply, who = ME) {
   }
 }
 
+// Zweimal geschnippt: wie das Weckwort. Kurz bestätigen, dann den Befehl aufnehmen (gilt als von ihm).
+async function wakeBySnap() {
+  caption("nova", "");
+  await say("Ja?");
+  setState("listening");
+  const b = await recordUtterance({ waitForSpeech: 6000, cancel: () => novaWhere === "handy" });
+  setState("idle");
+  if (!b || b === SNAP) { setPhase(null); return; }
+  const text = await blobToText(b).catch(() => "");
+  if (text) await followUp(await send(text, ME), ME);
+  else setPhase("nicht", 2000);
+}
+
 async function runAlwaysListening() {
   if (alwaysLoop) return;
   alwaysLoop = true;
@@ -1012,8 +1056,10 @@ async function runAlwaysListening() {
     try {
       const blob = await recordUtterance({
         waitForSpeech: Infinity,
+        detectSnap: true,
         cancel: () => state !== "idle" || settings.listen_mode !== "immer" || novaWhere === "handy",
       });
+      if (blob === SNAP) { await wakeBySnap(); continue; }
       if (!blob) continue;
       // Erkennen und Stimme prüfen gleichzeitig (spart Zeit)
       const [heard, who] = await Promise.all([
@@ -1280,6 +1326,7 @@ $("#settings-form").addEventListener("submit", async (e) => {
     video_ordner: f.video_ordner.value.trim(),
     listen_mode: f.listen_mode.value,
     follow_up: f.follow_up.checked,
+    snap_wake: f.snap_wake.checked,
     voice_lock: f.voice_lock.checked,
     wake_word: f.wake_word.value.trim().toLowerCase() || "nova",
     water_interval_min: num("water_interval_min"),

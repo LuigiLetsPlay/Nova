@@ -4,6 +4,8 @@ use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::path::Path;
 
+fn wahr() -> bool { true }
+
 /// Ein entfernter MCP-Server (z. B. Kalender, Spotify, Home Assistant), den Claude direkt benutzt.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Default)]
 #[serde(default)]
@@ -47,6 +49,9 @@ pub struct Settings {
     pub voice_lock: bool,
     /// Nach einer Antwort kurz ohne Weckwort weiter zuhören (Nova prüft, ob er noch mit ihm redet)
     pub follow_up: bool,
+    /// Zweimal schnippen weckt Nova (statt das Weckwort zu sagen)
+    #[serde(default = "wahr")]
+    pub snap_wake: bool,
 
     pub water_interval_min: i64,
     pub proactive_interval_min: i64,
@@ -211,6 +216,7 @@ impl Default for Settings {
             listen_mode: "taste".into(),
             voice_lock: false,
             follow_up: true,
+            snap_wake: true,
             discord_bot_token: String::new(),
             discord_user_id: String::new(),
             handy_token: String::new(),

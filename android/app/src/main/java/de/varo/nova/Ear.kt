@@ -53,6 +53,10 @@ class Ear(private val onLevel: (Float) -> Unit, private val onSpeech: (Boolean) 
     /** Wie viele dB über dem Grundrauschen als Sprache zählen (Empfindlichkeit 1..5). */
     var sensitivity = 3
 
+    /** Zweimal schnippen weckt Nova. [snapped] wird true, wenn gerade ein Schnipp-Paar erkannt wurde. */
+    var snapWake = true
+    @Volatile var snapped = false
+
     /**
      * Wartet bis zu [waitForSpeechMs] auf Sprache und nimmt sie bis zur Pause auf. Gibt null zurück, wenn nichts
      * gesagt wurde oder [cancel] true wird.
@@ -96,6 +100,9 @@ class Ear(private val onLevel: (Float) -> Unit, private val onSpeech: (Boolean) 
         var frames = 0
         var hp = 0.0
         var prevIn = 0.0
+        var lastSnap = 0L
+        var snapArmed = true
+        var quietPeak = 300.0
         val start = System.currentTimeMillis()
         while (!cancel()) {
             val n = rec.read(frame, 0, FRAME)
@@ -113,6 +120,26 @@ class Ear(private val onLevel: (Float) -> Unit, private val onSpeech: (Boolean) 
             val db = 20 * log10(max(rms, 1.0))
             val copy = frame.copyOf(n)
             val isLoud = db > noiseDb + margin
+            if (!started && snapWake) {
+                // Fingerschnippen: kurzer, sehr lauter, breitbandiger Knall (viele Nulldurchgänge = hohe Frequenzen)
+                var peak = 0; var zc = 0; var prev = 0
+                for (i in 0 until n) {
+                    val x = frame[i].toInt()
+                    if (kotlin.math.abs(x) > peak) peak = kotlin.math.abs(x)
+                    if ((x >= 0) != (prev >= 0)) zc++
+                    prev = x
+                }
+                val snapLike = peak > max(1500.0, quietPeak * 8) && zc > 90
+                val tnow = System.currentTimeMillis()
+                if (snapLike && snapArmed) {
+                    snapArmed = false
+                    if (lastSnap > 0 && tnow - lastSnap in 110..900) { snapped = true; onLevel(0f); onSpeech(false); return null }
+                    lastSnap = tnow
+                } else if (!snapLike) {
+                    if (peak < quietPeak * 3) snapArmed = true
+                    quietPeak = quietPeak * 0.97 + peak * 0.03
+                }
+            }
             if (!started) {
                 // Grundrauschen: sinkt schnell mit, steigt nur langsam (sonst lernt es Sprache als Rauschen)
                 noiseDb = if (frames == 1) db

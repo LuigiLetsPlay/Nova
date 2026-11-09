@@ -236,6 +236,7 @@ class PcLink(private val context: Context, private val prefs: Prefs, private val
         r.optString("stt_model").takeIf { it.isNotEmpty() }?.let { prefs.sttModel = it }
         r.optString("language").takeIf { it.isNotEmpty() }?.let { prefs.language = it }
         r.optString("wake_word").takeIf { it.isNotEmpty() }?.let { prefs.wakeWord = it }
+        if (r.has("snap_wake")) prefs.snapWake = r.optBoolean("snap_wake", true)
         applyCommon(r)
     }
 

@@ -486,6 +486,7 @@ impl Link {
             "stt_model": s.stt_model,
             "language": s.language,
             "wake_word": s.wake_word,
+            "snap_wake": s.snap_wake,
             "mac": mac,
             "broadcast": broadcast,
             "relay_url": s.relay_url,
