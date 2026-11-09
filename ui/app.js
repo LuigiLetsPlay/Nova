@@ -948,7 +948,7 @@ function setFocus(i) {
 }
 
 function drawGlobe(w, h) {
-  const cx = w * 0.60, cy = h * 0.5, R = Math.min(w, h) * 0.62;
+  const cx = w * 0.58, cy = h * 0.5, R = Math.min(w, h) * 0.80;
   const now = performance.now(), ts = now / 1000;
   // alle ~6,5 s automatisch zur nächsten verorteten News reisen
   const geo = ckNews.map((n, i) => ({ n, i })).filter((o) => o.n.verortet);
@@ -1048,13 +1048,17 @@ function drawGlobe(w, h) {
       const p = pt(o.n.lat, o.n.lon);
       if (!p.front) return;
       const c = { x: (p.x + aP.x) / 2, y: (p.y + aP.y) / 2 - R * 0.28 };
+      // weicher Glow unter der Linie
       ckCtx.beginPath(); ckCtx.moveTo(p.x, p.y); ckCtx.quadraticCurveTo(c.x, c.y, aP.x, aP.y);
-      ckCtx.strokeStyle = "rgba(255,207,91,0.22)"; ckCtx.lineWidth = 1; ckCtx.stroke();
+      ckCtx.strokeStyle = "rgba(255,190,80,0.18)"; ckCtx.lineWidth = 6; ckCtx.lineCap = "round"; ckCtx.stroke();
+      // kräftige Linie
+      ckCtx.beginPath(); ckCtx.moveTo(p.x, p.y); ckCtx.quadraticCurveTo(c.x, c.y, aP.x, aP.y);
+      ckCtx.strokeStyle = "rgba(255,210,110,0.5)"; ckCtx.lineWidth = 2.6; ckCtx.stroke();
       // laufende Lichtpunkte entlang der Linie
       for (let s = 0; s < 2; s++) {
         const t = (ts * 0.5 + gi * 0.3 + s * 0.5) % 1;
         const b = bezier(p, c, aP, t);
-        ckCtx.beginPath(); ckCtx.arc(b.x, b.y, 2, 0, 7); ckCtx.fillStyle = `rgba(255,220,140,${0.9 * (1 - t)})`; ckCtx.fill();
+        ckCtx.beginPath(); ckCtx.arc(b.x, b.y, 3.4, 0, 7); ckCtx.fillStyle = `rgba(255,230,160,${0.95 * (1 - t)})`; ckCtx.fill();
       }
     });
   }
@@ -1066,19 +1070,19 @@ function drawGlobe(w, h) {
     const col = active ? "#ffd36b" : "#ffb45a";
     // Richtung "aus der Kugel heraus" (vom Mittelpunkt nach außen auf dem Schirm)
     let nx = p.x - cx, ny = p.y - cy; const nl = Math.hypot(nx, ny) || 1; nx /= nl; ny /= nl;
-    const lift = (active ? 11 : 7) + (active ? Math.sin(ts * 3 + o.i) * 1.5 : 0);
+    const lift = (active ? 18 : 12) + (active ? Math.sin(ts * 3 + o.i) * 2 : 0);
     const bx = p.x, by = p.y;            // Fußpunkt auf der Oberfläche
     const tx = p.x + nx * lift, ty = p.y + ny * lift;  // angehobene Spitze
     // Schatten/Fuß auf der Oberfläche
-    ckCtx.beginPath(); ckCtx.ellipse(bx, by, 4.5, 2.2, Math.atan2(ny, nx), 0, 7); ckCtx.fillStyle = "rgba(0,0,0,0.4)"; ckCtx.fill();
+    ckCtx.beginPath(); ckCtx.ellipse(bx, by, 6, 3, Math.atan2(ny, nx), 0, 7); ckCtx.fillStyle = "rgba(0,0,0,0.45)"; ckCtx.fill();
     // Stiel vom Fuß zur Spitze
     ckCtx.beginPath(); ckCtx.moveTo(bx, by); ckCtx.lineTo(tx, ty);
-    ckCtx.strokeStyle = active ? "rgba(255,211,107,0.7)" : "rgba(255,180,90,0.55)"; ckCtx.lineWidth = 1.5; ckCtx.stroke();
+    ckCtx.strokeStyle = active ? "rgba(255,211,107,0.8)" : "rgba(255,180,90,0.65)"; ckCtx.lineWidth = 2.4; ckCtx.lineCap = "round"; ckCtx.stroke();
     // Glühen + Kopf an der angehobenen Spitze
-    const glow = (active ? 5 : 3) + Math.sin(ts * 3 + o.i) * (active ? 2.5 : 1.3);
-    ckCtx.beginPath(); ckCtx.arc(tx, ty, glow + (active ? 4 : 2), 0, 7); ckCtx.fillStyle = (active ? "rgba(255,211,107," : "rgba(255,180,90,") + "0.2)"; ckCtx.fill();
-    ckCtx.beginPath(); ckCtx.arc(tx, ty, active ? 4.5 : 3, 0, 7); ckCtx.fillStyle = col; ckCtx.fill();
-    ckCtx.beginPath(); ckCtx.arc(tx - 1, ty - 1, active ? 1.6 : 1, 0, 7); ckCtx.fillStyle = "rgba(255,255,255,0.8)"; ckCtx.fill();
+    const glow = (active ? 7 : 4.5) + Math.sin(ts * 3 + o.i) * (active ? 3 : 1.6);
+    ckCtx.beginPath(); ckCtx.arc(tx, ty, glow + (active ? 6 : 3.5), 0, 7); ckCtx.fillStyle = (active ? "rgba(255,211,107," : "rgba(255,180,90,") + "0.22)"; ckCtx.fill();
+    ckCtx.beginPath(); ckCtx.arc(tx, ty, active ? 6.5 : 4.5, 0, 7); ckCtx.fillStyle = col; ckCtx.fill();
+    ckCtx.beginPath(); ckCtx.arc(tx - 1.4, ty - 1.4, active ? 2.2 : 1.5, 0, 7); ckCtx.fillStyle = "rgba(255,255,255,0.85)"; ckCtx.fill();
     if (active) {
       const rr = 8 + (ts * 18 % 22);
       ckCtx.beginPath(); ckCtx.arc(tx, ty, rr, 0, 7); ckCtx.strokeStyle = `rgba(255,211,107,${Math.max(0, 0.6 - rr / 40)})`; ckCtx.lineWidth = 1.4; ckCtx.stroke();
