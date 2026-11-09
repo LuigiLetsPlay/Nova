@@ -864,12 +864,22 @@ function renderNewsSide() {
   ckNews.forEach((n, i) => {
     const row = el("div", "nitem" + (n.verortet ? " geo" : ""));
     row.style.animationDelay = `${Math.min(i, 8) * 55}ms`;
+    if (n.bild) {
+      const im = el("div", "nimg");
+      const img = new Image();
+      img.referrerPolicy = "no-referrer"; img.loading = "lazy";
+      img.onload = () => im.classList.add("ready");
+      img.onerror = () => im.remove();
+      img.src = n.bild; im.append(img); row.append(im);
+    }
+    const body = el("div", "nbody");
     const head = el("div", "nhead");
     head.append(el("span", "ndot"));
     if (n.region) head.append(el("span", "nr", n.region));
-    row.append(head);
-    row.append(el("div", "nt", n.titel));
-    row.onclick = () => { if (n.verortet) { ckActive = i; ckTargetRot = -n.lon * Math.PI / 180; ckGlobeNext = performance.now() + 9000; } highlightNews(); };
+    body.append(head);
+    body.append(el("div", "nt", n.titel));
+    row.append(body);
+    row.onclick = () => { if (n.verortet) { ckActive = i; ckTargetRot = -n.lon * Math.PI / 180; ckGlobeNext = performance.now() + 9000; setFocus(i); ckFocusShown = i; } highlightNews(); };
     ckSide.append(row);
   });
   highlightNews();
@@ -917,94 +927,127 @@ function ckLoop() {
   if (ckMode === "welt") drawGlobe(w, h); else drawMarket(w, h);
 }
 
-let ckGlobeNext = 0;
+let ckGlobeNext = 0, ckFocusShown = -2;
+const bezier = (p0, c, p1, t) => {
+  const u = 1 - t;
+  return { x: u * u * p0.x + 2 * u * t * c.x + t * t * p1.x, y: u * u * p0.y + 2 * u * t * c.y + t * t * p1.y };
+};
+
+function setFocus(i) {
+  const f = $("#ck-focus");
+  const n = ckNews[i];
+  if (!n || !n.verortet) { f.classList.remove("show"); return; }
+  f.innerHTML = "";
+  f.append(el("div", "cf-kicker", "◢ Brennpunkt"));
+  f.append(el("div", "cf-region", (n.region || "").toUpperCase()));
+  f.append(el("div", "cf-title", n.titel));
+  f.classList.add("show");
+}
+
 function drawGlobe(w, h) {
-  const cx = w * 0.46, cy = h * 0.54;     // leicht links/unten – Platz für die News-Pop-ups rechts
-  const R = Math.min(w, h) * 0.66;         // riesig: läuft bewusst über den Bildschirmrand hinaus
-  const now = performance.now();
-  // alle 6 s automatisch die nächste verortete News in den Blick drehen
+  const cx = w * 0.44, cy = h * 0.5, R = Math.min(w, h) * 0.62;
+  const now = performance.now(), ts = now / 1000;
+  // alle ~6,5 s automatisch zur nächsten verorteten News reisen
   const geo = ckNews.map((n, i) => ({ n, i })).filter((o) => o.n.verortet);
   if (geo.length && now > ckGlobeNext) {
-    ckGlobeNext = now + 6000;
+    ckGlobeNext = now + 6500;
     const cur = geo.findIndex((o) => o.i === ckActive);
     const nx = geo[(cur + 1) % geo.length];
     ckActive = nx.i; ckTargetRot = -nx.n.lon * Math.PI / 180; highlightNews();
   }
-  // sanft drehen; auf das Ziel zusteuern
+  if (ckActive !== ckFocusShown) { setFocus(ckActive); ckFocusShown = ckActive; }
   if (ckTargetRot != null) {
     let d = ckTargetRot - ckRot;
     while (d > Math.PI) d -= 2 * Math.PI; while (d < -Math.PI) d += 2 * Math.PI;
-    ckRot += d * 0.05;
-    if (Math.abs(d) < 0.01) ckTargetRot = null;
+    ckRot += d * 0.045;
+    if (Math.abs(d) < 0.008) ckTargetRot = null;
   } else {
-    ckRot += 0.0014;
+    ckRot += 0.0011;
   }
-  // Atmosphäre (Halo weit über den Rand hinaus)
-  const halo = ckCtx.createRadialGradient(cx, cy, R * 0.82, cx, cy, R * 1.28);
-  halo.addColorStop(0, "rgba(127,232,255,0.13)"); halo.addColorStop(0.5, "rgba(127,232,255,0.05)"); halo.addColorStop(1, "rgba(127,232,255,0)");
-  ckCtx.beginPath(); ckCtx.arc(cx, cy, R * 1.28, 0, 7); ckCtx.fillStyle = halo; ckCtx.fill();
-  // Kugel-Grundfläche
-  const gl = ckCtx.createRadialGradient(cx - R * 0.3, cy - R * 0.35, R * 0.1, cx, cy, R);
-  gl.addColorStop(0, "rgba(20,46,66,0.96)"); gl.addColorStop(0.65, "rgba(7,18,30,0.97)"); gl.addColorStop(1, "rgba(2,6,11,0.99)");
-  ckCtx.beginPath(); ckCtx.arc(cx, cy, R, 0, 7); ckCtx.fillStyle = gl; ckCtx.fill();
-  // leuchtender Kern (lebendige Energie in der Mitte)
-  const core = ckCtx.createRadialGradient(cx, cy, 0, cx, cy, R * 0.55);
-  const pulse = 0.06 + Math.sin(now / 900) * 0.03;
-  core.addColorStop(0, `rgba(127,232,255,${0.12 + pulse})`); core.addColorStop(0.4, "rgba(127,232,255,0.03)"); core.addColorStop(1, "rgba(127,232,255,0)");
-  ckCtx.beginPath(); ckCtx.arc(cx, cy, R * 0.55, 0, 7); ckCtx.fillStyle = core; ckCtx.fill();
-  // Rand-Glühen
-  ckCtx.beginPath(); ckCtx.arc(cx, cy, R, 0, 7); ckCtx.strokeStyle = "rgba(127,232,255,0.4)"; ckCtx.lineWidth = 1.4; ckCtx.stroke();
-  // Gitternetz
-  ckCtx.lineWidth = 1;
-  const proj = (p) => ({ x: cx + p.x * R, y: cy - p.y * R, front: p.z > 0, z: p.z });
-  for (let lat = -60; lat <= 60; lat += 30) {
-    ckCtx.beginPath(); let started = false;
-    for (let lon = 0; lon <= 360; lon += 4) {
-      const p = proj(rotY(latlon3(lat, lon), ckRot));
-      if (p.front) { started ? ckCtx.lineTo(p.x, p.y) : (ckCtx.moveTo(p.x, p.y), started = true); }
-      else started = false;
+  const proj = (p) => ({ x: cx + p.x * R, y: cy - p.y * R, front: p.z > 0 });
+  const pt = (lat, lon) => proj(rotY(latlon3(lat, lon), ckRot));
+
+  // Atmosphäre: warmer Außen-Schein + zarter Rand
+  const halo = ckCtx.createRadialGradient(cx, cy, R * 0.9, cx, cy, R * 1.22);
+  halo.addColorStop(0, "rgba(255,176,112,0.10)"); halo.addColorStop(0.55, "rgba(127,232,255,0.06)"); halo.addColorStop(1, "rgba(127,232,255,0)");
+  ckCtx.beginPath(); ckCtx.arc(cx, cy, R * 1.22, 0, 7); ckCtx.fillStyle = halo; ckCtx.fill();
+
+  ckCtx.save();
+  ckCtx.beginPath(); ckCtx.arc(cx, cy, R, 0, 7); ckCtx.clip();
+  // Ozean mit Licht von oben links
+  const oc = ckCtx.createRadialGradient(cx - R * 0.35, cy - R * 0.4, R * 0.15, cx, cy, R * 1.05);
+  oc.addColorStop(0, "rgba(22,48,70,1)"); oc.addColorStop(0.6, "rgba(9,22,36,1)"); oc.addColorStop(1, "rgba(3,8,14,1)");
+  ckCtx.beginPath(); ckCtx.arc(cx, cy, R, 0, 7); ckCtx.fillStyle = oc; ckCtx.fill();
+  // Kontinente mit Grenzen (echte Geometrie)
+  if (window.WORLD) {
+    ckCtx.lineWidth = 0.7; ckCtx.lineJoin = "round";
+    for (const ring of window.WORLD) {
+      let run = [];
+      const flush = () => {
+        if (run.length >= 2) {
+          ckCtx.beginPath(); ckCtx.moveTo(run[0].x, run[0].y);
+          for (let k = 1; k < run.length; k++) ckCtx.lineTo(run[k].x, run[k].y);
+          ckCtx.closePath(); ckCtx.fillStyle = "rgba(46,78,102,0.62)"; ckCtx.fill();
+          ckCtx.strokeStyle = "rgba(140,205,240,0.5)"; ckCtx.stroke();
+        }
+        run = [];
+      };
+      for (let k = 0; k < ring.length; k += 2) {
+        const p = pt(ring[k + 1], ring[k]);
+        if (p.front) run.push(p); else flush();
+      }
+      flush();
     }
-    ckCtx.strokeStyle = "rgba(127,232,255,0.14)"; ckCtx.stroke();
+  }
+  // zartes Gitternetz über allem
+  ckCtx.lineWidth = 1;
+  for (let lat = -60; lat <= 60; lat += 30) {
+    ckCtx.beginPath(); let s = false;
+    for (let lon = 0; lon <= 360; lon += 5) { const p = pt(lat, lon); if (p.front) { s ? ckCtx.lineTo(p.x, p.y) : (ckCtx.moveTo(p.x, p.y), s = true); } else s = false; }
+    ckCtx.strokeStyle = "rgba(127,232,255,0.07)"; ckCtx.stroke();
   }
   for (let lon = 0; lon < 360; lon += 30) {
-    ckCtx.beginPath(); let started = false;
-    for (let lat = -90; lat <= 90; lat += 4) {
-      const p = proj(rotY(latlon3(lat, lon), ckRot));
-      if (p.front) { started ? ckCtx.lineTo(p.x, p.y) : (ckCtx.moveTo(p.x, p.y), started = true); }
-      else started = false;
-    }
-    ckCtx.strokeStyle = "rgba(127,232,255,0.1)"; ckCtx.stroke();
+    ckCtx.beginPath(); let s = false;
+    for (let lat = -90; lat <= 90; lat += 5) { const p = pt(lat, lon); if (p.front) { s ? ckCtx.lineTo(p.x, p.y) : (ckCtx.moveTo(p.x, p.y), s = true); } else s = false; }
+    ckCtx.strokeStyle = "rgba(127,232,255,0.06)"; ckCtx.stroke();
   }
-  // Signal-Linien von Deutschland zu verorteten News + Punkte
-  const ts = now / 1000;
-  const home3 = rotY(latlon3(HOME.lat, HOME.lon), ckRot);
-  const homeP = proj(home3);
-  ckNews.forEach((n, i) => {
-    if (!n.verortet) return;
-    const p3 = rotY(latlon3(n.lat, n.lon), ckRot);
-    const p = proj(p3);
-    const active = i === ckActive;
-    if (p3.z > -0.2 && home3.z > -0.2) {
-      // gebogene Linie (Bogen) als Signal
-      const mx = (homeP.x + p.x) / 2, my = (homeP.y + p.y) / 2 - R * 0.3;
-      ckCtx.beginPath(); ckCtx.moveTo(homeP.x, homeP.y); ckCtx.quadraticCurveTo(mx, my, p.x, p.y);
-      ckCtx.strokeStyle = active ? "rgba(127,232,255,0.85)" : "rgba(127,232,255,0.26)";
-      ckCtx.lineWidth = active ? 2 : 1; ckCtx.setLineDash([5, 8]); ckCtx.lineDashOffset = -ts * 30; ckCtx.stroke(); ckCtx.setLineDash([]);
-    }
-    if (p.front) {
-      const pulse = 3 + Math.sin(ts * 3 + i) * 2;
-      const col = active ? "#6bffb0" : "#7fe8ff";
-      ckCtx.beginPath(); ckCtx.arc(p.x, p.y, (active ? 6 : 4) + pulse, 0, 7); ckCtx.fillStyle = col + "22"; ckCtx.fill();
-      ckCtx.beginPath(); ckCtx.arc(p.x, p.y, active ? 4.5 : 3, 0, 7); ckCtx.fillStyle = col; ckCtx.fill();
-      if (active || n.region) {
-        ckCtx.font = active ? "600 16px Segoe UI, sans-serif" : "12px Segoe UI, sans-serif";
-        ckCtx.fillStyle = active ? "#dff6ff" : "rgba(223,246,255,0.7)";
-        ckCtx.fillText(n.region.toUpperCase(), p.x + 10, p.y - 8);
+  ckCtx.restore();
+  // Rand-Glühen
+  ckCtx.beginPath(); ckCtx.arc(cx, cy, R, 0, 7); ckCtx.strokeStyle = "rgba(127,232,255,0.45)"; ckCtx.lineWidth = 1.4; ckCtx.stroke();
+
+  // Laufende Linien von den anderen Punkten zum aktiven Brennpunkt
+  const aN = ckNews[ckActive];
+  const aP = aN && aN.verortet ? pt(aN.lat, aN.lon) : null;
+  if (aP && aP.front) {
+    geo.forEach((o, gi) => {
+      if (o.i === ckActive) return;
+      const p = pt(o.n.lat, o.n.lon);
+      if (!p.front) return;
+      const c = { x: (p.x + aP.x) / 2, y: (p.y + aP.y) / 2 - R * 0.28 };
+      ckCtx.beginPath(); ckCtx.moveTo(p.x, p.y); ckCtx.quadraticCurveTo(c.x, c.y, aP.x, aP.y);
+      ckCtx.strokeStyle = "rgba(255,207,91,0.22)"; ckCtx.lineWidth = 1; ckCtx.stroke();
+      // laufende Lichtpunkte entlang der Linie
+      for (let s = 0; s < 2; s++) {
+        const t = (ts * 0.5 + gi * 0.3 + s * 0.5) % 1;
+        const b = bezier(p, c, aP, t);
+        ckCtx.beginPath(); ckCtx.arc(b.x, b.y, 2, 0, 7); ckCtx.fillStyle = `rgba(255,220,140,${0.9 * (1 - t)})`; ckCtx.fill();
       }
+    });
+  }
+  // Marker an jedem verorteten Punkt
+  geo.forEach((o) => {
+    const p = pt(o.n.lat, o.n.lon);
+    if (!p.front) return;
+    const active = o.i === ckActive;
+    const glow = (active ? 5 : 3) + Math.sin(ts * 3 + o.i) * (active ? 2.5 : 1.3);
+    const col = active ? "#ffd36b" : "#ffb45a";
+    ckCtx.beginPath(); ckCtx.arc(p.x, p.y, glow + (active ? 4 : 2), 0, 7); ckCtx.fillStyle = (active ? "rgba(255,211,107," : "rgba(255,180,90,") + "0.18)"; ckCtx.fill();
+    ckCtx.beginPath(); ckCtx.arc(p.x, p.y, active ? 4.5 : 3, 0, 7); ckCtx.fillStyle = col; ckCtx.fill();
+    if (active) {
+      const rr = 8 + (ts * 18 % 22);
+      ckCtx.beginPath(); ckCtx.arc(p.x, p.y, rr, 0, 7); ckCtx.strokeStyle = `rgba(255,211,107,${Math.max(0, 0.6 - rr / 40)})`; ckCtx.lineWidth = 1.4; ckCtx.stroke();
     }
   });
-  // Heimatpunkt
-  if (home3.z > 0) { ckCtx.beginPath(); ckCtx.arc(homeP.x, homeP.y, 3.5, 0, 7); ckCtx.fillStyle = "#ffd36b"; ckCtx.fill(); }
 }
 
 function drawMarket(w, h) {

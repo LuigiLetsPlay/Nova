@@ -39,6 +39,8 @@ pub struct NewsPunkt {
     pub lon: f64,
     /// true = einem Ort zugeordnet; false = kein Ort erkannt (nur in der Liste, nicht auf dem Globus)
     pub verortet: bool,
+    /// Bild-URL der Schlagzeile (für die News-Karte), falls im Feed vorhanden
+    pub bild: String,
 }
 
 pub struct NachrichtenPlugin {
@@ -150,12 +152,12 @@ impl NachrichtenPlugin {
             Ok(x) => x,
             Err(_) => return vec![],
         };
-        parse_rss(&xml)
+        parse_rss_full(&xml)
             .into_iter()
             .take(12)
-            .map(|(titel, _)| {
+            .map(|(titel, _, bild)| {
                 let (region, lat, lon, verortet) = ort_fuer(&titel);
-                NewsPunkt { titel, region, lat, lon, verortet }
+                NewsPunkt { titel, region, lat, lon, verortet, bild }
             })
             .collect()
     }
@@ -319,6 +321,57 @@ pub fn parse_rss(xml: &str) -> Vec<(String, String)> {
         }
     }
     out
+}
+
+/// Wie parse_rss, aber zusätzlich mit Bild-URL je Eintrag (für die News-Karten).
+pub fn parse_rss_full(xml: &str) -> Vec<(String, String, String)> {
+    let mut out = Vec::new();
+    for item in split_tags(xml, "item").into_iter().chain(split_tags(xml, "entry")) {
+        let titel = tag_text(&item, "title");
+        let desc = tag_text(&item, "description");
+        let desc = if desc.is_empty() { tag_text(&item, "summary") } else { desc };
+        if !titel.is_empty() {
+            out.push((titel, kurz(&desc, 160), bild_aus(&item)));
+        }
+    }
+    out
+}
+
+/// Erste Bild-URL aus einem RSS-Eintrag (media:content/thumbnail, enclosure oder <img> im Text).
+fn bild_aus(item: &str) -> String {
+    for tag in ["media:content", "media:thumbnail", "enclosure"] {
+        if let Some(i) = item.find(&format!("<{tag}")) {
+            let rest = &item[i..];
+            if let Some(u) = attr(rest, "url") {
+                if u.starts_with("http") && (tag != "enclosure" || rest[..rest.find('>').unwrap_or(rest.len())].contains("image")) {
+                    return u;
+                }
+            }
+        }
+    }
+    // <img src="…"> irgendwo im Eintrag (z. B. in der Beschreibung)
+    if let Some(i) = item.find("<img") {
+        if let Some(u) = attr(&item[i..], "src") {
+            if u.starts_with("http") {
+                return u;
+            }
+        }
+    }
+    String::new()
+}
+
+/// Wert eines Attributs (name="…" oder name='…') am Anfang eines Tag-Ausschnitts.
+fn attr(s: &str, name: &str) -> Option<String> {
+    let key = format!("{name}=");
+    let i = s.find(&key)? + key.len();
+    let b = s.as_bytes();
+    let q = *b.get(i)?;
+    if q != b'"' && q != b'\'' {
+        return None;
+    }
+    let rest = &s[i + 1..];
+    let end = rest.find(q as char)?;
+    Some(rest[..end].replace("&amp;", "&"))
 }
 
 fn split_tags(xml: &str, tag: &str) -> Vec<String> {
@@ -573,6 +626,19 @@ mod tests {
         assert_eq!(close, 200.5);
         assert_eq!(vortag, 0.0);
         assert!(parse_stooq("Symbol,Date\n").is_none());
+    }
+
+    #[test]
+    fn extracts_image_from_rss() {
+        let xml = r#"<rss><channel>
+          <item><title>Mit Bild</title><description>Text</description><media:content url="https://x.de/a.jpg" type="image/jpeg"/></item>
+          <item><title>Enclosure</title><enclosure url="https://x.de/b.jpg" type="image/jpeg"/></item>
+          <item><title>Ohne</title><description>nur Text</description></item>
+        </channel></rss>"#;
+        let items = parse_rss_full(xml);
+        assert_eq!(items[0].2, "https://x.de/a.jpg");
+        assert_eq!(items[1].2, "https://x.de/b.jpg");
+        assert_eq!(items[2].2, "");
     }
 
     #[test]
