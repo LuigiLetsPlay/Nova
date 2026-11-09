@@ -17,6 +17,7 @@ pub mod internet;
 pub mod ki;
 pub mod lists;
 pub mod memory;
+pub mod nachrichten;
 pub mod obs;
 pub mod pc;
 pub mod selfedit;

@@ -14,7 +14,7 @@ class Shared(private val prefs: Prefs, private val link: PcLink) {
         /** Nur lesen – gehen ohne PC aus der Kopie */
         private val READS = setOf("gedaechtnis_suchen", "kalender_anzeigen", "kalender_suchen", "liste_anzeigen")
         /** Brauchen Internet statt Gedächtnis: nie vormerken; Suche und Lesen kann das Handy notfalls selbst. */
-        private val ONLINE = setOf("andere_ki_fragen", "internet_suchen", "webseite_lesen", "internet_plattform")
+        private val ONLINE = setOf("andere_ki_fragen", "internet_suchen", "webseite_lesen", "internet_plattform", "nachrichten", "boerse")
     }
 
     private val lock = Any()

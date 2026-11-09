@@ -58,7 +58,7 @@ pub trait LinkHost: Send + Sync {
 
 /// Werkzeuge, die Nova auf dem Handy genauso benutzt wie am PC. Sie arbeiten auf demselben Gedächtnis,
 /// denselben Listen und demselben Kalender. Ist der PC aus, merkt sich das Handy die Änderungen und reicht sie nach.
-pub const PHONE_TOOLS: [&str; 17] = [
+pub const PHONE_TOOLS: [&str; 19] = [
     "fakt_merken",
     "fakt_vergessen",
     "gedaechtnis_suchen",
@@ -76,6 +76,8 @@ pub const PHONE_TOOLS: [&str; 17] = [
     "internet_suchen",
     "webseite_lesen",
     "internet_plattform",
+    "nachrichten",
+    "boerse",
 ];
 
 struct Pairing {

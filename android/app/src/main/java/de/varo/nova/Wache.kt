@@ -21,7 +21,7 @@ object Wache {
 
     /** Werkzeuge, deren Ergebnis fremden Text enthält. */
     val AUSSEN = setOf("nachrichten_lesen", "bildschirm_lesen", "bildschirm_ansehen", "webseite_lesen", "internet_suchen",
-        "internet_plattform", "andere_ki_fragen")
+        "internet_plattform", "andere_ki_fragen", "nachrichten", "boerse")
     /** Werkzeuge, die etwas verschicken oder verändern: gesperrt, solange verdächtiger Text im Gespräch ist. */
     val HEIKEL = setOf("nachricht_senden", "whatsapp_schreiben", "eingeben", "tippen", "tippen_bei", "wischen", "am_pc",
         "einstellung_aendern", "verhalten_anpassen", "app_oeffnen")
