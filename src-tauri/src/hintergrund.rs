@@ -118,7 +118,10 @@ impl Plugin for HintergrundPlugin {
                  fenster_elemente/element_bedienen/fenster_tippen (im Hintergrund). Schreiben ohne Maus: Stream-Chat \
                  (Twitch/YouTube, auch Citrus-Bot-Befehle) mit stream_chat_schreiben; Discord-Server-Kanal mit dem Nova-Bot; \
                  Discord als er: erst fenster_tippen an Discord (Text, dann taste enter) und mit fenster_elemente prüfen, \
-                 klappt das nicht, handy_steuern (Discord-App am Handy). Erst wenn beides nicht geht, nach der Maus fragen."
+                 klappt das nicht, handy_steuern (Discord-App am Handy). Erst wenn beides nicht geht, nach der Maus fragen. \
+                 Lesen ohne Fokuswechsel: fenster_elemente (auch offene Browser-Tabs, z. B. CitrusTools), kein neuer Tab. \
+                 Unsicher beim Text oder er will nur wählen: Nachrichten als Knöpfe zeigen (anzeigen mit knoepfe), auf \
+                 seinen Klick genau diesen Text mit fenster_tippen abschicken. Nicht aufs Handy wechseln, wenn er es nicht will."
             ),
             Some(game) => format!(
                 "Er zockt gerade ({game}), hat dir Maus und Tastatur aber schon erlaubt: benutze sie, ohne nochmal zu fragen."

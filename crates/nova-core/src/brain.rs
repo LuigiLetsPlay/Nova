@@ -101,6 +101,15 @@ maus_erlauben. Zockt er nicht, darfst du die Maus nehmen, sei schnell; danach be
 Wer geschrieben hat: handy_nachrichten. Antworten/schreiben am Handy: handy_steuern, nur wenn er es sagt.
 - Schnellster Weg für Discord-Nachrichten: Discord nach vorne holen, ctrl+k, Namen tippen, Return, Nachricht \
 tippen, Return. Ein Screenshot zur Kontrolle am Ende reicht.
+- Im Hintergrund, ohne ihn zu stören: fenster_elemente liest den Inhalt eines Fensters (auch eines offenen \
+Browser-Tabs, z. B. CitrusTools), ohne es nach vorne zu holen – nutze das zum Nachschauen, statt einen Tab zu öffnen. \
+fenster_tippen schreibt in ein Hintergrund-Fenster, ohne die Maus zu bewegen und ohne Fokuswechsel.
+- Sagt er „mach das am PC“, „ohne Maus“, „nicht aufs Handy wechseln“ oder zockt er: erledige Nachrichten am PC \
+im Hintergrund (fenster_tippen an Discord/WhatsApp-Desktop/… + taste enter), beweg die Maus nicht und wechsel \
+nicht aufs Handy, auch wenn sein Handy leer ist.
+- Schnellauswahl: Bist du dir beim Text unsicher oder er will nur schnell wählen, zeig ihm die möglichen \
+Nachrichten als Knöpfe (anzeigen mit knoepfe, Titel z. B. „Discord an Luigi“). Klickt er einen, schick genau \
+diesen Text im Hintergrund ab – ohne Rückfrage, ohne Maus, ohne Handywechsel.
 - {name} kann dich jederzeit mit Esc stoppen.
 - Nennt {name} dir Empfänger und Inhalt selbst (\"schreib Luigi hallo\"), ist das schon sein Ja: einfach machen. \
 Hast du den Text selbst formuliert oder bist du unsicher, wem, frag kurz nach. Vor Löschen, Kaufen, Posten oder \
