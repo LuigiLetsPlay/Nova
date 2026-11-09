@@ -791,7 +791,7 @@ $("#btn-board").onclick = () => {
 // ---------------------------------------------------------------------------
 const ckEl = $("#cockpit"), ckCanvas = $("#ck-canvas"), ckSide = $("#ck-side"), ckLabel = $("#ck-label");
 const ckCtx = ckCanvas.getContext("2d");
-let ckMode = "welt", ckRAF = null, ckTimer = null, ckRot = 0, ckTargetRot = null;
+let ckMode = "welt", ckRAF = null, ckTimer = null, ckRot = 0, ckTargetRot = null, ckTilt = 0.35;
 let ckNews = [], ckQuotes = [], ckSel = 0, ckActive = -1, ckSeries = null, ckSeriesFor = "", ckCycleAt = 0;
 const HOME = { lat: 51.2, lon: 10.4 }; // Deutschland = Ausgangspunkt der Signal-Linien
 
@@ -919,6 +919,9 @@ function latlon3(lat, lon) {
   return { x: Math.cos(a) * Math.sin(b), y: Math.sin(a), z: Math.cos(a) * Math.cos(b) };
 }
 function rotY(p, r) { return { x: p.x * Math.cos(r) + p.z * Math.sin(r), y: p.y, z: -p.x * Math.sin(r) + p.z * Math.cos(r) }; }
+function rotX(p, r) { return { x: p.x, y: p.y * Math.cos(r) - p.z * Math.sin(r), z: p.y * Math.sin(r) + p.z * Math.cos(r) }; }
+function rotZ(p, r) { return { x: p.x * Math.cos(r) - p.y * Math.sin(r), y: p.x * Math.sin(r) + p.y * Math.cos(r), z: p.z }; }
+const CK_ROLL = -0.26; // diagonale Neigung
 
 function ckLoop() {
   ckRAF = requestAnimationFrame(ckLoop);
@@ -964,8 +967,12 @@ function drawGlobe(w, h) {
   } else {
     ckRot += 0.0011;
   }
+  // Kugel kippt so, dass der aktive Punkt frontal zur Mitte zeigt (+ Grundneigung für Diagonale)
+  const aLat = ckNews[ckActive] && ckNews[ckActive].verortet ? ckNews[ckActive].lat : 20;
+  const tiltTarget = (aLat * Math.PI / 180) * 0.8 + 0.12;
+  ckTilt += (tiltTarget - ckTilt) * 0.05;
   const proj = (p) => ({ x: cx + p.x * R, y: cy - p.y * R, front: p.z > 0 });
-  const pt = (lat, lon) => proj(rotY(latlon3(lat, lon), ckRot));
+  const pt = (lat, lon) => proj(rotZ(rotX(rotY(latlon3(lat, lon), ckRot), ckTilt), CK_ROLL));
 
   // Atmosphäre: warmer Außen-Schein + zarter Rand
   const halo = ckCtx.createRadialGradient(cx, cy, R * 0.9, cx, cy, R * 1.22);
@@ -988,11 +995,11 @@ function drawGlobe(w, h) {
           ckCtx.beginPath(); ckCtx.moveTo(run[0].x, run[0].y);
           for (let k = 1; k < run.length; k++) ckCtx.lineTo(run[k].x, run[k].y);
           ckCtx.closePath();
-          // dunkler Schlagschatten nach unten-rechts → Kontinent steht leicht hervor
-          ckCtx.save(); ckCtx.shadowColor = "rgba(0,0,0,0.55)"; ckCtx.shadowBlur = 6; ckCtx.shadowOffsetX = 1.5; ckCtx.shadowOffsetY = 2.5;
-          ckCtx.fillStyle = "rgba(52,88,114,0.72)"; ckCtx.fill(); ckCtx.restore();
+          // kräftiger Schlagschatten nach unten-rechts → Kontinent steht deutlich hervor
+          ckCtx.save(); ckCtx.shadowColor = "rgba(0,0,0,0.6)"; ckCtx.shadowBlur = 9; ckCtx.shadowOffsetX = 2.5; ckCtx.shadowOffsetY = 3.5;
+          ckCtx.fillStyle = "rgba(55,92,120,0.78)"; ckCtx.fill(); ckCtx.restore();
           // heller Grat an der Lichtkante (oben links)
-          ckCtx.strokeStyle = "rgba(165,222,255,0.6)"; ckCtx.lineWidth = 0.9; ckCtx.stroke();
+          ckCtx.strokeStyle = "rgba(180,230,255,0.7)"; ckCtx.lineWidth = 1; ckCtx.stroke();
         }
         run = [];
       };
