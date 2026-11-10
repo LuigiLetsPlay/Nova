@@ -5,7 +5,7 @@ use serde::Serialize;
 use serde_json::{json, Value};
 use std::sync::Arc;
 
-pub const CARD_TYPES: [&str; 10] = [
+pub const CARD_TYPES: [&str; 11] = [
     "notiz",
     "liste",
     "kalender",
@@ -16,6 +16,7 @@ pub const CARD_TYPES: [&str; 10] = [
     "boerse",
     "welt",
     "wetter",
+    "gehirn",
 ];
 
 #[derive(Debug, Clone, Default, Serialize, PartialEq)]
@@ -79,8 +80,10 @@ impl Plugin for DisplayPlugin {
                  mit lebendigen Charts, oder das Welt-Netz (typ welt; in „text“ optional ein News-Thema) – ein \
                  drehender Globus mit den aktuellen Nachrichten und wo auf der Welt sie passieren. Für das Wetter (typ \
                  wetter) zoomt der Globus nach Südtirol und zeigt die Vorschau – nutze das, wenn er nach dem Wetter fragt. \
-                 boerse, welt und wetter öffnen sich als Vollbild; du selbst trittst dabei kurz beiseite. Zum Schließen: \
-                 karte_entfernen mit id \"boerse\", \"welt\" bzw. \"wetter\". \
+                 Sagt er „zeig mir dein Gehirn“ (o. Ä.), nimm typ gehirn: der Assistent weicht und ein 3D-Neon-Netz \
+                 deiner Module erscheint (Welt-Netz, Märkte, was du über ihn/andere weißt, Kalender, Fähigkeiten). \
+                 boerse, welt, wetter und gehirn öffnen sich als Vollbild; du selbst trittst dabei kurz beiseite. Zum \
+                 Schließen: karte_entfernen mit id \"boerse\", \"welt\", \"wetter\" bzw. \"gehirn\". \
                  Sag dabei nur kurz, was du zeigst – lies den Inhalt nicht komplett vor.",
                 json!({
                     "typ": {"type": "string", "enum": CARD_TYPES},

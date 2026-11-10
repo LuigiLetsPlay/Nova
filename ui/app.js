@@ -786,11 +786,206 @@ listen("nova-board", (e) => {
     if (ev.type === "boerse") openCockpit("markt", ev.text || "");
     else if (ev.type === "welt") openCockpit("welt", ev.text || "");
     else if (ev.type === "wetter") openCockpit("welt", "wetter");
+    else if (ev.type === "gehirn") openBrain();
     else showCard(ev);
   } else if (ev.action === "remove") {
-    if (ev.id === "boerse" || ev.id === "welt" || ev.id === "wetter") closeCockpit(); else removeCard(ev.id);
-  } else if (ev.action === "clear") { closeCockpit(); clearBoard(); }
+    if (ev.id === "boerse" || ev.id === "welt" || ev.id === "wetter") closeCockpit();
+    else if (ev.id === "gehirn") closeBrain();
+    else removeCard(ev.id);
+  } else if (ev.action === "clear") { closeCockpit(); closeBrain(); clearBoard(); }
 });
+
+// ---------------------------------------------------------------------------
+// „Zeig mir dein Gehirn“: 3D-Neon-Netz von Novas Modulen (Welt-Netz, Märkte, was er über dich/andere
+// weiß, Kalender, Fähigkeiten) um ein leuchtendes Gehirn. Drüberfahren = Info ploppt auf, Mausrad = zoomen.
+// ---------------------------------------------------------------------------
+const brainEl = $("#brain"), brainCanvas = $("#brain-canvas"), brainCtx = brainCanvas.getContext("2d");
+let brainRAF = null, brainZoom = 1, brainRot = 0, brainHover = -1, brainMouse = { x: -1, y: -1 };
+// Die Module: Farbe, Kurzname, und ein Text, der beim Drüberfahren aufploppt (wird mit echten Zahlen gefüllt)
+const BRAIN_NODES = [
+  { key: "welt",   name: "Welt-Netz",    color: "127,232,255", text: "Nachrichten aus aller Welt, verortet auf dem Globus.", sub: "Politik & Unternehmen, live" },
+  { key: "markt",  name: "Märkte",       color: "110,255,180", text: "Kurse, Charts und Bewegungen – DAX, S&P, Krypto, Gold …", sub: "9 Werte, Intraday" },
+  { key: "ueberdich", name: "Über dich", color: "255,205,110", text: "Was ich mir über dich gemerkt habe.", sub: "" },
+  { key: "ueberandere", name: "Über andere", color: "255,150,200", text: "Menschen in deinem Umfeld, die ich kennengelernt habe.", sub: "" },
+  { key: "kalender", name: "Kalender",    color: "180,160,255", text: "Deine Termine und Erinnerungen.", sub: "" },
+  { key: "skills", name: "Fähigkeiten",   color: "255,120,90",  text: "Was ich am PC für dich tun kann – und selbst dazulernen.", sub: "Computer, Discord, Skills" },
+];
+
+async function openBrain() {
+  app.classList.add("brain-open");
+  brainEl.classList.add("open");
+  brainEl.setAttribute("aria-hidden", "false");
+  setState("idle");
+  brainZoom = 1; brainHover = -1;
+  sizeBrain();
+  loadBrainData();
+  if (!brainRAF) drawBrain();
+}
+function closeBrain() {
+  if (!brainEl.classList.contains("open")) return;
+  brainEl.classList.remove("open");
+  brainEl.setAttribute("aria-hidden", "true");
+  app.classList.remove("brain-open");
+  $("#brain-pop").hidden = true;
+  if (brainRAF) { cancelAnimationFrame(brainRAF); brainRAF = null; }
+}
+$("#brain-close").onclick = closeBrain;
+document.addEventListener("keydown", (e) => { if (e.key === "Escape" && brainEl.classList.contains("open")) closeBrain(); });
+
+function sizeBrain() {
+  const r = brainCanvas.getBoundingClientRect();
+  const dpr = Math.min(2, window.devicePixelRatio || 1);
+  brainCanvas.width = Math.max(1, Math.round(r.width * dpr));
+  brainCanvas.height = Math.max(1, Math.round(r.height * dpr));
+  brainCtx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  brainCanvas._w = r.width; brainCanvas._h = r.height;
+}
+window.addEventListener("resize", () => { if (brainEl.classList.contains("open")) sizeBrain(); });
+
+// Echte Zahlen holen, damit sich Nova „selbst kennt“ (lokal, schnell)
+async function loadBrainData() {
+  try {
+    const facts = await invoke("list_facts").catch(() => []);
+    const persons = facts.filter((f) => /person|mensch|freund|familie|kontakt/i.test(f.category || ""));
+    const about = facts.filter((f) => !persons.includes(f));
+    setBrainText("ueberdich",
+      about.length === 1 ? "Eine Sache über dich gemerkt." : `${about.length} Dinge über dich gemerkt.`,
+      about.slice(0, 3).map((f) => f.content).join(" · "));
+    setBrainText("ueberandere",
+      persons.length === 0 ? "Noch niemanden kennengelernt."
+        : persons.length === 1 ? "1 Person in deinem Umfeld."
+        : `${persons.length} Personen in deinem Umfeld.`,
+      persons.slice(0, 3).map((f) => f.content).join(" · "));
+  } catch {}
+  try {
+    const ev = await invoke("list_events", { days: 14 }).catch(() => []);
+    const next = ev[0];
+    setBrainText("kalender",
+      ev.length === 1 ? "1 Termin in den nächsten 14 Tagen." : `${ev.length} Termine in den nächsten 14 Tagen.`,
+      next ? `Als Nächstes: ${next.title || next.titel || ""}` : "");
+  } catch {}
+}
+function setBrainText(key, text, sub) {
+  const n = BRAIN_NODES.find((x) => x.key === key);
+  if (n) { n.text = text; if (sub !== undefined) n.sub = sub; }
+}
+
+brainCanvas.addEventListener("mousemove", (e) => {
+  const r = brainCanvas.getBoundingClientRect();
+  brainMouse = { x: e.clientX - r.left, y: e.clientY - r.top };
+});
+brainCanvas.addEventListener("mouseleave", () => { brainMouse = { x: -1, y: -1 }; });
+brainCanvas.addEventListener("wheel", (e) => {
+  e.preventDefault();
+  brainZoom = Math.min(2.4, Math.max(0.7, brainZoom * (e.deltaY < 0 ? 1.12 : 0.9)));
+}, { passive: false });
+
+function drawBrain() {
+  brainRAF = requestAnimationFrame(drawBrain);
+  const w = brainCanvas._w || 1, h = brainCanvas._h || 1;
+  const ts = performance.now() / 1000;
+  brainRot += 0.0016;
+  brainCtx.clearRect(0, 0, w, h);
+  const cx = w * 0.5, cy = h * 0.47, R = Math.min(w, h) * 0.34 * brainZoom;
+
+  // 3D-Positionen der Module auf einem Ring, der sich langsam dreht; einfache Projektion mit Tiefe
+  const pts = BRAIN_NODES.map((n, i) => {
+    const a = brainRot + (i / BRAIN_NODES.length) * Math.PI * 2;
+    const tilt = Math.sin(a * 1.0) * 0.5;
+    const x3 = Math.cos(a), z3 = Math.sin(a), y3 = tilt * 0.55;
+    const depth = (z3 + 1.6) / 2.6;           // 0.23..1 – hinten kleiner/blasser
+    return { n, i, x: cx + x3 * R, y: cy + y3 * R, scale: 0.6 + depth * 0.7, depth };
+  });
+  // Hover bestimmen (nächster Knoten zur Maus, vordere zuerst)
+  brainHover = -1; let best = 34 * 34;
+  for (const p of pts) {
+    const dx = p.x - brainMouse.x, dy = p.y - brainMouse.y, d = dx * dx + dy * dy;
+    if (d < best) { best = d; brainHover = p.i; }
+  }
+
+  // Verbindungen Zentrum ↔ Modul, mit wandernden Neon-Pulsen (matt, nicht glänzend)
+  pts.sort((a, b) => a.depth - b.depth);
+  for (const p of pts) {
+    const col = p.n.color, active = p.i === brainHover;
+    brainCtx.beginPath(); brainCtx.moveTo(cx, cy); brainCtx.lineTo(p.x, p.y);
+    brainCtx.strokeStyle = `rgba(${col},${0.1 + p.depth * 0.12})`; brainCtx.lineWidth = 6; brainCtx.lineCap = "round"; brainCtx.stroke();
+    brainCtx.beginPath(); brainCtx.moveTo(cx, cy); brainCtx.lineTo(p.x, p.y);
+    brainCtx.strokeStyle = `rgba(${col},${0.35 + p.depth * 0.3})`; brainCtx.lineWidth = active ? 2.4 : 1.4; brainCtx.stroke();
+    // Puls, der vom Gehirn zum Knoten wandert
+    const t = ((ts * 0.5 + p.i * 0.37) % 1);
+    const px = cx + (p.x - cx) * t, py = cy + (p.y - cy) * t;
+    brainCtx.beginPath(); brainCtx.arc(px, py, 2.6 * p.scale, 0, 7); brainCtx.fillStyle = `rgba(${col},${0.8 * (1 - t) + 0.2})`; brainCtx.fill();
+  }
+
+  // Das Gehirn in der Mitte: pulsierende Neon-Wolke aus Knoten
+  drawBrainCore(cx, cy, R * 0.6, ts);
+
+  // Modul-Knoten (vordere zuletzt = oben)
+  for (const p of pts) {
+    const col = p.n.color, active = p.i === brainHover;
+    const rad = (active ? 13 : 9) * p.scale;
+    const glow = brainCtx.createRadialGradient(p.x, p.y, 0, p.x, p.y, rad * 3.4);
+    glow.addColorStop(0, `rgba(${col},${0.5 * p.depth})`); glow.addColorStop(1, `rgba(${col},0)`);
+    brainCtx.beginPath(); brainCtx.arc(p.x, p.y, rad * 3.4, 0, 7); brainCtx.fillStyle = glow; brainCtx.fill();
+    brainCtx.beginPath(); brainCtx.arc(p.x, p.y, rad, 0, 7); brainCtx.fillStyle = `rgba(${col},${0.85})`; brainCtx.fill();
+    brainCtx.beginPath(); brainCtx.arc(p.x - rad * 0.3, p.y - rad * 0.3, rad * 0.4, 0, 7); brainCtx.fillStyle = "rgba(255,255,255,0.55)"; brainCtx.fill();
+    // Beschriftung
+    brainCtx.font = `${Math.round(12 * p.scale)}px system-ui, sans-serif`;
+    brainCtx.fillStyle = `rgba(233,243,255,${0.5 + p.depth * 0.5})`;
+    brainCtx.textAlign = "center";
+    brainCtx.fillText(p.n.name, p.x, p.y + rad + 15 * p.scale);
+  }
+
+  // Pop-up beim Drüberfahren
+  const pop = $("#brain-pop");
+  if (brainHover >= 0) {
+    const p = pts.find((q) => q.i === brainHover);
+    const n = p.n;
+    pop.innerHTML = "";
+    const name = el("div", "bp-name", n.name); name.style.color = `rgb(${n.color})`;
+    pop.append(name, el("div", "bp-text", n.text));
+    if (n.sub) pop.append(el("div", "bp-sub", n.sub));
+    pop.hidden = false;
+    const px = Math.min(w - 310, p.x + 18), py = Math.min(h - 120, Math.max(10, p.y - 10));
+    pop.style.left = px + "px"; pop.style.top = py + "px";
+  } else {
+    pop.hidden = true;
+  }
+  window.__brainPts = pts.map((p) => ({ x: p.x, y: p.y, name: p.n.name }));
+}
+
+// Leuchtendes Neon-Gehirn: zwei Hälften aus kleinen Knoten mit feinen Verbindungen, sanft pulsierend
+let brainCloud = null;
+function drawBrainCore(cx, cy, r, ts) {
+  if (!brainCloud) {
+    brainCloud = [];
+    for (let i = 0; i < 44; i++) {
+      const side = i < 22 ? -1 : 1, t = (i % 22) / 22;
+      const ang = t * Math.PI * 2;
+      const rr = 0.45 + 0.5 * Math.abs(Math.sin(ang * 2 + side));
+      brainCloud.push({ x: side * (0.25 + rr * 0.7), y: Math.cos(ang) * 0.85 * rr, p: Math.random() * 6.28 });
+    }
+  }
+  const pulse = 1 + 0.03 * Math.sin(ts * 1.8);
+  // Außen-Schein
+  const halo = brainCtx.createRadialGradient(cx, cy, r * 0.2, cx, cy, r * 1.7);
+  halo.addColorStop(0, "rgba(150,210,255,0.22)"); halo.addColorStop(1, "rgba(150,210,255,0)");
+  brainCtx.beginPath(); brainCtx.arc(cx, cy, r * 1.7, 0, 7); brainCtx.fillStyle = halo; brainCtx.fill();
+  const P = brainCloud.map((b) => ({ x: cx + b.x * r * pulse, y: cy + b.y * r * pulse, b }));
+  // feine Verbindungen zwischen nahen Knoten
+  for (let i = 0; i < P.length; i++) for (let j = i + 1; j < P.length; j++) {
+    const dx = P[i].x - P[j].x, dy = P[i].y - P[j].y, d = Math.hypot(dx, dy);
+    if (d < r * 0.55) {
+      brainCtx.beginPath(); brainCtx.moveTo(P[i].x, P[i].y); brainCtx.lineTo(P[j].x, P[j].y);
+      brainCtx.strokeStyle = `rgba(150,220,255,${0.14 * (1 - d / (r * 0.55))})`; brainCtx.lineWidth = 1; brainCtx.stroke();
+    }
+  }
+  // Knoten, einzeln pulsierend
+  for (const p of P) {
+    const a = 0.45 + 0.4 * Math.sin(ts * 2 + p.b.p);
+    brainCtx.beginPath(); brainCtx.arc(p.x, p.y, 2.1, 0, 7); brainCtx.fillStyle = `rgba(180,235,255,${a})`; brainCtx.fill();
+  }
+}
 
 $("#btn-board").onclick = () => {
   if (cardsEl.children.length) { clearBoard(); return; }
