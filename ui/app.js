@@ -319,11 +319,14 @@ async function send(text, who = ME) {
     await say("Alles klar, ich komme aufs Handy. Bis gleich!");
   }
   setState("thinking");
-  // Dauert die Antwort, sofort kurz Bescheid sagen („Moment, ich schau kurz nach“) statt still zu laden
+  resetStreamPlayer();
+  // Dauert die Antwort, sofort kurz Bescheid sagen („Moment, ich schau kurz nach“) statt still zu laden –
+  // aber nur, solange noch kein gestreamter Satz da ist.
   let finished = false, fillerP = null;
   const fillerTimer = target ? null : setTimeout(() => {
-    if (!finished) fillerP = sayFiller(text).then(() => { if (!finished) setState("thinking"); });
+    if (!finished && !streamPlayer.sawAny) fillerP = sayFiller(text).then(() => { if (!finished && !streamPlayer.sawAny) setState("thinking"); });
   }, 850);
+  streamPlayer.onFirst = () => clearTimeout(fillerTimer);
   // Wie sagt er es? (laut, schnell, müde …) – Nova bekommt das als Hinweis zur Frage
   if (who.wer === "ich" && lastBlob && Date.now() - lastBlob.at < 15000) {
     const b = lastBlob.blob; lastBlob = null;
@@ -344,7 +347,14 @@ async function send(text, who = ME) {
     }
     if (reply && reply.trim()) {
       caption("nova", reply);
-      await say(reply);
+      if (streamPlayer.sawAny) {
+        // Nova hat die Antwort schon Satz für Satz gesprochen – auf das Ende-Signal warten, dann Abspielkette leeren
+        await Promise.race([streamPlayer.endP, sleep(2000)]);
+        await streamPlayer.tail;
+        setState("idle");
+      } else {
+        await say(reply);
+      }
     } else {
       const sorry = "Da kam gerade keine Antwort an. Sag es bitte nochmal.";
       caption("nova", sorry);
@@ -355,6 +365,7 @@ async function send(text, who = ME) {
     caption("nova", `Fehler: ${e}`);
     return "";
   } finally {
+    streamPlayer.active = false;
     setState("idle");
     refreshLiveCards();
   }
@@ -1350,6 +1361,49 @@ async function sayFiller(text) {
   // Ohne vorab vertonten Ton nur anzeigen: spart das Gratis-Kontingent der Stimme für die echte Antwort
   if (a) await playMp3(a.b64, a.mime);
 }
+
+// Satz-für-Satz-Streaming: Nova schickt jeden fertigen Satz sofort (Event "nova-sprich"), wir vertonen und
+// spielen ihn nacheinander ab, während der Rest der Antwort noch entsteht. Das bringt die „6 Sek → 1 Sek".
+const SPRICH_ENDE = "\u0000";
+const streamPlayer = {
+  active: false,     // nur beim lokalen Vordergrund-Zug an (vom Mikro/Textfeld)
+  sawAny: false,     // mindestens ein Satz kam an
+  tail: Promise.resolve(), // Abspiel-Kette (ein Satz nach dem anderen)
+  onFirst: null,     // beim ersten Satz aufrufen (z. B. Füllsatz abbrechen)
+  endP: Promise.resolve(),
+  endResolve: null,
+};
+function resetStreamPlayer() {
+  streamPlayer.active = true;
+  streamPlayer.sawAny = false;
+  streamPlayer.tail = Promise.resolve();
+  streamPlayer.onFirst = null;
+  streamPlayer.endP = new Promise((r) => (streamPlayer.endResolve = r));
+}
+async function speakOne(text) {
+  try {
+    const a = await invoke("speak", { text });
+    await playMp3(a.b64, a.mime);
+  } catch (e) {
+    if (!warnedVoice) { toast(`Stimme: ${e}`, 10000); warnedVoice = true; }
+    await speakWindows(text);
+  }
+}
+function streamSay(payload) {
+  if (!streamPlayer.active) return;        // Ereignisse außerhalb eines lokalen Zugs ignorieren
+  if (payload === SPRICH_ENDE) { streamPlayer.endResolve && streamPlayer.endResolve(); return; }
+  if (novaWhere === "handy") return;       // auf dem Handy schweigt der PC
+  const text = (payload || "").trim();
+  if (!text) return;
+  if (/^\(?\s*still\s*\)?\.?$/i.test(text)) return;  // „(still)“ nie vorlesen
+  if (!streamPlayer.sawAny) {
+    streamPlayer.sawAny = true;
+    setState("speaking");
+    if (streamPlayer.onFirst) { try { streamPlayer.onFirst(); } catch {} }
+  }
+  streamPlayer.tail = streamPlayer.tail.then(() => speakOne(text));
+}
+listen("nova-sprich", (e) => streamSay(e.payload));
 
 async function say(text) {
   if (novaWhere === "handy") return; // auf dem Handy: der PC schweigt ganz

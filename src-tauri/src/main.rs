@@ -1019,7 +1019,14 @@ fn main() {
                 .with_free(Arc::new(nova_core::brain::FreeTransport::new(settings.clone())))
                 .with_abo(abo.clone())
                 // ChatGPT über sein ChatGPT-Abo (Codex am PC), teilt sich Novas Werkzeug-Dienst
-                .with_chatgpt(Arc::new(nova_core::abo::CodexCli::new(data_dir.clone(), abo.shared_mcp())));
+                .with_chatgpt(Arc::new(nova_core::abo::CodexCli::new(data_dir.clone(), abo.shared_mcp())))
+                // Satz-für-Satz-Sprechen: jeder fertige Satz geht sofort an die Oberfläche (schnelle Antworten)
+                .with_say({
+                    let h = app.handle().clone();
+                    Arc::new(move |satz: &str| {
+                        let _ = h.emit("nova-sprich", satz.to_string());
+                    })
+                });
             let control_active = Arc::new(AtomicBool::new(false));
             let stop = brain.stop_flag();
             let brain = Arc::new(brain.with_computer(Arc::new(computer::Control {

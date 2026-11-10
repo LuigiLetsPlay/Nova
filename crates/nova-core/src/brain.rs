@@ -161,6 +161,10 @@ pub enum ApiError {
     Status(u16, String),
 }
 
+/// Wird bei jedem fertig gestreamten Textstück aufgerufen (für Satz-für-Satz-Sprechen).
+pub type SayEmit = Arc<dyn Fn(&str) + Send + Sync>;
+type OnText<'a> = &'a (dyn Fn(&str) + Send + Sync);
+
 #[async_trait]
 pub trait Transport: Send + Sync {
     async fn send(
@@ -169,6 +173,32 @@ pub trait Transport: Send + Sync {
         beta: Option<&str>,
         body: &Value,
     ) -> Result<Value, ApiError>;
+
+    /// Wie `send`, ruft aber `on_text` mit jedem Text-Stück auf, sobald es ankommt (Streaming).
+    /// Standard: kein echtes Streaming – der ganze Text wird am Ende einmal durchgereicht.
+    async fn send_stream(
+        &self,
+        api_key: &str,
+        beta: Option<&str>,
+        body: &Value,
+        on_text: OnText<'_>,
+    ) -> Result<Value, ApiError> {
+        let r = self.send(api_key, beta, body).await?;
+        let text = r["content"]
+            .as_array()
+            .map(|a| {
+                a.iter()
+                    .filter(|b| b["type"] == "text")
+                    .filter_map(|b| b["text"].as_str())
+                    .collect::<Vec<_>>()
+                    .join(" ")
+            })
+            .unwrap_or_default();
+        if !text.trim().is_empty() {
+            on_text(&text);
+        }
+        Ok(r)
+    }
 }
 
 pub struct HttpTransport {
@@ -237,6 +267,175 @@ impl Transport for HttpTransport {
         }
         Err(last_err)
     }
+
+    async fn send_stream(
+        &self,
+        api_key: &str,
+        beta: Option<&str>,
+        body: &Value,
+        on_text: OnText<'_>,
+    ) -> Result<Value, ApiError> {
+        let mut b = body.clone();
+        b["stream"] = json!(true);
+        let mut req = self
+            .client
+            .post(API_URL)
+            .header("x-api-key", api_key)
+            .header("anthropic-version", API_VERSION)
+            .json(&b);
+        if let Some(x) = beta {
+            req = req.header("anthropic-beta", x);
+        }
+        // Klappt der Stream gar nicht erst (Netz/Status), fällt es sauber auf den normalen (mehrfach
+        // wiederholten) send-Weg zurück – dann wird der ganze Text einmal durchgereicht. Noch wurde nichts
+        // gesprochen, also gibt es kein doppeltes Sprechen.
+        let resp = match req.send().await {
+            Ok(r) => r,
+            Err(_) => return send_then_emit(self, api_key, beta, body, on_text).await,
+        };
+        match resp.status().as_u16() {
+            200 => {}
+            401 | 403 => return Err(ApiError::Auth),
+            429 => return Err(ApiError::RateLimit),
+            _ => return send_then_emit(self, api_key, beta, body, on_text).await,
+        }
+        parse_sse(resp.bytes_stream(), on_text).await
+    }
+}
+
+/// Fallback: normaler send, danach den ganzen Text einmal an `on_text`.
+async fn send_then_emit(
+    t: &dyn Transport,
+    api_key: &str,
+    beta: Option<&str>,
+    body: &Value,
+    on_text: OnText<'_>,
+) -> Result<Value, ApiError> {
+    let r = t.send(api_key, beta, body).await?;
+    let text = r["content"]
+        .as_array()
+        .map(|a| {
+            a.iter()
+                .filter(|b| b["type"] == "text")
+                .filter_map(|b| b["text"].as_str())
+                .collect::<Vec<_>>()
+                .join(" ")
+        })
+        .unwrap_or_default();
+    if !text.trim().is_empty() {
+        on_text(&text);
+    }
+    Ok(r)
+}
+
+/// Liest einen Anthropic-SSE-Strom und baut dieselbe Antwort-Struktur wie `send` (content + stop_reason).
+/// `on_text` bekommt jedes Text-Delta sofort.
+async fn parse_sse<B, E>(
+    mut stream: impl futures_util::Stream<Item = Result<B, E>> + Unpin,
+    on_text: OnText<'_>,
+) -> Result<Value, ApiError>
+where
+    B: AsRef<[u8]>,
+    E: std::fmt::Display,
+{
+    use futures_util::StreamExt;
+    let mut buf = String::new();
+    let mut blocks: Vec<Value> = Vec::new();
+    let mut json_buf: std::collections::HashMap<usize, String> = std::collections::HashMap::new();
+    let mut stop_reason = String::new();
+    while let Some(chunk) = stream.next().await {
+        let chunk = chunk.map_err(|e| ApiError::Connection(e.to_string()))?;
+        buf.push_str(&String::from_utf8_lossy(chunk.as_ref()));
+        // SSE-Events sind durch eine Leerzeile getrennt
+        while let Some(pos) = buf.find("\n\n") {
+            let raw: String = buf.drain(..pos + 2).collect();
+            let data: String = raw
+                .lines()
+                .filter_map(|l| l.strip_prefix("data:"))
+                .map(|s| s.trim_start())
+                .collect::<Vec<_>>()
+                .join("");
+            if data.is_empty() || data == "[DONE]" {
+                continue;
+            }
+            let ev: Value = match serde_json::from_str(&data) {
+                Ok(v) => v,
+                Err(_) => continue,
+            };
+            let idx = ev["index"].as_u64().unwrap_or(0) as usize;
+            match ev["type"].as_str().unwrap_or("") {
+                "content_block_start" => {
+                    while blocks.len() <= idx {
+                        blocks.push(json!({}));
+                    }
+                    blocks[idx] = ev["content_block"].clone();
+                    json_buf.insert(idx, String::new());
+                }
+                "content_block_delta" => {
+                    let d = &ev["delta"];
+                    match d["type"].as_str().unwrap_or("") {
+                        "text_delta" => {
+                            if let Some(t) = d["text"].as_str() {
+                                if let Some(b) = blocks.get_mut(idx) {
+                                    let cur = b["text"].as_str().unwrap_or("").to_string();
+                                    b["text"] = json!(format!("{cur}{t}"));
+                                }
+                                on_text(t);
+                            }
+                        }
+                        "input_json_delta" => {
+                            if let Some(p) = d["partial_json"].as_str() {
+                                json_buf.entry(idx).or_default().push_str(p);
+                            }
+                        }
+                        "thinking_delta" => {
+                            if let Some(t) = d["thinking"].as_str() {
+                                if let Some(b) = blocks.get_mut(idx) {
+                                    let cur = b["thinking"].as_str().unwrap_or("").to_string();
+                                    b["thinking"] = json!(format!("{cur}{t}"));
+                                }
+                            }
+                        }
+                        "signature_delta" => {
+                            if let Some(t) = d["signature"].as_str() {
+                                if let Some(b) = blocks.get_mut(idx) {
+                                    b["signature"] = json!(t);
+                                }
+                            }
+                        }
+                        _ => {}
+                    }
+                }
+                "content_block_stop" => {
+                    if let Some(jb) = json_buf.get(&idx) {
+                        if !jb.trim().is_empty() {
+                            if let Ok(v) = serde_json::from_str::<Value>(jb) {
+                                if let Some(b) = blocks.get_mut(idx) {
+                                    b["input"] = v;
+                                }
+                            }
+                        }
+                    }
+                    if let Some(b) = blocks.get_mut(idx) {
+                        if b["type"] == "tool_use" && !b["input"].is_object() {
+                            b["input"] = json!({});
+                        }
+                    }
+                }
+                "message_delta" => {
+                    if let Some(sr) = ev["delta"]["stop_reason"].as_str() {
+                        stop_reason = sr.to_string();
+                    }
+                }
+                "error" => {
+                    let m = ev["error"]["message"].as_str().unwrap_or("Stream-Fehler").to_string();
+                    return Err(ApiError::Status(500, m));
+                }
+                _ => {}
+            }
+        }
+    }
+    Ok(json!({ "content": blocks, "stop_reason": stop_reason }))
 }
 
 /// FreeLLMAPI (lokal am PC): spricht dasselbe Anthropic-Format unter /v1/messages und verteilt auf freie KIs.
@@ -533,6 +732,8 @@ pub struct Brain {
     claude_asked_at: std::sync::Mutex<Option<std::time::Instant>>,
     /// Was er zuletzt gesagt hat (für die Rückfrage zur bezahlten API)
     last_task: std::sync::Mutex<String>,
+    /// Satz-für-Satz-Sprechen: jeder fertige Satz geht sofort an die Oberfläche
+    say: Option<SayEmit>,
 }
 
 /// Was Nova für andere Menschen tun darf (plaudern, sich die Person merken, etwas zeigen)
@@ -587,6 +788,55 @@ impl Brain {
             tone: Default::default(),
             claude_asked_at: Default::default(),
             last_task: Default::default(),
+            say: None,
+        }
+    }
+
+    /// Satz-für-Satz-Sprechen: Nova gibt jeden fertigen Satz sofort weiter, die Oberfläche vertont ihn.
+    pub fn with_say(mut self, f: SayEmit) -> Self {
+        self.say = Some(f);
+        self
+    }
+
+    /// Hängt Text an den Puffer, trennt fertige Sätze ab und spricht sie sofort. `force` = Rest am Ende rausgeben.
+    fn flush_sentences(&self, buf: &std::sync::Mutex<String>, incoming: &str, force: bool) {
+        let Some(say) = &self.say else { return };
+        let mut b = buf.lock().unwrap_or_else(|e| e.into_inner());
+        b.push_str(incoming);
+        loop {
+            let chars: Vec<(usize, char)> = b.char_indices().collect();
+            let mut cut = None;
+            for i in 0..chars.len() {
+                let (pos, c) = chars[i];
+                if matches!(c, '.' | '!' | '?' | '…' | '\n') {
+                    let end = pos + c.len_utf8();
+                    let next_ws = chars.get(i + 1).map(|(_, n)| n.is_whitespace()).unwrap_or(true);
+                    // Erst ab ~12 Zeichen trennen, damit keine Mini-Fetzen ("z.") rausgehen
+                    if next_ws && end >= 12 {
+                        cut = Some(end);
+                        break;
+                    }
+                }
+            }
+            match cut {
+                Some(end) => {
+                    let sentence: String = b.drain(..end).collect();
+                    let s = sentence.trim();
+                    if !s.is_empty() {
+                        say(s);
+                    }
+                    let rest = b.trim_start().to_string();
+                    *b = rest;
+                }
+                None => break,
+            }
+        }
+        if force {
+            let rest = std::mem::take(&mut *b);
+            let s = rest.trim();
+            if !s.is_empty() {
+                say(s);
+            }
         }
     }
 
@@ -720,7 +970,7 @@ impl Brain {
             let Some((mut messages, system)) = next else { break };
             let s = self.settings();
             messages.push(json!({"role": "user", "content": CONSOLIDATE.replace("{name}", &s.user_name)}));
-            let _ = self.run_loop(&s, &mut messages, &system).await;
+            let _ = self.run_loop(&s, &mut messages, &system, false).await;
         }
     }
 
@@ -928,7 +1178,15 @@ impl Brain {
             .messages
             .push(json!({"role": "user", "content": content}));
         let system = session.system.clone();
-        let (reply, ok) = self.run_loop(&s, &mut session.messages, &system).await;
+        // Satz-für-Satz sprechen nur im echten Vordergrund-Gespräch (nicht bei Mitgehörtem)
+        let speak = !self.heard.load(Ordering::SeqCst);
+        let (reply, ok) = self.run_loop(&s, &mut session.messages, &system, speak).await;
+        // Ende-Signal fürs Satz-für-Satz-Sprechen: die Oberfläche weiß, dass alle Sätze da sind
+        if speak {
+            if let Some(f) = &self.say {
+                f("\u{0}");
+            }
+        }
         session.last_activity = Some(Instant::now());
         if !ok {
             session.messages.clear(); // nach Fehlern sauber neu anfangen
@@ -973,7 +1231,7 @@ impl Brain {
             json!({"role": "user", "content": format!("{}\n{}", self.turn_context(now), prompt)}),
         ];
         self.quiet.store(true, Ordering::SeqCst);
-        let (reply, ok) = self.run_loop(&s, &mut messages, &system).await;
+        let (reply, ok) = self.run_loop(&s, &mut messages, &system, false).await;
         self.quiet.store(false, Ordering::SeqCst);
         let reply = reply.trim().to_string();
         if !ok || reply.is_empty() || reply.to_uppercase().starts_with("NICHTS") {
@@ -1276,7 +1534,15 @@ impl Brain {
         s: &Settings,
         messages: &mut Vec<Value>,
         system: &[Value],
+        speak: bool,
     ) -> (String, bool) {
+        // Puffer fürs Satz-für-Satz-Sprechen; on_text bekommt jedes Text-Delta vom Stream
+        let say_buf = std::sync::Mutex::new(String::new());
+        let on_text = |t: &str| {
+            if speak {
+                self.flush_sentences(&say_buf, t, false);
+            }
+        };
         // Freie KIs zuerst (wenn eingerichtet); bei Fehler, Limit oder Übergabe macht Claude den Rest dieses Zugs.
         let mut use_free = self.free.is_some()
             && self.prefer.lock().unwrap_or_else(|e| e.into_inner()).is_none()
@@ -1390,7 +1656,7 @@ impl Brain {
                 }
             }
             let body = self.request_body(s, messages, system);
-            let response = match self.transport.send(&s.anthropic_api_key, beta, &body).await {
+            let response = match self.transport.send_stream(&s.anthropic_api_key, beta, &body, &on_text).await {
                 Ok(r) => r,
                 Err(ApiError::Auth) => {
                     return ("Mein API-Schlüssel für Claude funktioniert nicht. Bitte prüf die Einstellungen.".into(), false)
@@ -1409,6 +1675,10 @@ impl Brain {
             let stop = response["stop_reason"].as_str().unwrap_or("").to_string();
             // Antwort unverändert anhängen (inkl. Thinking-Blöcken)
             messages.push(json!({"role": "assistant", "content": content}));
+            // Rest des Satz-Puffers aussprechen (auch kurzer Text vor einem Werkzeug-Aufruf)
+            if speak {
+                self.flush_sentences(&say_buf, "", true);
+            }
 
             match stop.as_str() {
                 "refusal" => return ("Dabei kann ich leider nicht helfen.".into(), false),
@@ -1530,6 +1800,54 @@ mod tests {
     use crate::db::Db;
     use crate::tools::memory::MemoryPlugin;
     use std::sync::Mutex as StdMutex;
+
+    #[tokio::test]
+    async fn sse_stream_assembles_blocks_and_streams_text() {
+        use futures_util::stream;
+        let events = [
+            "event: message_start\ndata: {\"type\":\"message_start\"}\n\n",
+            "data: {\"type\":\"content_block_start\",\"index\":0,\"content_block\":{\"type\":\"text\",\"text\":\"\"}}\n\n",
+            "data: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"text_delta\",\"text\":\"Hallo Sir. \"}}\n\n",
+            "data: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"text_delta\",\"text\":\"Alles klar.\"}}\n\n",
+            "data: {\"type\":\"content_block_stop\",\"index\":0}\n\n",
+            "data: {\"type\":\"content_block_start\",\"index\":1,\"content_block\":{\"type\":\"tool_use\",\"id\":\"toolu_1\",\"name\":\"anzeigen\"}}\n\n",
+            "data: {\"type\":\"content_block_delta\",\"index\":1,\"delta\":{\"type\":\"input_json_delta\",\"partial_json\":\"{\\\"typ\\\":\"}}\n\n",
+            "data: {\"type\":\"content_block_delta\",\"index\":1,\"delta\":{\"type\":\"input_json_delta\",\"partial_json\":\"\\\"notiz\\\"}\"}}\n\n",
+            "data: {\"type\":\"content_block_stop\",\"index\":1}\n\n",
+            "data: {\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"tool_use\"}}\n\n",
+            "data: {\"type\":\"message_stop\"}\n\n",
+        ];
+        // In willkürliche Byte-Brocken zerschneiden (Events können mitten durchtrennt ankommen)
+        let joined = events.concat();
+        let chunks: Vec<Result<Vec<u8>, std::io::Error>> =
+            joined.as_bytes().chunks(7).map(|c| Ok(c.to_vec())).collect();
+        let s = stream::iter(chunks);
+        let got = std::sync::Mutex::new(String::new());
+        let on_text = |t: &str| got.lock().unwrap_or_else(|e| e.into_inner()).push_str(t);
+        let v = parse_sse(s, &on_text).await.unwrap();
+        assert_eq!(v["stop_reason"], "tool_use");
+        assert_eq!(v["content"][0]["text"], "Hallo Sir. Alles klar.");
+        assert_eq!(v["content"][1]["name"], "anzeigen");
+        assert_eq!(v["content"][1]["input"]["typ"], "notiz");
+        assert_eq!(got.lock().unwrap().as_str(), "Hallo Sir. Alles klar.");
+    }
+
+    #[test]
+    fn sentence_splitter_streams_whole_sentences() {
+        let said = Arc::new(StdMutex::new(Vec::<String>::new()));
+        let s2 = said.clone();
+        let (brain, _fake, _mem) = setup(vec![], false);
+        let brain = brain.with_say(Arc::new(move |t: &str| {
+            s2.lock().unwrap_or_else(|e| e.into_inner()).push(t.to_string())
+        }));
+        let buf = StdMutex::new(String::new());
+        brain.flush_sentences(&buf, "Guten Morgen, Sir", false); // noch kein Satzende
+        assert!(said.lock().unwrap().is_empty());
+        brain.flush_sentences(&buf, ". Wie geht es dir?", false);
+        brain.flush_sentences(&buf, " Alles bereit", true); // Rest am Ende
+        let out = said.lock().unwrap().clone();
+        assert_eq!(out, vec!["Guten Morgen, Sir.", "Wie geht es dir?", "Alles bereit"]);
+    }
 
     struct Fake {
         responses: StdMutex<Vec<Result<Value, ApiError>>>,
