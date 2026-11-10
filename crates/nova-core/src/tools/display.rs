@@ -80,8 +80,9 @@ impl Plugin for DisplayPlugin {
                  mit lebendigen Charts, oder das Welt-Netz (typ welt; in „text“ optional ein News-Thema) – ein \
                  drehender Globus mit den aktuellen Nachrichten und wo auf der Welt sie passieren. Für das Wetter (typ \
                  wetter) zoomt der Globus nach Südtirol und zeigt die Vorschau – nutze das, wenn er nach dem Wetter fragt. \
-                 Sagt er „zeig mir dein Gehirn“ (o. Ä.), nimm typ gehirn: der Assistent weicht und ein 3D-Neon-Netz \
-                 deiner Module erscheint (Welt-Netz, Märkte, was du über ihn/andere weißt, Kalender, Fähigkeiten). \
+                 Sagt er „zeig mir dein Gehirn“ oder „Nexus“ (o. Ä.), nimm typ gehirn: der Assistent weicht und dein \
+                 vernetzter Kern (Nexus) erscheint – eine Technik-Kugel aus Ringen und Knoten mit deinen Bereichen \
+                 (über ihn, Content Creation, Finanzen, über andere, Kalender, Welt-Netz, Fähigkeiten). \
                  boerse, welt, wetter und gehirn öffnen sich als Vollbild; du selbst trittst dabei kurz beiseite. Zum \
                  Schließen: karte_entfernen mit id \"boerse\", \"welt\", \"wetter\" bzw. \"gehirn\". \
                  Sag dabei nur kurz, was du zeigst – lies den Inhalt nicht komplett vor.",

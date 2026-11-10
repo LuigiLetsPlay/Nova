@@ -888,81 +888,94 @@ brainCanvas.addEventListener("wheel", (e) => {
   brainZoom = Math.min(2.4, Math.max(0.7, brainZoom * (e.deltaY < 0 ? 1.12 : 0.9)));
 }, { passive: false });
 
+const NX_CY = "120,220,255";   // Cyan-Grundton des Nexus (wie auf den Bildern)
 function drawBrain() {
   brainRAF = requestAnimationFrame(drawBrain);
   const w = brainCanvas._w || 1, h = brainCanvas._h || 1;
   const ts = performance.now() / 1000;
-  brainRot += 0.0016;
+  brainRot += 0.0012;
   brainCtx.clearRect(0, 0, w, h);
-  const cx = w * 0.5, cy = h * 0.47, R = Math.min(w, h) * 0.34 * brainZoom;
+  const cx = w * 0.5, cy = h * 0.5, R = Math.min(w, h) * 0.4 * brainZoom;
 
-  // Drehung der ganzen Kugel: um Y (Zeit) + feste Kippung um X
+  // Ein Punkt der Einheitskugel (lat/lon) → gedreht (um Y + Kippung X) → auf den Bildschirm projiziert
   const cosY = Math.cos(brainRot), sinY = Math.sin(brainRot);
-  const tiltX = 0.42, cosX = Math.cos(tiltX), sinX = Math.sin(tiltX);
-  const rot = (d) => {
-    const x = d.x * cosY + d.z * sinY, z = -d.x * sinY + d.z * cosY, y = d.y;
-    return { x, y: y * cosX - z * sinX, z: y * sinX + z * cosX };
+  const tiltX = 0.5, cosX = Math.cos(tiltX), sinX = Math.sin(tiltX);
+  const sphere = (lat, lon) => {
+    const cl = Math.cos(lat), x = cl * Math.cos(lon), y = Math.sin(lat), z = cl * Math.sin(lon);
+    const rx = x * cosY + z * sinY, rz = -x * sinY + z * cosY;
+    const fy = y * cosX - rz * sinX, fz = y * sinX + rz * cosX;
+    return { x: cx + rx * R, y: cy + fy * R, depth: (fz + 1.3) / 2.3 };
   };
-  // 3D-Positionen nach Wichtigkeit: wichtig = näher am Kern, verteilt auf der drehenden Kugel
-  const nearR = R * 0.5, farR = R * 1.28;
+
+  // 1) Drahtgitter-Kugel: Breiten- und Längenkreise + kleine Knoten-Quadrate an den Kreuzungen (vernetzt, nicht Feuerwerk)
+  for (let la = -60; la <= 60; la += 20) {
+    const lat = la * Math.PI / 180; let prev = null;
+    for (let lo = 0; lo <= 360; lo += 10) {
+      const p = sphere(lat, lo * Math.PI / 180);
+      if (prev) { brainCtx.beginPath(); brainCtx.moveTo(prev.x, prev.y); brainCtx.lineTo(p.x, p.y); brainCtx.strokeStyle = `rgba(${NX_CY},${0.05 + Math.min(prev.depth, p.depth) * 0.2})`; brainCtx.lineWidth = 1; brainCtx.stroke(); }
+      prev = p;
+    }
+  }
+  for (let lo = 0; lo < 360; lo += 20) {
+    const lon = lo * Math.PI / 180; let prev = null;
+    for (let la = -82; la <= 82; la += 8) {
+      const p = sphere(la * Math.PI / 180, lon);
+      if (prev) { brainCtx.beginPath(); brainCtx.moveTo(prev.x, prev.y); brainCtx.lineTo(p.x, p.y); brainCtx.strokeStyle = `rgba(${NX_CY},${0.04 + Math.min(prev.depth, p.depth) * 0.16})`; brainCtx.lineWidth = 1; brainCtx.stroke(); }
+      prev = p;
+    }
+  }
+  for (let la = -60; la <= 60; la += 20) for (let lo = 0; lo < 360; lo += 20) {
+    const p = sphere(la * Math.PI / 180, lo * Math.PI / 180);
+    const s = 1.4 + p.depth * 1.8; brainCtx.fillStyle = `rgba(${NX_CY},${0.1 + p.depth * 0.45})`;
+    brainCtx.fillRect(p.x - s / 2, p.y - s / 2, s, s);
+  }
+  brainCtx.beginPath(); brainCtx.arc(cx, cy, R, 0, 7); brainCtx.strokeStyle = `rgba(${NX_CY},0.24)`; brainCtx.lineWidth = 1.2; brainCtx.stroke();
+
+  // 2) Konzentrische HUD-Ringe + Tick-Quadrate (flach, leicht gegenläufig – der „Technik“-Look)
+  drawHudRings(cx, cy, R, ts);
+
+  // 3) Bereiche nach Wichtigkeit: ruhiger Kreis, Radius = Wichtigkeit (wichtig = näher am Kern), Speichen als Teil der Struktur
   const pts = BRAIN_NODES.map((n, i) => {
-    const p = rot(BRAIN_DIRS[i]);
-    const rr = farR - n.imp * (farR - nearR);
-    const depth = (p.z + 1.2) / 2.2;          // ~0.09..1 – hinten kleiner/blasser
-    return { n, i, x: cx + p.x * rr, y: cy + p.y * rr, scale: 0.55 + depth * 0.7, depth };
+    const ang = (i / BRAIN_NODES.length) * Math.PI * 2 - Math.PI / 2 + Math.sin(ts * 0.15) * 0.03;
+    const rr = (0.9 - n.imp * 0.56) * R;
+    return { n, i, x: cx + Math.cos(ang) * rr, y: cy + Math.sin(ang) * rr, ang };
   });
-  // Hover bestimmen (nächster Knoten zur Maus, vordere zuerst)
-  brainHover = -1; let best = 34 * 34;
   for (const p of pts) {
-    const dx = p.x - brainMouse.x, dy = p.y - brainMouse.y, d = dx * dx + dy * dy;
-    if (d < best) { best = d; brainHover = p.i; }
+    const active = p.i === brainHover;
+    brainCtx.beginPath();
+    brainCtx.moveTo(cx + Math.cos(p.ang) * R * 0.13, cy + Math.sin(p.ang) * R * 0.13);
+    brainCtx.lineTo(p.x, p.y);
+    brainCtx.strokeStyle = `rgba(${p.n.color},${active ? 0.65 : 0.28})`; brainCtx.lineWidth = active ? 1.6 : 1; brainCtx.stroke();
   }
-
-  // Verbindungen Zentrum ↔ Modul, mit wandernden Neon-Pulsen (matt, nicht glänzend)
-  pts.sort((a, b) => a.depth - b.depth);
-  for (const p of pts) {
-    const col = p.n.color, active = p.i === brainHover;
-    brainCtx.beginPath(); brainCtx.moveTo(cx, cy); brainCtx.lineTo(p.x, p.y);
-    brainCtx.strokeStyle = `rgba(${col},${0.1 + p.depth * 0.12})`; brainCtx.lineWidth = 6; brainCtx.lineCap = "round"; brainCtx.stroke();
-    brainCtx.beginPath(); brainCtx.moveTo(cx, cy); brainCtx.lineTo(p.x, p.y);
-    brainCtx.strokeStyle = `rgba(${col},${0.35 + p.depth * 0.3})`; brainCtx.lineWidth = active ? 2.4 : 1.4; brainCtx.stroke();
-    // Puls, der vom Gehirn zum Knoten wandert
-    const t = ((ts * 0.5 + p.i * 0.37) % 1);
-    const px = cx + (p.x - cx) * t, py = cy + (p.y - cy) * t;
-    brainCtx.beginPath(); brainCtx.arc(px, py, 2.6 * p.scale, 0, 7); brainCtx.fillStyle = `rgba(${col},${0.8 * (1 - t) + 0.2})`; brainCtx.fill();
-  }
-
-  // Der Kern: dichte Licht-Fäden strahlen nach außen, dazu die zwei Augen des Assistenten
-  drawBrainCore(cx, cy, R, ts, rot);
-
-  // Modul-Knoten (vordere zuletzt = oben)
+  brainHover = -1; let best = 30 * 30;
+  for (const p of pts) { const dx = p.x - brainMouse.x, dy = p.y - brainMouse.y, d = dx * dx + dy * dy; if (d < best) { best = d; brainHover = p.i; } }
+  // Marker: Quadrat (45° gedreht) + dünner Ring + winziger Kern – KEIN leuchtender Punkt, KEIN großer Halo
   for (const p of pts) {
     const col = p.n.color, active = p.i === brainHover;
-    // Wichtigere Bereiche sind größer (und sitzen näher am Kern)
-    const rad = ((active ? 13 : 7.5) + p.n.imp * 5) * p.scale;
-    const glow = brainCtx.createRadialGradient(p.x, p.y, 0, p.x, p.y, rad * 3.4);
-    glow.addColorStop(0, `rgba(${col},${0.5 * p.depth})`); glow.addColorStop(1, `rgba(${col},0)`);
-    brainCtx.beginPath(); brainCtx.arc(p.x, p.y, rad * 3.4, 0, 7); brainCtx.fillStyle = glow; brainCtx.fill();
-    brainCtx.beginPath(); brainCtx.arc(p.x, p.y, rad, 0, 7); brainCtx.fillStyle = `rgba(${col},${0.85})`; brainCtx.fill();
-    brainCtx.beginPath(); brainCtx.arc(p.x - rad * 0.3, p.y - rad * 0.3, rad * 0.4, 0, 7); brainCtx.fillStyle = "rgba(255,255,255,0.55)"; brainCtx.fill();
-    // Beschriftung
-    brainCtx.font = `${Math.round(12 * p.scale)}px system-ui, sans-serif`;
-    brainCtx.fillStyle = `rgba(233,243,255,${0.5 + p.depth * 0.5})`;
-    brainCtx.textAlign = "center";
-    brainCtx.fillText(p.n.name, p.x, p.y + rad + 15 * p.scale);
+    const s = (active ? 12 : 7.5) + p.n.imp * 4;
+    brainCtx.save(); brainCtx.translate(p.x, p.y); brainCtx.rotate(Math.PI / 4);
+    brainCtx.strokeStyle = `rgba(${col},${active ? 1 : 0.8})`; brainCtx.lineWidth = 1.6; brainCtx.strokeRect(-s / 2, -s / 2, s, s);
+    brainCtx.restore();
+    brainCtx.beginPath(); brainCtx.arc(p.x, p.y, s * 0.92, 0, 7); brainCtx.strokeStyle = `rgba(${col},${active ? 0.7 : 0.38})`; brainCtx.lineWidth = 1; brainCtx.stroke();
+    brainCtx.beginPath(); brainCtx.arc(p.x, p.y, 1.6, 0, 7); brainCtx.fillStyle = `rgba(${col},0.95)`; brainCtx.fill();
+    brainCtx.font = `${active ? 13 : 12}px system-ui, sans-serif`;
+    brainCtx.fillStyle = `rgba(233,243,255,${active ? 0.95 : 0.68})`; brainCtx.textAlign = "center";
+    brainCtx.fillText(p.n.name, p.x, p.y - s - 7);
   }
+
+  // 4) Kern (Iris) + Augen – Augen tauchen erst beim Reinzoomen auf
+  drawNexusCore(cx, cy, R, ts, brainZoom);
 
   // Pop-up beim Drüberfahren
   const pop = $("#brain-pop");
   if (brainHover >= 0) {
-    const p = pts.find((q) => q.i === brainHover);
-    const n = p.n;
+    const p = pts.find((q) => q.i === brainHover), n = p.n;
     pop.innerHTML = "";
     const name = el("div", "bp-name", n.name); name.style.color = `rgb(${n.color})`;
     pop.append(name, el("div", "bp-text", n.text));
     if (n.sub) pop.append(el("div", "bp-sub", n.sub));
     pop.hidden = false;
-    const px = Math.min(w - 310, p.x + 18), py = Math.min(h - 120, Math.max(10, p.y - 10));
+    const px = Math.min(w - 310, p.x + 18), py = Math.min(h - 130, Math.max(10, p.y - 10));
     pop.style.left = px + "px"; pop.style.top = py + "px";
   } else {
     pop.hidden = true;
@@ -970,68 +983,49 @@ function drawBrain() {
   window.__brainPts = pts.map((p) => ({ x: p.x, y: p.y, name: p.n.name }));
 }
 
-// Der Kern: eine dichte Kugel aus Licht-Fäden, die vom Zentrum nach außen strahlen (wie Jarvis),
-// mit einem glühenden Kern und Novas zwei Augen in der Mitte.
-let brainFil = null;
-function drawBrainCore(cx, cy, R, ts, rot) {
-  if (!brainFil) {
-    // Fibonacci-Kugel: viele gut verteilte Richtungen, jede ein Faden mit eigener Länge/Helligkeit/Farbe
-    brainFil = [];
-    const N = 320, gold = Math.PI * (3 - Math.sqrt(5));
-    for (let i = 0; i < N; i++) {
-      const y = 1 - (i / (N - 1)) * 2, rr = Math.sqrt(Math.max(0, 1 - y * y)), a = i * gold;
-      brainFil.push({
-        d: { x: Math.cos(a) * rr, y, z: Math.sin(a) * rr },
-        len: 0.4 + Math.random() * 0.72,
-        bright: 0.18 + Math.random() * 0.6,
-        warm: Math.random() < 0.5,            // Gold- oder Cyan-Ton (wie auf den Bildern)
-        ph: Math.random() * 6.28,
-      });
-    }
+// Konzentrische HUD-Ringe (teils gestrichelt, leicht drehend) + umlaufende Tick-Quadrate
+function drawHudRings(cx, cy, R, ts) {
+  brainCtx.save();
+  const rings = [{ r: 0.3, dash: [4, 9], sp: 0.07 }, { r: 0.48, dash: [2, 7], sp: -0.05 }, { r: 0.66, dash: [12, 10], sp: 0.03 }, { r: 0.82, dash: [1, 12], sp: -0.02 }];
+  for (const g of rings) {
+    brainCtx.beginPath(); brainCtx.setLineDash(g.dash); brainCtx.lineDashOffset = ts * g.sp * 60;
+    brainCtx.arc(cx, cy, R * g.r, 0, 7); brainCtx.strokeStyle = `rgba(${NX_CY},0.28)`; brainCtx.lineWidth = 1; brainCtx.stroke();
   }
-  const pulse = 1 + 0.035 * Math.sin(ts * 1.6);
-  const coreR = R * 0.34;
-  // Außen-Schein der Kugel
-  const halo = brainCtx.createRadialGradient(cx, cy, coreR * 0.3, cx, cy, R * 1.05);
-  halo.addColorStop(0, "rgba(150,210,255,0.16)"); halo.addColorStop(0.5, "rgba(150,190,255,0.05)"); halo.addColorStop(1, "rgba(150,190,255,0)");
-  brainCtx.beginPath(); brainCtx.arc(cx, cy, R * 1.05, 0, 7); brainCtx.fillStyle = halo; brainCtx.fill();
-  // Fäden: von nahe dem Kern bis zur Kugeloberfläche, gedreht wie alles andere
-  brainCtx.lineCap = "round";
-  for (const f of brainFil) {
-    const p = rot(f.d);
-    const depth = (p.z + 1.2) / 2.2;          // hinten blasser
-    const tipR = coreR * 0.5 + f.len * (R * 0.92 - coreR * 0.5) * pulse;
-    const x0 = cx + p.x * coreR * 0.5, y0 = cy + p.y * coreR * 0.5;
-    const x1 = cx + p.x * tipR, y1 = cy + p.y * tipR;
-    const flick = 0.6 + 0.4 * Math.sin(ts * 2.2 + f.ph);
-    const a = f.bright * depth * flick;
-    const col = f.warm ? "255,196,110" : "150,225,255";
-    brainCtx.beginPath(); brainCtx.moveTo(x0, y0); brainCtx.lineTo(x1, y1);
-    brainCtx.strokeStyle = `rgba(${col},${a})`; brainCtx.lineWidth = 0.6 + depth * 1.1; brainCtx.stroke();
-    // kleiner Lichtpunkt an der Spitze
-    brainCtx.beginPath(); brainCtx.arc(x1, y1, 0.8 + depth * 1.0, 0, 7); brainCtx.fillStyle = `rgba(${col},${a * 1.1})`; brainCtx.fill();
+  brainCtx.setLineDash([]);
+  const tr = R * 0.48;
+  for (let a = 0; a < 360; a += 15) {
+    const rad = a * Math.PI / 180 + ts * 0.05, x = cx + Math.cos(rad) * tr, y = cy + Math.sin(rad) * tr;
+    brainCtx.fillStyle = `rgba(${NX_CY},0.5)`; brainCtx.fillRect(x - 1.3, y - 1.3, 2.6, 2.6);
   }
-  // Glühender Kern
-  const core = brainCtx.createRadialGradient(cx, cy, 0, cx, cy, coreR * pulse);
-  core.addColorStop(0, "rgba(220,245,255,0.95)"); core.addColorStop(0.45, "rgba(150,220,255,0.55)"); core.addColorStop(1, "rgba(90,170,255,0)");
-  brainCtx.beginPath(); brainCtx.arc(cx, cy, coreR * pulse, 0, 7); brainCtx.fillStyle = core; brainCtx.fill();
-  // Novas zwei Augen im Kern
-  drawBrainEyes(cx, cy, coreR, ts);
+  brainCtx.restore();
 }
 
-// Zwei leuchtende Augen (wie Novas Gesicht) im Kern – blinzeln ab und zu
-function drawBrainEyes(cx, cy, coreR, ts) {
-  const ew = coreR * 0.26, eh = coreR * 0.62, gap = coreR * 0.42;
-  const blink = (ts % 5) > 4.86 ? 0.12 : 1;   // kurzes Blinzeln alle 5 s
-  brainCtx.save();
-  brainCtx.shadowColor = "rgba(127,232,255,0.9)"; brainCtx.shadowBlur = 16;
-  brainCtx.fillStyle = "rgba(210,245,255,0.95)";
+// Der Kern: kleine Iris-Ringe + sanftes Glühen; die Augen werden erst beim Reinzoomen sichtbar
+function drawNexusCore(cx, cy, R, ts, zoom) {
+  const coreR = R * 0.12;
+  brainCtx.strokeStyle = `rgba(${NX_CY},0.6)`; brainCtx.lineWidth = 1.4;
+  brainCtx.beginPath(); brainCtx.arc(cx, cy, coreR, 0, 7); brainCtx.stroke();
+  brainCtx.strokeStyle = `rgba(${NX_CY},0.3)`; brainCtx.lineWidth = 1;
+  brainCtx.beginPath(); brainCtx.arc(cx, cy, coreR * 1.5, 0, 7); brainCtx.stroke();
+  const g = brainCtx.createRadialGradient(cx, cy, 0, cx, cy, coreR);
+  g.addColorStop(0, "rgba(190,240,255,0.5)"); g.addColorStop(1, "rgba(120,200,255,0)");
+  brainCtx.beginPath(); brainCtx.arc(cx, cy, coreR, 0, 7); brainCtx.fillStyle = g; brainCtx.fill();
+  // Augen nur beim Reinzoomen (ab Zoom ~1.5, voll bei ~2.2)
+  const eyeA = Math.max(0, Math.min(1, (zoom - 1.5) / 0.7));
+  if (eyeA > 0.02) drawNexusEyes(cx, cy, coreR, ts, eyeA);
+}
+
+// Zwei Augen im Kern: abgerundete RECHTECKE (keine langgezogenen Kreise), klein, blinzeln ab und zu
+function drawNexusEyes(cx, cy, coreR, ts, alpha) {
+  const ew = coreR * 0.4, eh = coreR * 0.82, gap = coreR * 0.5, rC = ew * 0.34;
+  const blink = (ts % 5) > 4.85 ? 0.12 : 1;
+  brainCtx.save(); brainCtx.globalAlpha = alpha;
+  brainCtx.shadowColor = "rgba(127,232,255,0.9)"; brainCtx.shadowBlur = 14; brainCtx.fillStyle = "rgba(215,246,255,0.96)";
   for (const s of [-1, 1]) {
     const ex = cx + s * gap, ht = eh * blink;
-    const rx = ew / 2, ry = ht / 2;
     brainCtx.beginPath();
-    if (brainCtx.roundRect) { brainCtx.roundRect(ex - rx, cy - ry, ew, ht, rx); }
-    else { brainCtx.ellipse(ex, cy, rx, ry, 0, 0, 7); }
+    if (brainCtx.roundRect) brainCtx.roundRect(ex - ew / 2, cy - ht / 2, ew, ht, rC);
+    else brainCtx.rect(ex - ew / 2, cy - ht / 2, ew, ht);
     brainCtx.fill();
   }
   brainCtx.restore();
