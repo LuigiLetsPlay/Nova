@@ -5,7 +5,7 @@ use serde::Serialize;
 use serde_json::{json, Value};
 use std::sync::Arc;
 
-pub const CARD_TYPES: [&str; 9] = [
+pub const CARD_TYPES: [&str; 10] = [
     "notiz",
     "liste",
     "kalender",
@@ -15,6 +15,7 @@ pub const CARD_TYPES: [&str; 9] = [
     "link",
     "boerse",
     "welt",
+    "wetter",
 ];
 
 #[derive(Debug, Clone, Default, Serialize, PartialEq)]
@@ -76,9 +77,10 @@ impl Plugin for DisplayPlugin {
                  vorlesen will (Zahlen, Code, Adressen), einen Ort auf der Karte, einen Link, das Gedächtnis, oder \
                  ein großes Markt-Cockpit (typ boerse; in „text“ optional die Wunschkurse wie „Tesla, Bitcoin, DAX“) \
                  mit lebendigen Charts, oder das Welt-Netz (typ welt; in „text“ optional ein News-Thema) – ein \
-                 drehender Globus mit den aktuellen Nachrichten und wo auf der Welt sie passieren. boerse und welt \
-                 öffnen sich als Vollbild; du selbst trittst dabei kurz beiseite. Zum Schließen: karte_entfernen mit \
-                 id \"boerse\" bzw. \"welt\". \
+                 drehender Globus mit den aktuellen Nachrichten und wo auf der Welt sie passieren. Für das Wetter (typ \
+                 wetter) zoomt der Globus nach Südtirol und zeigt die Vorschau – nutze das, wenn er nach dem Wetter fragt. \
+                 boerse, welt und wetter öffnen sich als Vollbild; du selbst trittst dabei kurz beiseite. Zum Schließen: \
+                 karte_entfernen mit id \"boerse\", \"welt\" bzw. \"wetter\". \
                  Sag dabei nur kurz, was du zeigst – lies den Inhalt nicht komplett vor.",
                 json!({
                     "typ": {"type": "string", "enum": CARD_TYPES},

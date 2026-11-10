@@ -774,9 +774,10 @@ listen("nova-board", (e) => {
     // Börse und Welt-Netz öffnen das große Vollbild-Cockpit statt einer kleinen Karte
     if (ev.type === "boerse") openCockpit("markt", ev.text || "");
     else if (ev.type === "welt") openCockpit("welt", ev.text || "");
+    else if (ev.type === "wetter") openCockpit("welt", "wetter");
     else showCard(ev);
   } else if (ev.action === "remove") {
-    if (ev.id === "boerse" || ev.id === "welt") closeCockpit(); else removeCard(ev.id);
+    if (ev.id === "boerse" || ev.id === "welt" || ev.id === "wetter") closeCockpit(); else removeCard(ev.id);
   } else if (ev.action === "clear") { closeCockpit(); clearBoard(); }
 });
 
@@ -800,12 +801,14 @@ const HOME = { lat: 51.2, lon: 10.4 }; // Deutschland = Ausgangspunkt der Signal
 function openCockpit(mode, arg) {
   ckMode = mode === "markt" ? "markt" : "welt";
   ckArg = arg || "";
+  ckWeatherMode = ckMode === "welt" && /wetter|weather|südtirol|suedtirol/i.test(ckArg);
+  if (ckWeatherMode) ckArg = "";
   app.classList.add("cockpit-open");
   ckEl.classList.add("open");
   ckEl.setAttribute("aria-hidden", "false");
   setState("idle");
   [...document.querySelectorAll(".ck-tab")].forEach((b) => b.classList.toggle("on", b.dataset.mode === ckMode));
-  ckLabel.textContent = ckMode === "markt" ? "AKTIEN // MÄRKTE" : "SATELLIT // WELT‑NETZ";
+  ckLabel.textContent = ckMode === "markt" ? "AKTIEN // MÄRKTE" : ckWeatherMode ? "WETTER // SÜDTIROL" : "SATELLIT // WELT‑NETZ";
   ckSeriesFor = ""; ckActive = -1; ckTargetRot = null;
   const markt = ckMode === "markt";
   ckCanvas.hidden = markt; ckFocusEl.hidden = markt; ckGrid.hidden = !markt;
@@ -843,7 +846,10 @@ window.addEventListener("resize", () => { if (ckEl.classList.contains("open")) s
 
 async function loadCkData() {
   try {
-    if (ckMode === "welt") {
+    if (ckMode === "welt" && ckWeatherMode) {
+      try { ckWetter = await invoke("wetter"); } catch {}
+      renderWetterSide(); setFocus(-1); $("#ck-focus").classList.remove("show");
+    } else if (ckMode === "welt") {
       ckNews = await invoke("welt_news", { thema: ckArg || null }) || [];
       renderNewsSide();
     } else {
@@ -851,7 +857,6 @@ async function loadCkData() {
       ckQuotes = ckRaster.map((v) => ({ label: v.label, preis: v.preis, vortag: v.vortag, waehrung: v.waehrung, prozent: v.prozent }));
       renderMarktGrid();
       renderMarktSide();
-      try { ckWetter = await invoke("wetter"); renderMarktSide(); } catch {}
     }
   } catch {}
 }
@@ -914,26 +919,30 @@ function renderMarktSide() {
     mv.append(r);
   });
   ckSide.append(mv);
-  // Wetter Südtirol
-  if (ckWetter) {
-    ckSide.append(el("h5", "", "Wetter · " + (ckWetter.ort || "Südtirol")));
-    const wx = el("div", "wx");
-    const now = el("div", "wx-now");
-    now.append(el("span", "wx-ico", WX_ICON(ckWetter.code)));
-    now.append(el("span", "wx-temp", `${Math.round(ckWetter.temp)}°`));
-    now.append(el("span", "wx-txt", ckWetter.text || ""));
-    wx.append(now);
-    const days = el("div", "wx-days");
-    (ckWetter.tage || []).slice(0, 4).forEach((d, i) => {
-      const c = el("div", "wx-day");
-      c.append(el("span", "wx-dn", i === 0 ? "Heute" : WDAY(d.tag)));
-      c.append(el("span", "wx-di", WX_ICON(d.code)));
-      c.append(el("span", "wx-dt", `${Math.round(d.max)}° / ${Math.round(d.min)}°`));
-      days.append(c);
-    });
-    wx.append(days);
-    ckSide.append(wx);
-  }
+}
+
+// Wetter-Ansicht im Welt-Netz (Globus zoomt nach Südtirol) – von Nova per Sprache ausgelöst
+function renderWetterSide() {
+  ckSide.className = "ck-side welt";
+  ckSide.innerHTML = "";
+  if (!ckWetter) { ckSide.append(el("h5", "", "Wetter wird geladen …")); return; }
+  const card = el("div", "wx-card");
+  card.append(el("div", "wx-ort", (ckWetter.ort || "Südtirol")));
+  const now = el("div", "wx-now");
+  now.append(el("span", "wx-ico", WX_ICON(ckWetter.code)));
+  now.append(el("span", "wx-temp", `${Math.round(ckWetter.temp)}°`));
+  now.append(el("span", "wx-txt", ckWetter.text || ""));
+  card.append(now);
+  const days = el("div", "wx-days");
+  (ckWetter.tage || []).slice(0, 4).forEach((d, i) => {
+    const c = el("div", "wx-day");
+    c.append(el("span", "wx-dn", i === 0 ? "Heute" : WDAY(d.tag)));
+    c.append(el("span", "wx-di", WX_ICON(d.code)));
+    c.append(el("span", "wx-dt", `${Math.round(d.max)}° / ${Math.round(d.min)}°`));
+    days.append(c);
+  });
+  card.append(days);
+  ckSide.append(card);
 }
 
 const WX_ICON = (c) => c === 0 ? "☀️" : c <= 2 ? "🌤️" : c === 3 ? "☁️" : (c === 45 || c === 48) ? "🌫️" : (c >= 51 && c <= 67) ? "🌧️" : (c >= 71 && c <= 86) ? "🌨️" : (c >= 95) ? "⛈️" : "🌡️";
@@ -1024,6 +1033,9 @@ const CK_ROLL = -0.22;            // diagonale Neigung
 const CK_FIX_ROT = -12 * Math.PI / 180;  // feste Ausrichtung: Europa/Afrika vorne
 const CK_FIX_TILT = 0.5;          // feste Kippung (Nordhalbkugel leicht nach vorn)
 let ckFocusAt = 0;                // wann als Nächstes der Brennpunkt (nur Label/Marker) wechselt
+let ckZoom = 1;                   // sanfter Zoom in den aktiven Kontinent
+let ckWeatherMode = false;        // Welt-Netz zeigt Wetter (zoomt nach Südtirol)
+const SUEDTIROL = { lat: 46.5, lon: 11.35, region: "Südtirol" };
 
 function ckLoop() {
   ckRAF = requestAnimationFrame(ckLoop);
@@ -1054,17 +1066,33 @@ function drawGlobe(w, h) {
   const now = performance.now(), ts = now / 1000;
   const geo = ckNews.map((n, i) => ({ n, i })).filter((o) => o.n.verortet);
   // Globus steht FEST – nur der Brennpunkt (Label + Marker) wechselt, die Kugel dreht sich nicht.
-  if (geo.length) {
+  if (!ckWeatherMode && geo.length) {
     if (ckActive < 0 || now > ckFocusAt) {
       ckFocusAt = now + 5000;
       const cur = geo.findIndex((o) => o.i === ckActive);
       ckActive = geo[(cur + 1) % geo.length].i; highlightNews();
     }
   }
-  if (ckActive !== ckFocusShown) { setFocus(ckActive); ckFocusShown = ckActive; }
+  if (!ckWeatherMode && ckActive !== ckFocusShown) { setFocus(ckActive); ckFocusShown = ckActive; }
   // feste Ausrichtung + Diagonale
   const proj = (p) => ({ x: cx + p.x * R, y: cy - p.y * R, front: p.z > 0 });
   const pt = (lat, lon) => proj(rotZ(rotX(rotY(latlon3(lat, lon), CK_FIX_ROT), CK_FIX_TILT), CK_ROLL));
+
+  // Zoom in den aktiven Kontinent (Wetter → Südtirol): sanft rein, halten, wieder raus
+  const fN = ckWeatherMode ? SUEDTIROL : (ckNews[ckActive] && ckNews[ckActive].verortet ? ckNews[ckActive] : null);
+  const fP = fN ? pt(fN.lat, fN.lon) : null;
+  let zTarget = 1;
+  if (fP && fP.front) {
+    if (ckWeatherMode) zTarget = 2.3;
+    else {
+      const into = (now - (ckFocusAt - 5000)) / 5000; // 0..1 im Brennpunkt-Fenster
+      zTarget = into < 0.72 ? 1.7 : 1.0;               // reinzoomen, kurz vor Wechsel wieder raus
+    }
+  }
+  ckZoom += (zTarget - ckZoom) * 0.04;
+  const zc = fP && fP.front ? fP : { x: cx, y: cy };
+  ckCtx.save();
+  if (ckZoom > 1.01) { ckCtx.translate(zc.x, zc.y); ckCtx.scale(ckZoom, ckZoom); ckCtx.translate(-zc.x, -zc.y); }
 
   // Atmosphäre: warmer Außen-Schein + zarter Rand
   const halo = ckCtx.createRadialGradient(cx, cy, R * 0.9, cx, cy, R * 1.22);
@@ -1077,23 +1105,34 @@ function drawGlobe(w, h) {
   const oc = ckCtx.createRadialGradient(cx - R * 0.35, cy - R * 0.4, R * 0.15, cx, cy, R * 1.05);
   oc.addColorStop(0, "rgba(22,48,70,1)"); oc.addColorStop(0.6, "rgba(9,22,36,1)"); oc.addColorStop(1, "rgba(3,8,14,1)");
   ckCtx.beginPath(); ckCtx.arc(cx, cy, R, 0, 7); ckCtx.fillStyle = oc; ckCtx.fill();
-  // Kontinente mit Grenzen (echte Geometrie)
+  // Kontinente: echt EXTRUDIERT – sie stehen als 3D-Platten aus der Kugel heraus
   if (window.WORLD) {
-    ckCtx.lineWidth = 0.7; ckCtx.lineJoin = "round";
+    ckCtx.lineJoin = "round";
+    const EX = 7; // Höhe der Extrusion in px (nach oben-links = zum Licht)
+    const path = (run) => { ckCtx.beginPath(); ckCtx.moveTo(run[0].x, run[0].y); for (let k = 1; k < run.length; k++) ckCtx.lineTo(run[k].x, run[k].y); ckCtx.closePath(); };
     for (const ring of window.WORLD) {
       let run = [];
       const flush = () => {
         if (run.length >= 2) {
-          ckCtx.beginPath(); ckCtx.moveTo(run[0].x, run[0].y);
-          for (let k = 1; k < run.length; k++) ckCtx.lineTo(run[k].x, run[k].y);
+          // 1) Schlagschatten der angehobenen Platte (unten-rechts)
+          ckCtx.save(); ckCtx.shadowColor = "rgba(0,0,0,0.55)"; ckCtx.shadowBlur = 10; ckCtx.shadowOffsetX = 4; ckCtx.shadowOffsetY = 6;
+          path(run); ckCtx.fillStyle = "rgba(10,20,32,0.9)"; ckCtx.fill(); ckCtx.restore();
+          // 2) Seitenwände: dunkle Flächen zwischen Boden (run) und angehobener Deckfläche (run - EX nach oben-links)
+          const top = run.map((p) => ({ x: p.x - EX * 0.5, y: p.y - EX }));
+          ckCtx.fillStyle = "rgba(26,46,64,0.95)";
+          for (let k = 0; k < run.length - 1; k++) {
+            ckCtx.beginPath();
+            ckCtx.moveTo(run[k].x, run[k].y); ckCtx.lineTo(run[k + 1].x, run[k + 1].y);
+            ckCtx.lineTo(top[k + 1].x, top[k + 1].y); ckCtx.lineTo(top[k].x, top[k].y);
+            ckCtx.closePath(); ckCtx.fill();
+          }
+          // 3) Deckfläche oben (heller) + Ränder
+          ckCtx.beginPath(); ckCtx.moveTo(top[0].x, top[0].y);
+          for (let k = 1; k < top.length; k++) ckCtx.lineTo(top[k].x, top[k].y);
           ckCtx.closePath();
-          // kräftiger Schlagschatten nach unten-rechts → Kontinent steht deutlich hervor
-          ckCtx.save(); ckCtx.shadowColor = "rgba(0,0,0,0.7)"; ckCtx.shadowBlur = 13; ckCtx.shadowOffsetX = 3.5; ckCtx.shadowOffsetY = 5;
-          ckCtx.fillStyle = "rgba(60,99,128,0.86)"; ckCtx.fill(); ckCtx.restore();
-          // dicker dunkler Rand (Tiefe) + heller Grat an der Lichtkante → wirkt erhaben
-          ckCtx.lineJoin = "round";
-          ckCtx.strokeStyle = "rgba(6,14,24,0.6)"; ckCtx.lineWidth = 3.4; ckCtx.stroke();
-          ckCtx.strokeStyle = "rgba(196,238,255,0.9)"; ckCtx.lineWidth = 1.6; ckCtx.stroke();
+          ckCtx.fillStyle = "rgba(74,114,142,0.95)"; ckCtx.fill();
+          ckCtx.strokeStyle = "rgba(10,20,32,0.7)"; ckCtx.lineWidth = 2; ckCtx.stroke();          // tiefer Rand
+          ckCtx.strokeStyle = "rgba(205,240,255,0.85)"; ckCtx.lineWidth = 1.1; ckCtx.stroke();     // Lichtgrat
         }
         run = [];
       };
@@ -1148,41 +1187,50 @@ function drawGlobe(w, h) {
       if (alpha <= 0.02) return;
       const steps = Math.max(2, Math.round(26 * draw));
       const kon = e.o.n.konflikt;
-      const base = kon ? "255,120,90" : "255,210,115";
-      // Glow-Unterlage
+      const base = kon ? "230,110,85" : "225,185,110";
+      // weicher, MATTER Schein (leuchtet, glänzt aber nicht)
       ckCtx.beginPath();
       for (let s = 0; s <= steps; s++) { const b = bezier(p, c, aP, (s / steps) * draw); s ? ckCtx.lineTo(b.x, b.y) : ckCtx.moveTo(b.x, b.y); }
-      ckCtx.strokeStyle = `rgba(${base},${0.16 * alpha})`; ckCtx.lineWidth = 9; ckCtx.lineCap = "round"; ckCtx.lineJoin = "round"; ckCtx.stroke();
-      // kräftige Linie
+      ckCtx.strokeStyle = `rgba(${base},${0.1 * alpha})`; ckCtx.lineWidth = 7; ckCtx.lineCap = "round"; ckCtx.lineJoin = "round"; ckCtx.stroke();
+      // Linie selbst
       ckCtx.beginPath();
       for (let s = 0; s <= steps; s++) { const b = bezier(p, c, aP, (s / steps) * draw); s ? ckCtx.lineTo(b.x, b.y) : ckCtx.moveTo(b.x, b.y); }
-      ckCtx.strokeStyle = `rgba(${base},${0.75 * alpha})`; ckCtx.lineWidth = 3.4; ckCtx.stroke();
-      // heller Kopf an der Spitze der wachsenden Linie
+      ckCtx.strokeStyle = `rgba(${base},${0.6 * alpha})`; ckCtx.lineWidth = 2.6; ckCtx.stroke();
+      // dezenter Kopf (kein greller Punkt)
       const tip = bezier(p, c, aP, draw);
-      ckCtx.beginPath(); ckCtx.arc(tip.x, tip.y, 4, 0, 7); ckCtx.fillStyle = `rgba(255,245,210,${alpha})`; ckCtx.fill();
+      ckCtx.beginPath(); ckCtx.arc(tip.x, tip.y, 2.4, 0, 7); ckCtx.fillStyle = `rgba(${base},${0.8 * alpha})`; ckCtx.fill();
     });
   }
-  // Marker an jedem verorteten Punkt – flach auf der Kugel, sauber (keine Stäbe)
+  // Marker: kleine 3D-Edelstein-/Pin-Markierung (keine leuchtenden Punkte), matt
   geo.forEach((o) => {
     const p = pt(o.n.lat, o.n.lon);
     if (!p.front) return;
     const active = o.i === ckActive;
     const kon = o.n.konflikt;
-    const col = kon ? "#ff7a5a" : active ? "#ffd36b" : "#ffb45a";
-    const pulse = 0.5 + 0.5 * Math.sin(ts * 3 + o.i);
-    // weicher Halo
-    ckCtx.beginPath(); ckCtx.arc(p.x, p.y, (active ? 11 : 7) + pulse * 3, 0, 7);
-    ckCtx.fillStyle = (kon ? "rgba(255,110,80," : active ? "rgba(255,211,107," : "rgba(255,180,90,") + (0.14 + pulse * 0.1) + ")"; ckCtx.fill();
-    // Kern
-    ckCtx.beginPath(); ckCtx.arc(p.x, p.y, active ? 5 : 3.6, 0, 7); ckCtx.fillStyle = col; ckCtx.fill();
-    ckCtx.beginPath(); ckCtx.arc(p.x - 1, p.y - 1, active ? 1.8 : 1.2, 0, 7); ckCtx.fillStyle = "rgba(255,255,255,0.85)"; ckCtx.fill();
-    // Puls-Ring beim aktiven / bei Krisenzonen
+    const pulse = active ? 1 + 0.06 * Math.sin(ts * 3 + o.i) : 1;
+    const hgt = (kon ? 15 : active ? 16 : 11) * pulse, wdt = (active ? 6 : 4.6);
+    const lit = kon ? "#ff8a68" : active ? "#ffd36b" : "#f0b067";   // beleuchtete Seite
+    const drk = kon ? "#b84a34" : active ? "#b88528" : "#9a6a34";   // Schattenseite
+    const apX = p.x, apY = p.y - hgt;        // Spitze oben
+    const mY = p.y - hgt * 0.52;             // Mitte (breiteste Stelle)
+    // Fußschatten auf der Oberfläche
+    ckCtx.beginPath(); ckCtx.ellipse(p.x, p.y, wdt * 0.9, 2.2, 0, 0, 7); ckCtx.fillStyle = "rgba(0,0,0,0.4)"; ckCtx.fill();
+    // linke (helle) Facette
+    ckCtx.beginPath(); ckCtx.moveTo(apX, apY); ckCtx.lineTo(p.x - wdt, mY); ckCtx.lineTo(p.x, p.y); ckCtx.closePath();
+    ckCtx.fillStyle = lit; ckCtx.fill();
+    // rechte (dunkle) Facette
+    ckCtx.beginPath(); ckCtx.moveTo(apX, apY); ckCtx.lineTo(p.x + wdt, mY); ckCtx.lineTo(p.x, p.y); ckCtx.closePath();
+    ckCtx.fillStyle = drk; ckCtx.fill();
+    // Kante
+    ckCtx.beginPath(); ckCtx.moveTo(apX, apY); ckCtx.lineTo(p.x, p.y); ckCtx.strokeStyle = "rgba(255,255,255,0.25)"; ckCtx.lineWidth = 0.8; ckCtx.stroke();
+    // matter Puls-Ring am Fuß beim aktiven / bei Krisenzonen (dezent)
     if (active || kon) {
-      const rr = (active ? 7 : 6) + ((ts * (kon ? 22 : 18)) % (kon ? 26 : 22));
-      ckCtx.beginPath(); ckCtx.arc(p.x, p.y, rr, 0, 7);
-      ckCtx.strokeStyle = (kon ? "rgba(255,110,80," : "rgba(255,211,107,") + Math.max(0, 0.6 - rr / 40) + ")"; ckCtx.lineWidth = 1.6; ckCtx.stroke();
+      const rr = 5 + ((ts * (kon ? 20 : 15)) % (kon ? 24 : 20));
+      ckCtx.beginPath(); ckCtx.ellipse(p.x, p.y, rr, rr * 0.4, 0, 0, 7);
+      ckCtx.strokeStyle = (kon ? "rgba(255,120,90," : "rgba(255,205,110,") + Math.max(0, 0.42 - rr / 60) + ")"; ckCtx.lineWidth = 1.4; ckCtx.stroke();
     }
   });
+  ckCtx.restore(); // Zoom-Transform beenden
 }
 
 function drawMarket(w, h) {
