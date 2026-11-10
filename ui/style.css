@@ -261,14 +261,7 @@ body.compact .settings { width: 100%; }
 .ck-top { display: flex; align-items: center; gap: 16px; padding: 16px 22px; border-bottom: 1px solid rgba(127, 232, 255, 0.1); }
 .ck-title { display: flex; align-items: center; gap: 10px; font-size: 12px; letter-spacing: 0.3em; text-transform: uppercase; color: var(--accent); font-weight: 600; }
 .ck-dot { width: 8px; height: 8px; border-radius: 50%; background: #6bffb0; box-shadow: 0 0 10px #6bffb0; animation: live-pulse 1.8s ease-in-out infinite; }
-.ck-tabs { display: flex; gap: 6px; margin-left: auto; }
-.ck-tab {
-  background: transparent; border: 1px solid var(--line); color: var(--muted); border-radius: 999px;
-  padding: 7px 16px; cursor: pointer; font-size: 13px; transition: 0.2s;
-}
-.ck-tab:hover { color: var(--text); border-color: var(--faint); }
-.ck-tab.on { background: rgba(127, 232, 255, 0.12); border-color: rgba(127, 232, 255, 0.5); color: var(--accent); }
-#ck-close { color: var(--faint); }
+#ck-close { color: var(--faint); margin-left: auto; }
 #ck-close:hover { color: var(--text); background: var(--surface-2); }
 
 .ck-body { flex: 1; position: relative; display: flex; min-height: 0; }
@@ -371,6 +364,22 @@ body.compact .settings { width: 100%; }
 .wx-card .wx-now { margin-bottom: 16px; }
 .wx-card .wx-now .wx-ico { font-size: 34px; }
 .wx-card .wx-now .wx-temp { font-size: 38px; font-weight: 700; }
+
+/* Wetter DIREKT auf der Karte: schwebendes Panel unten mittig über dem gezoomten Südtirol */
+.ck-wx {
+  position: absolute; left: 50%; bottom: 34px; transform: translateX(-50%); z-index: 3;
+  min-width: 300px; max-width: 440px; pointer-events: none;
+  background: rgba(10,16,23,0.74); border: 1px solid rgba(127,232,255,0.18); border-radius: 18px;
+  padding: 16px 20px 14px; backdrop-filter: blur(12px);
+  box-shadow: 0 16px 44px rgba(0,0,0,0.5); animation: pop-up 0.5s var(--ease) both;
+}
+.ck-wx[hidden] { display: none; }
+.ck-wx .wx-ort { font-size: 11px; letter-spacing: 0.22em; text-transform: uppercase; color: #ffcf5b; margin-bottom: 10px; text-align: center; }
+.ck-wx .wx-now { display: flex; align-items: center; justify-content: center; gap: 12px; margin-bottom: 14px; }
+.ck-wx .wx-now .wx-ico { font-size: 40px; }
+.ck-wx .wx-now .wx-temp { font-size: 44px; font-weight: 700; line-height: 1; }
+.ck-wx .wx-now .wx-txt { font-size: 13px; color: var(--faint); }
+@keyframes pop-up { from { opacity: 0; transform: translate(-50%, 18px); } to { opacity: 1; transform: translate(-50%, 0); } }
 
 @media (max-width: 760px) { .ck-side { width: 100%; position: absolute; right: 0; top: 0; bottom: 0; width: min(280px, 80%); } .ck-grid { grid-template-columns: 1fr; } }
 

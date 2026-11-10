@@ -807,11 +807,15 @@ function openCockpit(mode, arg) {
   ckEl.classList.add("open");
   ckEl.setAttribute("aria-hidden", "false");
   setState("idle");
-  [...document.querySelectorAll(".ck-tab")].forEach((b) => b.classList.toggle("on", b.dataset.mode === ckMode));
   ckLabel.textContent = ckMode === "markt" ? "AKTIEN // MÄRKTE" : ckWeatherMode ? "WETTER // SÜDTIROL" : "SATELLIT // WELT‑NETZ";
   ckSeriesFor = ""; ckActive = -1; ckTargetRot = null;
   const markt = ckMode === "markt";
   ckCanvas.hidden = markt; ckFocusEl.hidden = markt; ckGrid.hidden = !markt;
+  // Wetter wird direkt auf der Karte gezeigt (Overlay), die Seitenleiste bleibt dann leer
+  const wx = $("#ck-wx"); if (wx) wx.hidden = !ckWeatherMode;
+  ckSide.hidden = ckWeatherMode;
+  // Wetter: direkt reinzoomen – schon vorgezoomt starten, der Rest läuft weich nach
+  ckZoom = ckWeatherMode ? 1.9 : 1;
   if (markt && ckRAF) { cancelAnimationFrame(ckRAF); ckRAF = null; }
   sizeCk();
   loadCkData();
@@ -832,7 +836,6 @@ function closeCockpit() {
 
 $("#ck-close").onclick = closeCockpit;
 document.addEventListener("keydown", (e) => { if (e.key === "Escape" && ckEl.classList.contains("open")) closeCockpit(); });
-[...document.querySelectorAll(".ck-tab")].forEach((b) => (b.onclick = () => openCockpit(b.dataset.mode, ckArg)));
 
 function sizeCk() {
   const r = ckCanvas.getBoundingClientRect();
@@ -848,7 +851,7 @@ async function loadCkData() {
   try {
     if (ckMode === "welt" && ckWeatherMode) {
       try { ckWetter = await invoke("wetter"); } catch {}
-      renderWetterSide(); setFocus(-1); $("#ck-focus").classList.remove("show");
+      renderWetterMap(); setFocus(-1); $("#ck-focus").classList.remove("show");
     } else if (ckMode === "welt") {
       ckNews = await invoke("welt_news", { thema: ckArg || null }) || [];
       renderNewsSide();
@@ -922,17 +925,18 @@ function renderMarktSide() {
 }
 
 // Wetter-Ansicht im Welt-Netz (Globus zoomt nach Südtirol) – von Nova per Sprache ausgelöst
-function renderWetterSide() {
-  ckSide.className = "ck-side welt";
-  ckSide.innerHTML = "";
-  if (!ckWetter) { ckSide.append(el("h5", "", "Wetter wird geladen …")); return; }
-  const card = el("div", "wx-card");
-  card.append(el("div", "wx-ort", (ckWetter.ort || "Südtirol")));
+// Wetter direkt auf der Karte: schwebendes Glas-Panel über dem gezoomten Südtirol
+function renderWetterMap() {
+  const wx = $("#ck-wx");
+  if (!wx) return;
+  wx.innerHTML = "";
+  if (!ckWetter) { wx.append(el("div", "wx-ort", "Wetter wird geladen …")); return; }
+  wx.append(el("div", "wx-ort", (ckWetter.ort || "Südtirol")));
   const now = el("div", "wx-now");
   now.append(el("span", "wx-ico", WX_ICON(ckWetter.code)));
   now.append(el("span", "wx-temp", `${Math.round(ckWetter.temp)}°`));
   now.append(el("span", "wx-txt", ckWetter.text || ""));
-  card.append(now);
+  wx.append(now);
   const days = el("div", "wx-days");
   (ckWetter.tage || []).slice(0, 4).forEach((d, i) => {
     const c = el("div", "wx-day");
@@ -941,8 +945,7 @@ function renderWetterSide() {
     c.append(el("span", "wx-dt", `${Math.round(d.max)}° / ${Math.round(d.min)}°`));
     days.append(c);
   });
-  card.append(days);
-  ckSide.append(card);
+  wx.append(days);
 }
 
 const WX_ICON = (c) => c === 0 ? "☀️" : c <= 2 ? "🌤️" : c === 3 ? "☁️" : (c === 45 || c === 48) ? "🌫️" : (c >= 51 && c <= 67) ? "🌧️" : (c >= 71 && c <= 86) ? "🌨️" : (c >= 95) ? "⛈️" : "🌡️";
@@ -1064,7 +1067,7 @@ function setFocus(i) {
 function drawGlobe(w, h) {
   const cx = w * 0.48, cy = h * 0.5, R = Math.min(w, h) * 0.80;
   const now = performance.now(), ts = now / 1000;
-  const geo = ckNews.map((n, i) => ({ n, i })).filter((o) => o.n.verortet);
+  const geo = ckWeatherMode ? [] : ckNews.map((n, i) => ({ n, i })).filter((o) => o.n.verortet);
   // Globus steht FEST – nur der Brennpunkt (Label + Marker) wechselt, die Kugel dreht sich nicht.
   if (!ckWeatherMode && geo.length) {
     if (ckActive < 0 || now > ckFocusAt) {
@@ -1089,7 +1092,7 @@ function drawGlobe(w, h) {
       zTarget = into < 0.72 ? 1.7 : 1.0;               // reinzoomen, kurz vor Wechsel wieder raus
     }
   }
-  ckZoom += (zTarget - ckZoom) * 0.04;
+  ckZoom += (zTarget - ckZoom) * (ckWeatherMode ? 0.1 : 0.04);
   const zc = fP && fP.front ? fP : { x: cx, y: cy };
   ckCtx.save();
   if (ckZoom > 1.01) { ckCtx.translate(zc.x, zc.y); ckCtx.scale(ckZoom, ckZoom); ckCtx.translate(-zc.x, -zc.y); }
@@ -1230,6 +1233,20 @@ function drawGlobe(w, h) {
       ckCtx.strokeStyle = (kon ? "rgba(255,120,90," : "rgba(255,205,110,") + Math.max(0, 0.42 - rr / 60) + ")"; ckCtx.lineWidth = 1.4; ckCtx.stroke();
     }
   });
+  // Wetter: ein Pin direkt auf Südtirol setzen (keine News-Marker in diesem Modus)
+  if (ckWeatherMode) {
+    const p = pt(SUEDTIROL.lat, SUEDTIROL.lon);
+    if (p.front) {
+      const ts2 = ts, hgt = 18 + 0.8 * Math.sin(ts2 * 3), wdt = 6;
+      const apX = p.x, apY = p.y - hgt, mY = p.y - hgt * 0.52;
+      ckCtx.beginPath(); ckCtx.ellipse(p.x, p.y, wdt * 0.9, 2.4, 0, 0, 7); ckCtx.fillStyle = "rgba(0,0,0,0.42)"; ckCtx.fill();
+      ckCtx.beginPath(); ckCtx.moveTo(apX, apY); ckCtx.lineTo(p.x - wdt, mY); ckCtx.lineTo(p.x, p.y); ckCtx.closePath(); ckCtx.fillStyle = "#ffd36b"; ckCtx.fill();
+      ckCtx.beginPath(); ckCtx.moveTo(apX, apY); ckCtx.lineTo(p.x + wdt, mY); ckCtx.lineTo(p.x, p.y); ckCtx.closePath(); ckCtx.fillStyle = "#b88528"; ckCtx.fill();
+      const rr = 5 + ((ts2 * 15) % 20);
+      ckCtx.beginPath(); ckCtx.ellipse(p.x, p.y, rr, rr * 0.4, 0, 0, 7);
+      ckCtx.strokeStyle = "rgba(255,205,110," + Math.max(0, 0.42 - rr / 60) + ")"; ckCtx.lineWidth = 1.4; ckCtx.stroke();
+    }
+  }
   ckCtx.restore(); // Zoom-Transform beenden
 }
 
