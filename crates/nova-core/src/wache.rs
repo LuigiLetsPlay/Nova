@@ -633,7 +633,8 @@ pub const AUSSEN: [&str; 13] = [
 
 /// Werkzeuge, die etwas nach draußen schicken, Geld/Daten kosten oder den PC verändern. Sie sind gesperrt,
 /// solange ein verdächtiger Text im Gespräch ist oder die Sicherheitssperre an ist.
-pub const HEIKEL: [&str; 26] = [
+pub const HEIKEL: [&str; 27] = [
+    "desktop_bedienen",
     "email_senden",
     "stream_chat_schreiben",
     "handy_steuern",

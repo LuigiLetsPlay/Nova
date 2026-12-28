@@ -5,6 +5,7 @@ pub mod angesprochen;
 pub mod brain;
 pub mod calendar;
 pub mod computer;
+pub mod dateien;
 pub mod db;
 pub mod freellm;
 pub mod freistimme;

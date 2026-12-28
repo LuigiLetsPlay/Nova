@@ -5,6 +5,7 @@ mod audio;
 mod computer;
 mod desktop;
 mod hintergrund;
+mod laufwerk;
 mod leerlauf;
 mod pcsetup;
 mod schnell;
@@ -938,6 +939,8 @@ fn main() {
             registry.register(Arc::new(nova_core::tools::auftraege::AuftraegePlugin { memory: memory.clone() }))?;
             registry.register(Arc::new(schnell::SchnellPlugin { settings: settings.clone() }))?;
             schnell::vorwaermen();
+            // Programme im Hintergrund lesen und bedienen (Bedienbaum statt Maus) + Spotify in einem Schritt
+            registry.register(schnell::desktop_plugin(&data_dir))?;
             registry.register(Arc::new(nova_core::tools::ki::KiPlugin::new(settings.clone())))?;
             registry.register(Arc::new(nova_core::tools::internet::InternetPlugin::new(Arc::new(skills::PowerShell))))?;
             registry.register(Arc::new(nova_core::tools::anleitungen::AnleitungenPlugin::new(
@@ -1198,6 +1201,11 @@ fn main() {
             schnell::log_ereignis,
             schnell::ki_protokoll,
             schnell::schnellbefehl,
+            schnell::musik_direkt,
+            laufwerk::laufwerke,
+            laufwerk::laufwerk_inhalt,
+            laufwerk::ordner_groessen,
+            laufwerk::in_papierkorb,
             stand::brain_overview,
             stand::ki_nutzung,
             stand::stimmen_stand,

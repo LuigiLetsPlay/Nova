@@ -292,3 +292,50 @@ mod tests {
         assert!(oeffnen(&apps, "").is_err());
     }
 }
+
+// ---------- Programme im Hintergrund bedienen (agent-desktop) ----------
+
+#[cfg(windows)]
+const AGENT_DESKTOP: &[u8] = include_bytes!("../werkzeuge/agent-desktop.exe");
+#[cfg(not(windows))]
+const AGENT_DESKTOP: &[u8] = &[];
+
+static DESKTOP: std::sync::OnceLock<std::sync::Arc<nova_core::tools::desktop::DesktopPlugin>> = std::sync::OnceLock::new();
+
+/// Legt das mitgelieferte agent-desktop in den Datenordner (nur wenn es fehlt oder eine andere Fassung ist)
+/// und baut das Werkzeug dazu.
+pub fn desktop_plugin(data_dir: &std::path::Path) -> std::sync::Arc<nova_core::tools::desktop::DesktopPlugin> {
+    use nova_core::tools::desktop::{AgentDesktop, DesktopPlugin};
+    let ordner = data_dir.join("werkzeuge");
+    let exe = ordner.join("agent-desktop.exe");
+    let passt = std::fs::metadata(&exe).map(|m| m.len() == AGENT_DESKTOP.len() as u64).unwrap_or(false);
+    if !AGENT_DESKTOP.is_empty() && !passt {
+        let _ = std::fs::create_dir_all(&ordner);
+        if let Err(e) = std::fs::write(&exe, AGENT_DESKTOP) {
+            protokoll("fehler", &format!("agent-desktop ließ sich nicht ablegen: {e}"));
+        }
+    }
+    let plugin = std::sync::Arc::new(DesktopPlugin::new(
+        std::sync::Arc::new(AgentDesktop { exe }),
+        std::sync::Arc::new(|adresse: &str| open::that_detached(adresse).map_err(|e| e.to_string())),
+    ));
+    let _ = DESKTOP.set(plugin.clone());
+    plugin
+}
+
+/// „Spiel X“ ohne KI-Runde: Spotify-Suche öffnen und das oberste Ergebnis starten.
+#[tauri::command]
+pub async fn musik_direkt(suche: String) -> Result<OeffnenAntwort, String> {
+    let Some(p) = DESKTOP.get().cloned() else {
+        return Ok(OeffnenAntwort { ok: false, name: suche, text: "Bedienung noch nicht bereit.".into() });
+    };
+    let s = suche.clone();
+    let r = tauri::async_runtime::spawn_blocking(move || p.musik(&s)).await.map_err(|e| e.to_string())?;
+    Ok(match r {
+        Ok(text) => {
+            protokoll("werkzeug", &format!("Spotify: {suche}"));
+            OeffnenAntwort { ok: true, name: suche, text }
+        }
+        Err(e) => OeffnenAntwort { ok: false, name: suche, text: e.to_string() },
+    })
+}

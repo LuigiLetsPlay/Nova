@@ -11,6 +11,7 @@ pub mod auftraege;
 pub mod beobachter;
 pub mod calendar;
 pub mod citrus;
+pub mod desktop;
 pub mod discord;
 pub mod email;
 pub mod display;
