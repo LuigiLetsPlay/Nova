@@ -27,7 +27,7 @@ pub struct Control {
 }
 
 impl Control {
-    fn nova_window(&self) -> isize {
+    pub(crate) fn nova_window(&self) -> isize {
         #[cfg(windows)]
         if let Some(h) = self.app.get_webview_window("main").and_then(|w| w.hwnd().ok()) {
             return h.0 as isize;
@@ -51,6 +51,23 @@ impl Control {
                 let _ = bar.hide();
             }
         }
+    }
+}
+
+impl Control {
+    /// Für die schnelle Steuerung aus dem Live-Gespräch: Stopp-Leiste und Esc-Wache wie sonst, aber Novas Fenster
+    /// bleibt, wo es ist (darin läuft das Gespräch), und es gibt keine Wartezeit.
+    pub fn leicht_beginnen(&self) {
+        self.active.store(true, Ordering::SeqCst);
+        let _ = self.app.emit("nova-control", true);
+        self.show_bar(true);
+        imp::watch_escape(self.active.clone(), self.stop.clone(), self.own_escape.clone(), self.app.clone());
+    }
+
+    pub fn leicht_beenden(&self) {
+        self.active.store(false, Ordering::SeqCst);
+        self.show_bar(false);
+        let _ = self.app.emit("nova-control", false);
     }
 }
 
@@ -97,10 +114,10 @@ impl ComputerDriver for Control {
 
     fn execute(&self, action: &str, input: &Value) -> Result<ComputerOutput, String> {
         // Zockt er gerade, gehören Maus und Tastatur ihm (nur Hinschauen ist erlaubt)
-        if !matches!(action, "screenshot" | "zoom" | "wait") && crate::hintergrund::mouse_blocked() {
+        if !matches!(action, "screenshot" | "zoom" | "wait" | "groesse" | "cursor_position") && crate::hintergrund::mouse_blocked() {
             return Err(crate::hintergrund::BLOCKED.into());
         }
-        let eingabe = !matches!(action, "screenshot" | "zoom" | "wait");
+        let eingabe = !matches!(action, "screenshot" | "zoom" | "wait" | "groesse" | "cursor_position");
         if eingabe {
             crate::leerlauf::eigene_eingabe(true);
         }
@@ -296,6 +313,11 @@ mod imp {
                 let s = (SHOT_MAX_W as f64 / w as f64).min(SHOT_MAX_H as f64 / h as f64);
                 let (tw, th) = if s > 1.0 { ((w as f64 * s) as u32, (h as f64 * s) as u32) } else { (tw, th) };
                 return encode(crop, tw.max(1), th.max(1));
+            }
+            // Wie groß ist das Bild, auf das sich Klick-Koordinaten beziehen? (ohne Foto)
+            "groesse" => {
+                let map = screen_map(&selected(c)?)?;
+                return Ok(ComputerOutput::Text(format!("{}x{}", map.shot_w, map.shot_h)));
             }
             "wait" => {
                 let until = std::time::Instant::now() + secs(input, 30.0);

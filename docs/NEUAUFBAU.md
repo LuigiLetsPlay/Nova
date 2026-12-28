@@ -31,6 +31,7 @@ das Cockpit läuft in Nova).
 | Karte und Welt | `welt.rs`, `tools/welt.rs` | `welt.rs` |
 | Twitch | `tools/chatwache.rs` (Logik), `tools/twitch.rs` (Netz) | `stream.rs` |
 | Finanz-Cockpit | `cockpit.rs`, `tools/finanzen.rs` | `finanz.rs` |
+| Hände: Live steuert den PC direkt (0.61) | `hand.rs` (Schritte, Grenzen) | `hand.rs`, `computer.rs` (leicht_beginnen), `mikro.rs`; UI: `echtzeit.js` (HAND_*), `zeiger.html` |
 | Stimme | `voice.rs` (Fish Audio), `voiceprint.rs` (Fingerabdruck) | `main.rs` (voice_check, voice_enroll) |
 
 Jede Datenquelle hat eine reine `parse_…`-Funktion mit Test. Grundsatz überall: Kommt nichts an oder fehlt ein Recht,
@@ -43,6 +44,14 @@ gibt es eine ehrliche Meldung – nie erfundene Daten und nie „erledigt“, we
 - pcdoktor, Virenwächter-Extras, werkstatt, spielpilot
 - Brillen-Brücke und der /finanzen-Zugang im Handy-Link
 - Android-App: Quellcode nach 0.27.x fehlt ebenfalls (nur APKs)
+
+## Hände (0.61): so läuft ein Schritt
+Live-Modell ruft `pc_klick`/`pc_tippen`/… auf → `echtzeit.js` (`liveHand`) → Befehl `hand` → `nova_core::hand::plan`
+(0–1000-Raster → Bildpunkte, Prüfungen) → Treiber (`computer::Control`) → Foto → Bild als `realtimeInput.video` +
+kurzer Text als `toolResponse` zurück. Keine zweite KI. Lehnt Google die Werkzeuge ab, verbindet `LIVE_VERSUCHE`
+dieselbe Einrichtung ohne Hände. Grenzen: Esc/Stopp, eigene Mausbewegung, Spiel-Sperre, 40 Schritte pro Wunsch,
+keine gespeicherten Schlüssel tippen, nur http/https/ms-settings-Adressen. Rückfrage vor Senden/Löschen/Kaufen steht
+nur in der Anweisung an das Modell (keine harte Sperre).
 
 ## Nicht getestet
 Nichts lief bisher auf echtem Windows oder gegen die echten Dienste (Twitch, open-meteo, adsb.lol, Fish Audio,

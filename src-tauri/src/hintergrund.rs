@@ -131,6 +131,18 @@ impl Plugin for HintergrundPlugin {
     }
 }
 
+/// Bedienelemente eines Fensters als nummerierte Liste (für die schnelle Steuerung aus dem Live-Gespräch).
+pub fn elemente_von(fenster: &str) -> Result<String, String> {
+    let w = fenster.to_string();
+    in_com_thread(move || imp::elements(&w)).map_err(|e| e.0)
+}
+
+/// Ein Element eines Fensters über Nummer oder Beschriftung drücken oder Text hineinsetzen.
+pub fn bedienen(fenster: &str, element: &str, aktion: &str, text: &str) -> Result<String, String> {
+    let (w, e, a, t) = (fenster.to_string(), element.to_string(), aktion.to_string(), text.to_string());
+    in_com_thread(move || imp::operate(&w, &e, &a, &t)).map_err(|e| e.0)
+}
+
 /// UI Automation braucht COM; jede Anfrage in einem eigenen kurzen Thread (stört Tokio und das Fenster nicht).
 fn in_com_thread(f: impl FnOnce() -> Result<String, String> + Send + 'static) -> Result<String, ToolError> {
     std::thread::spawn(f).join().map_err(|_| ToolError::new("UI Automation ist abgestürzt"))?.map_err(ToolError::new)

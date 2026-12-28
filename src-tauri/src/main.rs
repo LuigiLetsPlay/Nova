@@ -5,6 +5,7 @@ mod audio;
 mod computer;
 mod desktop;
 mod finanz;
+mod hand;
 mod hintergrund;
 mod laufwerk;
 mod leerlauf;
@@ -100,6 +101,8 @@ struct AppState {
     link: Arc<Link>,
     /// Wer spricht? (seine Stimme, bekannte Personen)
     voices: Arc<voiceprint::Voices>,
+    /// Schnelle PC-Steuerung direkt aus dem Live-Gespräch
+    hand: Arc<hand::Hand>,
 }
 
 /// Die Handy-App holt Nova zu sich, schickt ihn zurück oder gibt Aufträge für den PC.
@@ -1101,6 +1104,16 @@ fn main() {
                 });
             let control_active = Arc::new(AtomicBool::new(false));
             let stop = brain.stop_flag();
+            // Die schnelle Hand teilt Stopp-Flagge und „steuert gerade“ mit dem Gehirn, hat aber ihren eigenen Bildschirm
+            let hand = hand::Hand::new(Arc::new(computer::Control {
+                app: app.handle().clone(),
+                stop: stop.clone(),
+                active: control_active.clone(),
+                own_escape: Arc::new(AtomicBool::new(false)),
+                monitor: Arc::new(std::sync::atomic::AtomicUsize::new(0)),
+                previous: Default::default(),
+                hid_nova: Default::default(),
+            }));
             let brain = Arc::new(brain.with_computer(Arc::new(computer::Control {
                 app: app.handle().clone(),
                 stop,
@@ -1134,6 +1147,7 @@ fn main() {
                 handy,
                 link: link.clone(),
                 voices,
+                hand,
             });
             // Kleiner Server im Heimnetz für die Nova-App (Port 7341) und Fernverbindung übers Internet
             let phone_host: Arc<dyn LinkHost> = Arc::new(PhoneHost { app: app.handle().clone() });
@@ -1198,6 +1212,24 @@ fn main() {
                 .background_color(tauri::window::Color(14, 17, 23, 255))
                 .build()?;
 
+            // Durchsichtiges Fenster, auf dem Nova eine Stelle markiert („hier klicken“). Lässt Klicks durch, für
+            // Bildschirmfotos unsichtbar. Fehlt es (alte Windows-Version), geht alles andere trotzdem.
+            if let Err(e) = WebviewWindowBuilder::new(app, "zeiger", WebviewUrl::App("zeiger.html".into()))
+                .title("Nova zeigt")
+                .decorations(false)
+                .transparent(true)
+                .shadow(false)
+                .resizable(false)
+                .always_on_top(true)
+                .skip_taskbar(true)
+                .focused(false)
+                .visible(false)
+                .content_protected(true)
+                .build()
+            {
+                log::warn!("Zeige-Fenster nicht verfügbar: {e}");
+            }
+
             start_scheduler(app.handle().clone());
             leerlauf::starte(app.handle().clone());
             schnell::protokoll("info", &stand::start_zeile(&app.state::<AppState>().settings(), &app.package_info().version.to_string()));
@@ -1205,6 +1237,8 @@ fn main() {
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
+            hand::hand,
+            hand::hand_neu,
             claude_status,
             claude_einrichten,
             chatgpt_status,

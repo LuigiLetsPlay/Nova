@@ -1,0 +1,21 @@
+<!DOCTYPE html><html lang="de"><head>
+  <meta charset="utf-8">
+  <title>Nova zeigt</title>
+  <style nonce="__TAURI_STYLE_NONCE__">
+    html, body { margin: 0; height: 100%; background: transparent; overflow: hidden; user-select: none; pointer-events: none;
+      font: 600 15px "Segoe UI Variable Text", "Segoe UI", system-ui, sans-serif; }
+    .ring { position: absolute; width: 64px; height: 64px; margin: -32px 0 0 -32px; border-radius: 50%;
+      border: 3px solid #7fe8ff; box-shadow: 0 0 18px #7fe8ff, inset 0 0 12px rgba(127, 232, 255, 0.5);
+      opacity: 0; transition: opacity 0.25s; }
+    .ring.an { opacity: 1; animation: puls 1.1s ease-in-out infinite; }
+    @keyframes puls { 50% { transform: scale(0.72); } }
+    .text { position: absolute; padding: 6px 12px; border-radius: 10px; background: rgba(14, 17, 23, 0.92); color: #e9f3ff;
+      border: 1px solid rgba(127, 232, 255, 0.45); white-space: nowrap; opacity: 0; transition: opacity 0.25s; }
+    .text.an { opacity: 1; }
+  </style>
+</head>
+<body>
+  <div class="ring" id="ring"></div>
+  <div class="text" id="text"></div>
+  <script src="zeiger.js"></script>
+</body></html>

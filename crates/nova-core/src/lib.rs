@@ -10,6 +10,7 @@ pub mod dateien;
 pub mod db;
 pub mod freellm;
 pub mod freistimme;
+pub mod hand;
 pub mod handy;
 pub mod handyfern;
 pub mod hearing;
