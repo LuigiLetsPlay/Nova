@@ -112,7 +112,7 @@ async function startEchtzeit(still = false) {
   live.anweisung = await liveAnweisung(zug.name);
   live.key = zug.key;
   if (zug.stimme) LIVE_STIMME = zug.stimme;
-  if (!(await liveMicAn())) { stopEchtzeit("Ich komme nicht ans Mikrofon."); return; }
+  if (!(await liveMicAn())) { live.pauseBis = Date.now() + 8000; stopEchtzeit(still ? "" : "Ich komme nicht ans Mikrofon."); return; }
   liveVerbinden();
   clearInterval(live.wach);
   live.wach = setInterval(() => { if (live.an && !liveImmer() && Date.now() - live.zuletzt > LIVE_STILL_MS) stopEchtzeit("Echtzeit-Modus aus – du warst eine Weile still."); }, 5000);
@@ -500,7 +500,7 @@ async function liveMicAn() {
           for (let i = 0; i < f.length; i++) { const v = Math.max(-1, Math.min(1, f[i])); k[i] = v < 0 ? v * 0x8000 : v * 0x7fff; }
           live.vorlauf.push(k); if (live.vorlauf.length > 13) live.vorlauf.shift();
           if (live.manuell && live.aktiv) liveZugEnde();
-          if (live.warOffen) { live.warOffen = false; if (!live.manuell) live.ws.send(JSON.stringify({ realtimeInput: { audioStreamEnd: true } })); liveStatus("wartet auf „Nova“"); }
+          if (live.warOffen) { live.warOffen = false; if (!live.manuell) live.ws.send(JSON.stringify({ realtimeInput: { audioStreamEnd: true } })); liveStatus(`wartet auf „${weckText()}“`); }
           return;
         }
         if (!live.warOffen) {
@@ -524,7 +524,11 @@ async function liveMicAn() {
     const stumm = live.micCtx.createGain(); stumm.gain.value = 0;
     src.connect(live.proc); live.proc.connect(stumm); stumm.connect(live.micCtx.destination);
     return true;
-  } catch (e) { toast(`Mikrofon: ${e}`, 6000); return false; }
+  } catch (e) {
+    // Das Ohr meldet denselben Grund schon und versucht es weiter – hier nicht doppelt
+    if (!(window.ohr && ohr.mikroFehler)) toast(window.mikroGrund ? window.mikroGrund(e) : `Mikrofon: ${e}`, 8000);
+    return false;
+  }
 }
 
 // --- Smart Turn im Live-Modus: Nova sagt Google selbst, wann er anfängt und wann er FERTIG ist ---

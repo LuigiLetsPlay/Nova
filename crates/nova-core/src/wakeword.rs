@@ -2,7 +2,11 @@
 
 use unicode_normalization::UnicodeNormalization;
 
-const VARIANTS: [&str; 7] = ["nova", "nowa", "novah", "nover", "noa", "noah", "novo"];
+/// So schreibt die Spracherkennung „Nova“ und „Hey Nova“ oft (zusammengezogen oder verhört).
+const VARIANTS: [&str; 14] = [
+    "nova", "nowa", "novah", "nover", "noa", "noah", "novo", "nuova", "heynova", "henova", "genova", "jenova", "einova",
+    "enova",
+];
 
 fn norm(word: &str) -> String {
     word.to_lowercase()
@@ -11,11 +15,18 @@ fn norm(word: &str) -> String {
         .collect()
 }
 
+/// Ist dieses (schon vereinfachte) Wort der Name? Gilt für das eingestellte Weckwort und die üblichen Verhörer.
+pub fn ist_name(wort: &str, wake_word: &str) -> bool {
+    let wake = wake_word.split_whitespace().last().map(norm).unwrap_or_default();
+    (!wake.is_empty() && wort == wake) || VARIANTS.contains(&wort)
+}
+
 /// "Nova, wie spät ist es?" -> Some("wie spät ist es?")
 /// "Hey Nova" -> Some("")
 /// "Ich mag Supernova" -> None
 pub fn split_wake_word(text: &str, wake_word: &str) -> Option<String> {
-    let wake = norm(wake_word);
+    // „Hey Nova“ als Weckwort: Der Name ist das letzte Wort, das „Hey“ davor darf fehlen.
+    let wake = wake_word.split_whitespace().last().map(norm).unwrap_or_default();
     let words: Vec<&str> = text.split_whitespace().collect();
     for (i, word) in words.iter().take(3).enumerate() {
         let w = norm(word);
@@ -66,6 +77,13 @@ mod tests {
             Some("trag was ein")
         );
         assert_eq!(w("Ich mag Supernova"), None);
+        // „Hey Nova“ als eingestelltes Weckwort, auch zusammengezogen gehört
+        let h = |t: &str| split_wake_word(t, "Hey Nova");
+        assert_eq!(h("Hey Nova, öffne Steam").as_deref(), Some("öffne Steam"));
+        assert_eq!(h("Nova öffne Steam").as_deref(), Some("öffne Steam"));
+        assert_eq!(h("Heynova, öffne Steam").as_deref(), Some("öffne Steam"));
+        assert_eq!(h("Henova mach Pause").as_deref(), Some("mach Pause"));
+        assert_eq!(h("Hey, wie geht's"), None);
         assert_eq!(w("Wir reden später über Nova"), None);
         assert_eq!(w("Mach mal das Licht im Flur aus, Nova.").as_deref(), Some("Mach mal das Licht im Flur aus"));
         assert_eq!(w(""), None);

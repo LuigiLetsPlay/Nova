@@ -8,6 +8,7 @@ mod finanz;
 mod hintergrund;
 mod laufwerk;
 mod leerlauf;
+mod mikro;
 mod pcsetup;
 mod schnell;
 mod stand;
@@ -1154,7 +1155,10 @@ fn main() {
                 .inner_size(1180.0, 760.0)
                 .min_inner_size(820.0, 560.0)
                 .background_color(tauri::window::Color(2, 3, 5, 255))
+                .on_permission_request(|_, art| mikro::anfrage(art))
                 .build()?;
+            // Novas Ohr braucht das Mikrofon: Freigabe für die eigene Oberfläche selbst setzen (keine Rückfrage, die untergeht)
+            mikro::freigeben(&main);
             // Schließen = Nova läuft unsichtbar weiter (damit das Handy ihn erreicht). Richtig beenden: Tray-Symbol.
             let close_handle = app.handle().clone();
             main.on_window_event(move |event| {
@@ -1196,6 +1200,7 @@ fn main() {
 
             start_scheduler(app.handle().clone());
             leerlauf::starte(app.handle().clone());
+            schnell::protokoll("info", &stand::start_zeile(&app.state::<AppState>().settings(), &app.package_info().version.to_string()));
             start_handy_loop(app.handle().clone());
             Ok(())
         })

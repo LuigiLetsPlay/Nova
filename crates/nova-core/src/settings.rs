@@ -356,6 +356,24 @@ impl Settings {
             let alt = stand.get(k).cloned();
             stand[k.as_str()] = v.clone();
             if serde_json::from_value::<Settings>(stand.clone()).is_err() {
+                // Eine Gruppe (z. B. „obs“ mit den Twitch-Zugängen): Feld für Feld übernehmen, damit ein einzelnes
+                // unpassendes Feld nicht die ganze Gruppe zurücksetzt.
+                if let (Some(serde_json::Value::Object(a)), serde_json::Value::Object(neu)) = (&alt, v) {
+                    let mut gruppe = a.clone();
+                    for (uk, uv) in neu {
+                        let vorher = gruppe.insert(uk.clone(), uv.clone());
+                        stand[k.as_str()] = serde_json::Value::Object(gruppe.clone());
+                        if serde_json::from_value::<Settings>(stand.clone()).is_err() {
+                            log::warn!("Einstellung „{k}.{uk}“ passt nicht zu diesem Kern und bleibt auf dem Standard.");
+                            match vorher {
+                                Some(w) => gruppe.insert(uk.clone(), w),
+                                None => gruppe.remove(uk),
+                            };
+                        }
+                    }
+                    stand[k.as_str()] = serde_json::Value::Object(gruppe);
+                    continue;
+                }
                 log::warn!("Einstellung „{k}“ passt nicht zu diesem Kern und bleibt auf dem Standard.");
                 match alt {
                     Some(a) => stand[k.as_str()] = a,
@@ -695,6 +713,10 @@ mod tests {
         assert_eq!((s.user_name.as_str(), s.freellm_key.as_str(), s.leerlauf_minuten), ("Varo", "abc", 7));
         assert_eq!(s.effort, Settings::default().effort);
         assert_eq!(s.extra["neu_in_0_99"], serde_json::json!({"a": 1}));
+        // In einer Gruppe: ein falsches Feld (Zahl statt Text) kostet nicht die Zugänge daneben
+        let g = Settings::lesen_nachsichtig(r#"{"effort":5,"obs":{"twitch_token":"tok","twitch_kanal":"xvaro_x","url":7}}"#).unwrap();
+        assert_eq!((g.obs.twitch_token.as_str(), g.obs.twitch_kanal.as_str()), ("tok", "xvaro_x"));
+        assert_eq!(g.obs.url, Settings::default().obs.url);
         assert!(Settings::lesen_nachsichtig("kein json").is_none());
         assert!(Settings::lesen_nachsichtig("[1,2]").is_none());
         // Schlüssel in unbekannten Feldern gelten als Geheimnis (werden geschützt gespeichert und nie ausgeplaudert)

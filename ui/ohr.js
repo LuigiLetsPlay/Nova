@@ -28,15 +28,64 @@ window.ohr = ohr;
     Object.assign(ohr, { mel, emb, vadS: vad, netz: { H: netz.hidden, mu: f32(netz.mu), sd: f32(netz.sd), W1: f32(netz.W1), b1: f32(netz.b1), W2: f32(netz.W2), b2: f32(netz.b2) } });
     if (netz.schwelle) ohr.schwelle = netz.schwelle;
     try { ohr.vorlagen = JSON.parse(localStorage.getItem("nova-weckwort-vorlagen") || "[]").map((a) => Float32Array.from(a)); } catch {}
-    await ohrMikro();
-    ohr.bereit = true;
-    try { invoke("log_ereignis", { text: `Ohr bereit: Weckwort „Nova“ + Sprach-Erkennung (Silero) laufen lokal${ohr.vorlagen.length ? `, ${ohr.vorlagen.length} eigene Beispiele` : ""}` }).catch(() => {}); } catch {}
+    ohr.geladen = true;
+    await ohrMikroHolen();
   } catch (e) {
     ohr.fehler = String(e && e.message || e);
     console.warn("Ohr:", ohr.fehler);
     try { invoke("log_ereignis", { text: `Ohr aus: ${ohr.fehler}` }).catch(() => {}); } catch {}
   }
 })();
+
+// Warum das Mikrofon nicht geht, in Worten (der Browser nennt nur einen Fehlernamen)
+function mikroGrund(e) {
+  const n = (e && e.name) || "";
+  if (n === "NotAllowedError" || n === "SecurityError") return "Nova darf nicht ans Mikrofon. Prüf in Windows: Einstellungen → Datenschutz und Sicherheit → Mikrofon → „Desktop-Apps den Zugriff auf Ihr Mikrofon erlauben“.";
+  if (n === "NotFoundError" || n === "OverconstrainedError") return "Windows meldet kein Mikrofon. Ist es eingesteckt und unter Einstellungen → System → Sound als Eingabegerät gewählt?";
+  if (n === "NotReadableError" || n === "AbortError") return "Windows gibt das Mikrofon nicht her (ein anderes Programm hält es fest oder der Treiber hängt).";
+  return `Mikrofon geht nicht: ${String((e && e.message) || e || "unbekannter Fehler").slice(0, 120)}`;
+}
+window.mikroGrund = mikroGrund;
+
+// Mikrofon holen und dranbleiben: Klappt es nicht (Freigabe noch nicht da, Gerät fehlt), versucht Nova es weiter,
+// statt bis zum Neustart taub zu bleiben. Jeder neue Grund wird einmal gezeigt und ins Protokoll geschrieben.
+let ohrHolt = false;
+async function ohrMikroHolen() {
+  if (ohrHolt) return;
+  ohrHolt = true;
+  try {
+    for (let n = 0; ; n++) {
+      try {
+        await ohrMikro();
+        const warWeg = !!ohr.mikroFehler;
+        ohr.fehler = ""; ohr.mikroFehler = ""; ohr.bereit = true;
+        try { invoke("log_ereignis", { text: `Ohr bereit${warWeg ? " (Mikrofon ist jetzt da)" : ""}: Weckwort „Nova“ + Sprach-Erkennung (Silero) laufen lokal${ohr.vorlagen.length ? `, ${ohr.vorlagen.length} eigene Beispiele` : ""}` }).catch(() => {}); } catch {}
+        if (warWeg && typeof toast === "function") toast("Mikrofon ist da. Ich höre wieder zu.", 5000);
+        return;
+      } catch (e) {
+        const g = mikroGrund(e);
+        if (g !== ohr.mikroFehler) {
+          ohr.mikroFehler = g; ohr.fehler = g;
+          console.warn("Ohr:", g);
+          try { invoke("log_ereignis", { text: `Ohr wartet aufs Mikrofon: ${g} [${(e && e.name) || "Fehler"}]` }).catch(() => {}); } catch {}
+          if (typeof toast === "function") toast(g, 12000);
+        }
+        await new Promise((r) => setTimeout(r, n < 8 ? 3000 : 15000));
+      }
+    }
+  } finally { ohrHolt = false; }
+}
+// Mikrofon aus- und wieder eingesteckt: neu holen
+function ohrMikroWeg() {
+  if (!ohr.bereit) return;
+  ohr.bereit = false;
+  try { ohr.ctx && ohr.ctx.close(); } catch {}
+  try { for (const t of ohr.stream ? ohr.stream.getTracks() : []) t.stop(); } catch {}
+  ohr.mikroFehler = "Das Mikrofon ist weg (ausgesteckt oder von Windows getrennt).";
+  ohr.fehler = ohr.mikroFehler;
+  try { invoke("log_ereignis", { text: `Ohr: ${ohr.mikroFehler}` }).catch(() => {}); } catch {}
+  ohrMikroHolen();
+}
 
 // --- Mikrofon: 16 kHz mono, in 1280er-Schritten (80 ms) ---
 async function ohrMikro() {
@@ -65,6 +114,14 @@ async function ohrMikro() {
   const stumm = ctx.createGain(); stumm.gain.value = 0;
   src.connect(proc); proc.connect(stumm); stumm.connect(ctx.destination);
   Object.assign(ohr, { stream, ctx });
+  for (const t of stream.getAudioTracks()) t.addEventListener("ended", ohrMikroWeg, { once: true });
+  // Läuft die Tonverarbeitung nicht von selbst an, beim ersten Klick/Tastendruck starten
+  if (ctx.state !== "running") {
+    ctx.resume().catch(() => {});
+    const los = () => { ctx.resume().catch(() => {}); };
+    window.addEventListener("pointerdown", los, { once: true });
+    window.addEventListener("keydown", los, { once: true });
+  }
 }
 
 // --- Ein 80-ms-Schritt: VAD + Weckwort ---

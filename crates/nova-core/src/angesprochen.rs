@@ -40,8 +40,7 @@ pub fn quick(text: &str, wake_word: &str, followup: bool) -> Verdict {
     if split_wake_word(text, wake_word).is_none() {
         return Verdict::Nein;
     }
-    let wake = norm(wake_word);
-    let pos = words.iter().position(|w| *w == wake || ["nova", "nowa", "novah", "nover", "noa", "noah", "novo"].contains(&w.as_str()));
+    let pos = words.iter().position(|w| crate::wakeword::ist_name(w, wake_word));
     let Some(pos) = pos else { return Verdict::Unsicher };
     if pos + 1 == words.len() && pos > 0 {
         return Verdict::Ja; // Name am Ende als Anrede: „… aus, Nova“

@@ -18,6 +18,11 @@ let state = "idle"; // idle | listening | thinking | speaking
 let warnedVoice = false;
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const cap = (s) => (s ? s[0].toUpperCase() + s.slice(1) : s);
+// So ruft man Nova: „Hey Nova“ (ein einzelner Name als Weckwort bekommt das „Hey“ davor; „Nova“ allein geht genauso)
+function weckText() {
+  const w = String((typeof settings !== "undefined" && settings && settings.wake_word) || "nova").trim().split(/\s+/).filter(Boolean).map(cap);
+  return w.length > 1 ? w.join(" ") : `Hey ${w[0] || "Nova"}`;
+}
 
 // ---------------------------------------------------------------------------
 // Novas Gesicht: zwei Augen + Strahlenkranz, der auf Stimme und Mikro reagiert
@@ -378,7 +383,7 @@ function roundRect(x, y, w, h, r) {
 }
 
 const STATUS = {
-  idle: () => (settings && settings.listen_mode === "immer" ? `„${cap(settings.wake_word)}“` : ""),
+  idle: () => (settings && settings.listen_mode === "immer" ? `„${weckText()}“` : ""),
   listening: () => "hört zu",
   thinking: () => "denkt",
   speaking: () => "",
@@ -3241,8 +3246,8 @@ async function initMic() {
     micStream = await navigator.mediaDevices.getUserMedia({
       audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true },
     });
-  } catch {
-    toast("Kein Zugriff aufs Mikrofon. Prüf die Windows-Datenschutzeinstellungen.", 8000);
+  } catch (e) {
+    toast(window.mikroGrund ? window.mikroGrund(e) : "Kein Zugriff aufs Mikrofon. Prüf die Windows-Datenschutzeinstellungen.", 8000);
     return false;
   }
   const ac = ensureAudioCtx();

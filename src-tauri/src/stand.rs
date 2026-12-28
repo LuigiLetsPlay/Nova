@@ -165,3 +165,30 @@ mod tests {
         assert_eq!(extra(&s, "fehlt"), "");
     }
 }
+
+/// Eine Zeile fürs Protokoll beim Start: woran es liegt, wenn Nova nicht hört (ohne irgendeinen Schlüssel zu zeigen).
+pub fn start_zeile(s: &nova_core::settings::Settings, version: &str) -> String {
+    let zuhoeren = if s.listen_mode == "immer" { "immer, auf das Weckwort" } else { "nur per Taste/Mikro-Knopf" };
+    let live = if s.frei_google_key.trim().is_empty() { "fehlt (Live-Reden aus)" } else { "da" };
+    let stimme = if s.voice_lock { "an" } else { "aus" };
+    format!(
+        "Nova {version} gestartet · Zuhören: {zuhoeren} · Google-Schlüssel fürs Live-Reden: {live} · Nur auf meine Stimme hören: {stimme}"
+    )
+}
+
+#[cfg(test)]
+mod start_tests {
+    use super::*;
+
+    #[test]
+    fn start_zeile_zeigt_zustand_aber_keinen_schluessel() {
+        let mut s = nova_core::settings::Settings::default();
+        s.listen_mode = "immer".into();
+        s.frei_google_key = "AIzaGEHEIM1234567890".into();
+        let z = start_zeile(&s, "0.60.1");
+        assert!(z.contains("0.60.1") && z.contains("immer") && z.contains("Live-Reden: da"), "{z}");
+        assert!(!z.contains("AIza"));
+        s.frei_google_key.clear();
+        assert!(start_zeile(&s, "x").contains("fehlt"));
+    }
+}
