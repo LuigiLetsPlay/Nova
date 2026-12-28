@@ -166,6 +166,23 @@ pub struct ObsSettings {
     pub stil: String,
     /// Die letzten Titel als Stil-Beispiele
     pub letzte_titel: Vec<String>,
+    /// Chat-Wache: Spoiler zum Spiel aus dem Chat löschen
+    pub spoiler_schutz: bool,
+    /// Das Spiel, zu dem nichts verraten werden darf
+    pub spoiler_spiel: String,
+    /// `!nova …` im Chat beantworten
+    pub chat_befehl: bool,
+    /// „Clip das“: zusätzlich einen TikTok-Schnitt machen
+    pub clip_tiktok: bool,
+    /// Ordner für fertige TikTok-Clips
+    pub clip_ordner: String,
+    /// „Clip das“: auch einen Twitch-Clip anlegen
+    pub twitch_clip: bool,
+    /// Sein Twitch-Kanal (zum Mitlesen reicht der Name, ganz ohne Anmeldung)
+    pub twitch_kanal: String,
+    /// Einstellungen, die dieser Kern (noch) nicht kennt – bleiben beim Speichern erhalten
+    #[serde(flatten)]
+    pub extra: std::collections::BTreeMap<String, serde_json::Value>,
 }
 
 impl Default for ObsSettings {
@@ -193,6 +210,14 @@ impl Default for ObsSettings {
                    worum es heute geht, und ein Gruß an den Chat."
                 .into(),
             letzte_titel: vec![],
+            spoiler_schutz: true,
+            spoiler_spiel: "GTA 6".into(),
+            chat_befehl: true,
+            clip_tiktok: true,
+            clip_ordner: String::new(),
+            twitch_clip: true,
+            twitch_kanal: String::new(),
+            extra: Default::default(),
         }
     }
 }

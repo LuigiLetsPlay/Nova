@@ -10,6 +10,7 @@ mod leerlauf;
 mod pcsetup;
 mod schnell;
 mod stand;
+mod stream;
 mod welt;
 
 use base64::Engine;
@@ -1053,6 +1054,18 @@ fn main() {
                 settings_path.clone(),
                 Arc::new(desktop::WinFenster),
             )))?;
+            // Twitch: Chat mitlesen, Chat-Wache (Spoiler, !nova), löschen/pinnen/Timeout, Clips
+            let twitch = nova_core::tools::twitch::TwitchPlugin::new(settings.clone(), settings_path.clone(), {
+                let h = app.handle().clone();
+                Arc::new(move |e| match e {
+                    nova_core::tools::twitch::Ereignis::Protokoll(art, text) => schnell::protokoll(art, &text),
+                    nova_core::tools::twitch::Ereignis::Ansage(text) => {
+                        let _ = h.emit("nova-notice", Notice { kind: "chat".into(), text });
+                    }
+                })
+            });
+            registry.register(Arc::new(nova_core::tools::twitch::TwitchWerkzeuge(twitch.clone())))?;
+            tauri::async_runtime::spawn(async move { twitch.starten() });
 
             // Claude über sein Abo (Claude Code am PC) statt über die bezahlte API
             let abo = Arc::new(nova_core::abo::ClaudeCli::new(data_dir.clone()));
@@ -1205,6 +1218,9 @@ fn main() {
             schnell::ki_protokoll,
             schnell::schnellbefehl,
             schnell::musik_direkt,
+            stream::twitch_verbinden,
+            stream::twitch_pruefen,
+            stream::clip,
             welt::ort_finden,
             welt::wetter_karte,
             welt::route,

@@ -698,7 +698,7 @@ impl ObsPlugin {
                 (
                     "https://id.twitch.tv/oauth2/device",
                     "https://id.twitch.tv/oauth2/token",
-                    vec![("client_id", c.twitch_client_id.clone()), ("scopes", "channel:manage:broadcast user:write:chat".into())],
+                    vec![("client_id", c.twitch_client_id.clone()), ("scopes", crate::tools::twitch::RECHTE.into())],
                     None,
                 )
             }
