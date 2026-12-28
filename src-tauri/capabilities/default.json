@@ -1,7 +1,7 @@
 {
   "$schema": "../gen/schemas/desktop-schema.json",
   "identifier": "default",
-  "description": "Rechte für das Hauptfenster und die Stopp-Leiste",
-  "windows": ["main", "control"],
+  "description": "Rechte für das Hauptfenster, die Stopp-Leiste und das Finanz-Cockpit",
+  "windows": ["main", "control", "finanzen"],
   "permissions": ["core:default"]
 }

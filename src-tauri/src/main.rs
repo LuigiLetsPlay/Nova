@@ -4,6 +4,7 @@
 mod audio;
 mod computer;
 mod desktop;
+mod finanz;
 mod hintergrund;
 mod laufwerk;
 mod leerlauf;
@@ -1054,6 +1055,16 @@ fn main() {
                 settings_path.clone(),
                 Arc::new(desktop::WinFenster),
             )))?;
+            // Finanzen: Nova liest und schreibt denselben Speicher wie das Cockpit-Fenster
+            registry.register(Arc::new(nova_core::tools::finanzen::FinanzenPlugin {
+                dir: data_dir.clone(),
+                geaendert: {
+                    let h = app.handle().clone();
+                    Arc::new(move || {
+                        let _ = h.emit("cockpit-geaendert", ());
+                    })
+                },
+            }))?;
             // Twitch: Chat mitlesen, Chat-Wache (Spoiler, !nova), löschen/pinnen/Timeout, Clips
             let twitch = nova_core::tools::twitch::TwitchPlugin::new(settings.clone(), settings_path.clone(), {
                 let h = app.handle().clone();
@@ -1218,6 +1229,17 @@ fn main() {
             schnell::ki_protokoll,
             schnell::schnellbefehl,
             schnell::musik_direkt,
+            finanz::cockpit_lesen,
+            finanz::cockpit_schreiben,
+            finanz::cockpit_auswertung,
+            finanz::finanzen_ansicht,
+            finanz::cockpit_uebernehmen,
+            finanz::cockpit_bild,
+            finanz::cockpit_ki,
+            finanz::cockpit_oeffnen,
+            finanz::bruecke_einrichten,
+            finanz::brille_zugang,
+            finanz::freellm_starten,
             stream::twitch_verbinden,
             stream::twitch_pruefen,
             stream::clip,

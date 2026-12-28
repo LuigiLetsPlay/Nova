@@ -4,6 +4,7 @@ pub mod abo;
 pub mod angesprochen;
 pub mod brain;
 pub mod calendar;
+pub mod cockpit;
 pub mod computer;
 pub mod dateien;
 pub mod db;

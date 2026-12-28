@@ -15,6 +15,7 @@ pub mod citrus;
 pub mod desktop;
 pub mod discord;
 pub mod email;
+pub mod finanzen;
 pub mod display;
 pub mod internet;
 pub mod ki;
