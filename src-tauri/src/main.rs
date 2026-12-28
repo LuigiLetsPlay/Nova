@@ -33,8 +33,37 @@ use tauri::{Emitter, Manager, State, WebviewUrl, WebviewWindowBuilder};
 
 /// Dateien der eingebauten Oberfläche, die Nova selbst umschreiben darf.
 const UI_FILES: [&str; 3] = ["index.html", "style.css", "app.js"];
-const CSP: &str = "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; \
-media-src 'self' blob: data:; connect-src 'self' ipc: http://ipc.localhost; frame-src https://www.google.com https://maps.google.com";
+/// Was die Oberfläche laden darf: eigene Dateien, das Echtzeit-Gespräch (Google), Karten (Google, Esri) und Schriften.
+const CSP: &str = "default-src 'self'; script-src 'self' 'wasm-unsafe-eval' https://maps.googleapis.com https://maps.gstatic.com; \
+style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; img-src 'self' data: blob: https:; media-src 'self' blob: data:; \
+font-src 'self' https://fonts.gstatic.com; worker-src 'self' blob:; \
+connect-src 'self' ipc: http://ipc.localhost wss://generativelanguage.googleapis.com https://*.googleapis.com https://*.gstatic.com \
+https://server.arcgisonline.com https://services.arcgisonline.com; frame-src https://www.google.com https://maps.google.com";
+
+/// Mitgelieferte Dateien in Unterordnern (Modelle fürs Ohr, Karten-Bibliothek): nie veränderbar, nur aus dem Programm.
+fn ist_beigabe(pfad: &str) -> bool {
+    (pfad.starts_with("ohr/") || pfad.starts_with("vendor/"))
+        && pfad.len() <= 240
+        && !pfad.contains("..")
+        && !pfad.contains("//")
+        && pfad.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | '.' | '/' | '@'))
+}
+
+fn mime_von(datei: &str) -> &'static str {
+    match datei.rsplit('.').next().unwrap_or("") {
+        "html" => "text/html; charset=utf-8",
+        "css" => "text/css; charset=utf-8",
+        "js" | "mjs" => "text/javascript; charset=utf-8",
+        "svg" => "image/svg+xml",
+        "json" => "application/json",
+        "wasm" => "application/wasm",
+        "png" => "image/png",
+        "jpg" | "jpeg" => "image/jpeg",
+        "gif" => "image/gif",
+        "xml" => "application/xml",
+        _ => "application/octet-stream",
+    }
+}
 
 /// Novas Oberfläche kommt über ein eigenes Protokoll: aus dem App-Ordner, wenn Nova sie verändert hat, sonst das Original.
 fn ui_url() -> tauri::Url {
@@ -851,20 +880,19 @@ fn main() {
             let resolver = app.asset_resolver();
             let bundled = |f: &str| resolver.get(f.to_string()).map(|a| a.bytes);
             let builder = tauri::http::Response::builder();
-            match selfedit::serve_live(&ui_dir, &app.package_info().version.to_string(), &bundled, file) {
+            let inhalt = if ist_beigabe(file) {
+                bundled(file)
+            } else {
+                selfedit::serve_live(&ui_dir, &app.package_info().version.to_string(), &bundled, file)
+            };
+            match inhalt {
                 Some(bytes) => {
-                    let mime = match file.rsplit('.').next().unwrap_or("") {
-                        "html" => "text/html; charset=utf-8",
-                        "css" => "text/css; charset=utf-8",
-                        "js" => "text/javascript; charset=utf-8",
-                        "svg" => "image/svg+xml",
-                        "json" => "application/json",
-                        _ => "application/octet-stream",
-                    };
+                    // Große, unveränderliche Beigaben darf der Browser behalten; die Oberfläche selbst nie (Updates!)
+                    let cache = if ist_beigabe(file) { "max-age=86400" } else { "no-store" };
                     builder
-                        .header("Content-Type", mime)
+                        .header("Content-Type", mime_von(file))
                         .header("Content-Security-Policy", CSP)
-                        .header("Cache-Control", "no-store")
+                        .header("Cache-Control", cache)
                         .body(bytes)
                 }
                 None => builder.status(404).body(Vec::new()),
