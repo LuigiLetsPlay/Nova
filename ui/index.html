@@ -1,16 +1,14 @@
-<!doctype html>
-<html lang="de">
-<head>
-  <meta charset="utf-8" />
-  <meta name="viewport" content="width=device-width, initial-scale=1" />
+<!DOCTYPE html><html lang="de"><head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Nova</title>
-  <link rel="stylesheet" href="style.css" />
+  <link rel="stylesheet" href="style.css">
 </head>
 <body>
   <div class="app" id="app">
     <section class="presence">
       <div class="corner-left" id="clock"></div>
-      <canvas id="eyes" aria-label="Nova" data-tauri-drag-region></canvas>
+      <canvas id="eyes" aria-label="Nova" data-tauri-drag-region=""></canvas>
       <div class="captions">
         <p class="caption-user" id="caption-user"></p>
         <p class="caption-nova" id="caption-nova"></p>
@@ -19,7 +17,8 @@
 
       <form class="composer" id="composer" autocomplete="off">
         <button type="button" class="mic" id="btn-mic" title="Sprechen (Leertaste)" aria-label="Sprechen"></button>
-        <input id="input" type="text" placeholder="Schreiben – oder Leertaste zum Sprechen" />
+        <input id="input" type="text" placeholder="Schreiben – oder Leertaste zum Sprechen">
+        <button type="button" class="live-btn" id="btn-live" title="Echtzeit-Gespräch: flüssig reden wie mit einem Menschen (Google Gemini Live, kostenlos)">Live</button>
       </form>
     </section>
 
@@ -28,14 +27,15 @@
     <!-- Vollbild-Cockpit: drehender Globus (Welt-Netz) und lebendiges Markt-Board. Der Assistent tritt beiseite. -->
     <section class="cockpit" id="cockpit" aria-hidden="true">
       <header class="ck-top">
-        <div class="ck-title"><span class="ck-dot"></span><span id="ck-label">SATELLIT // WELT&#8209;NETZ</span></div>
+        <div class="ck-title"><span class="ck-dot"></span><span id="ck-label">SATELLIT // WELT‑NETZ</span></div>
+        <div class="fb" data-bereich="Welt-Netz / Nachrichten"></div>
         <button type="button" class="icon-btn" id="ck-close" aria-label="Schließen" title="Schließen (Esc)">✕</button>
       </header>
       <div class="ck-body">
         <canvas id="ck-canvas"></canvas>
         <div class="ck-focus" id="ck-focus"></div>
-        <div class="ck-wx" id="ck-wx" hidden></div>
-        <div class="ck-grid" id="ck-grid" hidden></div>
+        <div class="ck-wx" id="ck-wx" hidden=""></div>
+        <div class="ck-grid" id="ck-grid" hidden=""></div>
         <aside class="ck-side" id="ck-side"></aside>
       </div>
     </section>
@@ -44,24 +44,38 @@
     <section class="brain" id="brain" aria-hidden="true">
       <header class="ck-top">
         <div class="ck-title"><span class="ck-dot"></span><span>NOVA // NEXUS</span></div>
+        <div class="fb" data-bereich="Gehirn"></div>
         <button type="button" class="icon-btn" id="brain-close" aria-label="Schließen" title="Schließen (Esc)">✕</button>
       </header>
       <div class="brain-body">
         <canvas id="brain-canvas"></canvas>
-        <div class="brain-pop" id="brain-pop" hidden></div>
+        <div class="brain-pop" id="brain-pop" hidden=""></div>
         <div class="brain-hint" id="brain-hint">Fahr über die Bereiche · Mausrad zum Zoomen (im Kern erscheinen die Augen)</div>
       </div>
     </section>
 
+    <!-- Bühne: Nova tritt beiseite und baut live Diagramme aus echten Daten (Laufwerke, Wetter-Karte, Diagramme). -->
+    <section class="stage" id="stage" aria-hidden="true">
+      <header class="ck-top">
+        <div class="ck-title"><span class="ck-dot"></span><span id="stage-label">NOVA // BÜHNE</span></div>
+        <div class="fb" data-bereich="Bühne / Diagramme"></div>
+        <button type="button" class="icon-btn" id="stage-close" aria-label="Schließen" title="Schließen (Esc)">✕</button>
+      </header>
+      <div class="stage-body" id="stage-body"></div>
+    </section>
+
+    <!-- Kurze Aktions-Animation (Discord stumm, Clip, Musik …) -->
+    <div class="fx" id="fx" aria-hidden="true"></div>
+
     <nav class="corner-right">
       <button class="icon-btn" id="btn-size" title="Klein in der Ecke / großes Fenster" aria-label="Größe">
-        <svg viewBox="0 0 24 24"><path d="M4 9V4h5M20 15v5h-5M4 4l6 6M20 20l-6-6" /></svg>
+        <svg viewBox="0 0 24 24"><path d="M4 9V4h5M20 15v5h-5M4 4l6 6M20 20l-6-6"></path></svg>
       </button>
       <button class="icon-btn" id="btn-board" title="Kalender &amp; Gedächtnis zeigen / alles wegräumen" aria-label="Whiteboard">
-        <svg viewBox="0 0 24 24"><path d="M4 5h16v10H4zM8 19h8M12 15v4" /></svg>
+        <svg viewBox="0 0 24 24"><path d="M4 5h16v10H4zM8 19h8M12 15v4"></path></svg>
       </button>
       <button class="icon-btn" id="btn-settings" title="Einstellungen" aria-label="Einstellungen">
-        <svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="3" /><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.8-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1.1-1.5 1.7 1.7 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.8 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.5-1.1 1.7 1.7 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.8.3H9a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.8V9a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1Z" /></svg>
+        <svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="3"></circle><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.8-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1.1-1.5 1.7 1.7 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.8 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.5-1.1 1.7 1.7 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.8.3H9a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.8V9a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1Z"></path></svg>
       </button>
     </nav>
 
@@ -70,9 +84,17 @@
         <h2>Einstellungen</h2>
         <button class="icon-btn" id="btn-close-settings" aria-label="Schließen">✕</button>
       </div>
+      <div class="schluessel" id="schluessel"></div>
+      <div class="selbsttest">
+        <button type="button" id="btn-selbsttest">Funktioniert alles? Jetzt prüfen</button>
+        <small>Prüft echt nach: Gedächtnis, Stimmerkennung, freie KIs (kleine Testfrage), Claude- und ChatGPT-Abo, Stimme.</small>
+        <ul id="selbsttest-out" hidden=""></ul>
+      </div>
       <form id="settings-form" class="form">
         <h3>Du</h3>
-        <label>Dein Name <input name="user_name" /></label>
+        <label>Dein Name <input name="user_name"></label>
+        <div class="row"><button type="button" class="ghost" id="btn-50fragen">50 Fragen über mich starten</button></div>
+        <small>Nova stellt dir nacheinander Fragen über dein Leben, deine Ziele und deinen Alltag und merkt sich deine Antworten. Antworte einfach per Sprache. Mit „Pause“ hörst du auf, mit „mach mit den Fragen weiter“ geht es später weiter.</small>
 
         <h3>Gehirn</h3>
         <label>Claude nutzen über
@@ -82,6 +104,8 @@
           </select>
         </label>
         <small>Normales läuft über die freien KIs. Schweres (Programmieren, Bildschirm) macht Claude über dein Abo. Die bezahlte API nimmt Nova beim Abo nur, wenn du vorher „ja“ sagst.</small>
+        <div class="row"><b style="font-size:13px">Gerade aktiv</b><button type="button" class="ghost" id="btn-gehirn-stand">Aktualisieren</button></div>
+        <div id="gehirn-stand" class="gehirn-stand"><small>…</small></div>
         <div class="row">
           <span id="claude-status">Claude Code: wird geprüft …</span>
           <button type="button" class="ghost" id="btn-claude">Claude-Abo verbinden</button>
@@ -90,45 +114,71 @@
           <span id="chatgpt-status">ChatGPT (Codex): wird geprüft …</span>
           <button type="button" class="ghost" id="btn-chatgpt">ChatGPT-Abo verbinden</button>
         </div>
-        <label class="check"><input type="checkbox" name="claude_fragen" /> Vor Claude erst fragen (sagt, wie viele Tokens es ungefähr kostet)</label>
-        <label class="check"><input type="checkbox" name="chatgpt_abo" /> Mein ChatGPT-Abo auch nutzen (ist ein Abo im Limit, nimmt Nova das andere)</label>
+        <label class="check"><input type="checkbox" name="claude_fragen"> Vor Claude erst fragen (sagt, wie viele Tokens es ungefähr kostet)</label>
+        <label class="check"><input type="checkbox" name="chatgpt_abo"> Mein ChatGPT-Abo auch nutzen (ist ein Abo im Limit, nimmt Nova das andere)</label>
         <label>Zuerst fragen
           <select name="abo_zuerst">
             <option value="claude">Claude</option>
             <option value="chatgpt">ChatGPT</option>
           </select>
         </label>
-        <label>Anthropic API-Schlüssel <input name="anthropic_api_key" type="password" autocomplete="off" /></label>
-        <div class="row">
-          <label>Modell <input name="model" /></label>
-          <label>Tempo
-            <select name="effort">
-              <option value="low">schnell</option>
-              <option value="medium">ausgewogen</option>
-              <option value="high">gründlich</option>
-            </select>
-          </label>
-        </div>
-        <label class="check"><input type="checkbox" name="fallbacks" /> Ersatzmodell, falls eine Anfrage abgelehnt wird</label>
+        <details class="optional">
+          <summary>Erweitert: bezahlte Claude-API <small>(musst du nicht ausfüllen, wird nur nach deinem Ja benutzt)</small></summary>
+          <label>Anthropic API-Schlüssel <input name="anthropic_api_key" type="password" autocomplete="off"></label>
+          <div class="row">
+            <label>Modell <input name="model"></label>
+            <label>Tempo
+              <select name="effort">
+                <option value="low">schnell</option>
+                <option value="medium">ausgewogen</option>
+                <option value="high">gründlich</option>
+              </select>
+            </label>
+          </div>
+          <label class="check"><input type="checkbox" name="fallbacks"> Ersatzmodell, falls eine Anfrage abgelehnt wird</label>
+        </details>
 
         <h3>Freie KIs (FreeLLMAPI)</h3>
-        <label>Modus
-          <select name="freellm_mode">
-            <option value="zuerst">Freie KIs zuerst, Claude nur für Schweres</option>
-            <option value="helfer">Claude antwortet und gibt Teilaufgaben an freie KIs ab</option>
-            <option value="aus">Aus (nur Claude)</option>
-          </select>
-        </label>
-        <label>Adresse <input name="freellm_url" placeholder="http://127.0.0.1:31415" /></label>
-        <label>Unified Key (freellmapi-…) <input name="freellm_key" type="password" autocomplete="off" /></label>
-        <p class="hint">Für das Handy, wenn der PC aus ist: dieselben kostenlosen Schlüssel wie in FreeLLMAPI (einer reicht). Das Handy bekommt sie verschlüsselt.</p>
-        <label>Google AI Studio <input name="frei_google_key" type="password" autocomplete="off" /></label>
-        <label>Groq <input name="frei_groq_key" type="password" autocomplete="off" /></label>
-        <label>OpenRouter <input name="frei_openrouter_key" type="password" autocomplete="off" /></label>
+        <p class="hint">Alle deine freien KIs (Google, Groq, NVIDIA, OpenRouter, Cohere, Cloudflare …) trägst du nur in der FreeLLMAPI-App ein. Nova braucht hier nur den einen Unified Key. Nova startet FreeLLMAPI selbst, wenn es aus ist.</p>
+        <label>Unified Key (freellmapi-…) <small>FreeLLMAPI → Schlüssel → „Einheitlicher API-Schlüssel“</small> <input name="freellm_key" type="password" autocomplete="off"></label>
+        <div id="frei-status" class="security-status"><small>Prüfe FreeLLMAPI …</small></div>
+        <div class="row"><button type="button" class="ghost" id="btn-freellm-start">FreeLLMAPI jetzt starten</button></div>
+        <details class="optional">
+          <summary>Erweitert <small>(musst du nicht ausfüllen)</small></summary>
+          <label>Modus
+            <select name="freellm_mode">
+              <option value="zuerst">Freie KIs zuerst, Claude nur für Schweres</option>
+              <option value="helfer">Claude antwortet und gibt Teilaufgaben an freie KIs ab</option>
+              <option value="aus">Aus (nur Claude)</option>
+            </select>
+          </label>
+          <label>Adresse <input name="freellm_url" placeholder="http://127.0.0.1:31415"></label>
+          <label>FreeLLMAPI starten mit <small>nur falls Nova die App nicht selbst findet: Pfad zur .exe oder Verknüpfung</small>
+            <input name="freellm_start" placeholder="leer lassen = Nova sucht die FreeLLMAPI-App selbst" autocomplete="off"></label>
+          <p class="hint">Nur fürs Handy, wenn der PC aus ist (dann läuft FreeLLMAPI nicht). Einer reicht, alle leer ist auch okay.</p>
+          <label>Google AI Studio <input name="frei_google_key" type="password" autocomplete="off"></label>
+          <label>Groq <small>(auch für schnellere Spracherkennung)</small> <input name="frei_groq_key" type="password" autocomplete="off"></label>
+          <label>OpenRouter <input name="frei_openrouter_key" type="password" autocomplete="off"></label>
+        </details>
+
+        <h3>Welt-Karte</h3>
+        <label>aisstream.io-Schlüssel <small>(kostenlos: aisstream.io → mit GitHub anmelden → API Keys → Create. Dann zeigt die Satellitenkarte echte Schiffe live.)</small>
+          <input name="aisstream_key" type="password" autocomplete="off"></label>
+        <label>Google-Maps-Schlüssel <small>(optional: echtes 3D, Street View und Wege direkt in Nova. Google Cloud → Maps Platform → Schlüssel. Google will dafür ein Zahlungskonto, die Gratis-Menge reicht für dich; stell trotzdem ein Budget-Limit ein.)</small>
+          <input name="google_maps_key" type="password" autocomplete="off"></label>
+
+        <h3>Brille (MentraOS)</h3>
+        <p class="hint">Für Smart Glasses mit MentraOS (z. B. Even Realities G1, Mentra Live). Die kleine Brillen-App läuft auf diesem PC und fragt Nova; nur du (dein Mentra-Konto) kommst durch. Anleitung liegt bei der Brillen-App.</p>
+        <button type="button" id="brille-schluessel">Schlüssel kopieren (Brille &amp; Finanz-Cockpit)</button>
+
+        <h3>Finanzen</h3>
+        <p class="hint">Dein Finanz-Cockpit läuft jetzt direkt in Nova. Deine Daten liegen auf diesem PC; Nova liest und ändert sie selbst. Oder sag einfach „Nova, öffne mein Finanz-Cockpit“.</p>
+        <button type="button" id="cockpit-oeffnen">Finanz-Cockpit öffnen</button>
+        <button type="button" class="ghost" id="cockpit-uebernehmen" title="Erst im Claude-Cockpit oben „An Nova geben“ klicken und speichern">Einträge aus dem Claude-Cockpit übernehmen</button>
 
         <h3>Video-Studio</h3>
         <label>Arbeitsordner für Videos <small>hier schneidet Nova (Rohmaterial, Remotion, Skills, fertige Videos)</small>
-          <input name="video_ordner" placeholder="z. B. D:\Nova-Videos" />
+          <input name="video_ordner" placeholder="z. B. D:\Nova-Videos">
         </label>
 
         <h3>Zusatz-Dienste (MCP)</h3>
@@ -151,23 +201,32 @@
           </select>
         </label>
         <p class="hint" id="voice-status"></p>
+        <details class="optional">
+          <summary>Bessere Stimme <small>(optional – ohne Schlüssel spricht Nova mit der kostenlosen Google- oder PC-Stimme)</small></summary>
         <div class="row">
-          <label>ElevenLabs API-Schlüssel (beginnt mit sk_) <input name="elevenlabs_api_key" type="password" autocomplete="off" /></label>
+          <label>ElevenLabs API-Schlüssel (beginnt mit sk_) <input name="elevenlabs_api_key" type="password" autocomplete="off"></label>
           <button type="button" class="ghost" id="btn-check-key">Prüfen</button>
         </div>
         <p class="hint" id="key-hint"></p>
         <label>Cartesia (Sonic) API-Schlüssel <small>sehr schnelle Stimme mit Deutsch, kostenloser Einstieg mit begrenzten Credits – wird, wenn gesetzt, zuerst benutzt</small>
-          <input name="cartesia_api_key" type="password" autocomplete="off" /></label>
+          <input name="cartesia_api_key" type="password" autocomplete="off"></label>
         <div class="row">
-          <label>Cartesia-Stimmen-ID <input name="cartesia_voice_id" placeholder="z. B. deutsche Sonic-Stimme" /></label>
-          <label>Cartesia-Modell <input name="cartesia_model" placeholder="sonic-2" /></label>
+          <label>Cartesia-Stimmen-ID <input name="cartesia_voice_id" placeholder="z. B. deutsche Sonic-Stimme"></label>
+          <label>Cartesia-Modell <input name="cartesia_model" placeholder="sonic-2"></label>
+        </div>
+        <label>Fish Audio API-Schlüssel <small>sehr natürliche Stimme (fish.audio → Konto → API Keys) – kommt direkt nach Cartesia, damit die PC-Stimme so selten wie möglich spricht</small>
+          <input name="fish_api_key" type="password" autocomplete="off"></label>
+        <div class="row">
+          <label>Fish-Stimmen-ID <input name="fish_voice_id" placeholder="leer = Standard; ID einer deutschen Männerstimme von fish.audio"></label>
+          <label>Fish-Modell <input name="fish_model" placeholder="s1"></label>
         </div>
         <label>Kostenlose KI-Stimme: Azure-Speech-Schlüssel <small>Gratis-Stufe F0, 500.000 Zeichen im Monat</small>
-          <input name="azure_speech_key" type="password" autocomplete="off" /></label>
+          <input name="azure_speech_key" type="password" autocomplete="off"></label>
         <div class="row">
-          <label>Azure-Region <input name="azure_speech_region" placeholder="westeurope" /></label>
-          <label>Azure-Stimme <input name="azure_voice" placeholder="de-DE-ConradNeural" /></label>
+          <label>Azure-Region <input name="azure_speech_region" placeholder="westeurope"></label>
+          <label>Azure-Stimme <input name="azure_voice" placeholder="de-DE-ConradNeural"></label>
         </div>
+        </details>
         <label>Kostenlose Google-Stimme <small>mit deinem Google-AI-Studio-Schlüssel (bei den freien KIs), klingt sehr natürlich</small>
           <select name="google_stimme">
             <option value="Charon">Charon (männlich, ruhig)</option>
@@ -182,7 +241,7 @@
           </select>
         </label>
         <div class="row">
-          <label>Stimmen-ID <input name="elevenlabs_voice_id" /></label>
+          <label>Stimmen-ID <input name="elevenlabs_voice_id"></label>
           <button type="button" class="ghost" id="btn-voices">Stimmen</button>
         </div>
         <div id="voice-list" class="voices"></div>
@@ -193,39 +252,45 @@
               <option value="immer">Immer auf das Weckwort</option>
             </select>
           </label>
-          <label>Weckwort <input name="wake_word" /></label>
+          <label>Weckwort <input name="wake_word"></label>
         </div>
-        <label class="check"><input type="checkbox" name="follow_up" /> Nach einer Antwort kurz ohne Weckwort weiterreden (Nova merkt, ob du mit ihm oder mit jemand anderem sprichst)</label>
-        <label class="check"><input type="checkbox" name="snap_wake" /> Mit zweimal Schnipsen wecken (zusätzlich zum Weckwort; nur bei „immer zuhören“)</label>
-        <label class="check"><input type="checkbox" name="voice_lock" /> Nur auf meine Stimme hören</label>
+        <div class="row ohr-row">
+          <button type="button" class="ghost" id="btn-weckwort-lernen" title="Du sagst 5× „Nova“, danach erkennt Nova dich noch sicherer (alles lokal)">Weckwort lernen</button>
+          <span class="hint" id="ohr-stand">Ohr: lädt …</span>
+        </div>
+        <label class="check"><input type="checkbox" name="follow_up"> Nach einer Antwort kurz ohne Weckwort weiterreden (Nova merkt, ob du mit ihm oder mit jemand anderem sprichst)</label>
+        <label class="check"><input type="checkbox" name="snap_wake"> Mit zweimal Schnipsen wecken (zusätzlich zum Weckwort; nur bei „immer zuhören“)</label>
+        <label class="check"><input type="checkbox" name="voice_lock"> Nur auf meine Stimme hören</label>
         <button type="button" class="ghost" id="btn-enroll">Meine Stimme einlernen</button>
         <p class="hint" id="enroll-hint"></p>
 
         <h3>Erinnerungen</h3>
         <div class="row">
-          <label>Trinken alle … Min. <input name="water_interval_min" type="number" min="0" /></label>
-          <label>Mitdenken alle … Min. <input name="proactive_interval_min" type="number" min="0" /></label>
+          <label>Trinken alle … Min. <input name="water_interval_min" type="number" min="0"></label>
+          <label>Mitdenken alle … Min. <input name="proactive_interval_min" type="number" min="0"></label>
         </div>
         <div class="row">
-          <label>Aktiv ab (Uhr) <input name="active_from" type="number" min="0" max="23" /></label>
-          <label>Aktiv bis (Uhr) <input name="active_to" type="number" min="0" max="24" /></label>
+          <label>Aktiv ab (Uhr) <input name="active_from" type="number" min="0" max="23"></label>
+          <label>Aktiv bis (Uhr) <input name="active_to" type="number" min="0" max="24"></label>
         </div>
 
         <h3>Selbstständigkeit</h3>
-        <label class="check"><input type="checkbox" name="computer_use" /> Nova darf Bildschirm sehen und Maus &amp; Tastatur bedienen (Esc stoppt)</label>
-        <label class="check"><input type="checkbox" name="skills_auto_approve" /> Selbst geschriebenen Code und neues Aussehen ohne Rückfrage übernehmen</label>
+        <label class="check"><input type="checkbox" name="computer_use"> Nova darf Bildschirm sehen und Maus &amp; Tastatur bedienen (Esc stoppt)</label>
+        <label class="check"><input type="checkbox" name="skills_auto_approve"> Selbst geschriebenen Code und neues Aussehen ohne Rückfrage übernehmen</label>
         <div class="row">
           <button type="button" class="ghost" id="btn-reset-ui">Aussehen zurücksetzen</button>
         </div>
 
         <h3>Discord</h3>
-        <label>Bot-Token <small>(Anleitung in der README)</small> <input name="discord_bot_token" type="password" autocomplete="off" /></label>
-        <label>Deine Discord-ID <small>(für „Nova switch Handy“ – Pflicht, damit sich niemand mit deinem Namen als du ausgeben kann)</small> <input name="discord_user_id" /></label>
+        <label>Bot-Token <small>(Anleitung in der README)</small> <input name="discord_bot_token" type="password" autocomplete="off"></label>
+        <label>Deine Discord-ID <small>(für „Nova switch Handy“ – Pflicht, damit sich niemand mit deinem Namen als du ausgeben kann)</small> <input name="discord_user_id"></label>
+
+        <p class="hint">„Discord stumm“ / „Discord taub“: In Discord unter Einstellungen → Tastenbelegung einmal „Stummschalten umschalten“ auf <b>Strg+Umschalt+F9</b> und „Ein-/Ausgabe deaktivieren umschalten“ auf <b>Strg+Umschalt+F10</b> legen. Dann schaltet Nova sofort, auch im Spiel.</p>
 
         <h3>E-Mail (Gmail)</h3>
-        <label>Gmail-Adresse <input name="email_adresse" autocomplete="off" placeholder="name@gmail.com" /></label>
+        <label>Gmail-Adresse <input name="email_adresse" autocomplete="off" placeholder="name@gmail.com"></label>
         <label>App-Passwort <small>(nicht dein normales Passwort: myaccount.google.com/apppasswords → Name „Nova“ → die 16 Zeichen hier rein. Geht nur mit Bestätigung in zwei Schritten. Jederzeit dort widerrufbar.)</small>
-          <input name="email_app_passwort" type="password" autocomplete="off" /></label>
+          <input name="email_app_passwort" type="password" autocomplete="off"></label>
         <small>Nova liest deine Mails nur, wenn du fragst, und schickt nur, wenn du es selbst sagst.</small>
 
         <h3>Handy</h3>
@@ -239,6 +304,16 @@
           <small>Damit „PC einschalten“ vom Handy bis zu Nova durchkommt. Es öffnet sich „Autologon“ von Microsoft: dort dein Windows-Passwort eintippen und „Enable“ klicken. Nova sieht das Passwort nie. Abschalten: dasselbe Fenster, „Disable“. Achtung: Wer an deinen PC kommt, ist dann ohne Passwort drin.</small>
         </div>
 
+        <h3>Credits &amp; Verbrauch</h3>
+        <small>Was Nova bei welcher KI wirklich verbraucht hat: von Nova selbst mitgezählt, bei den freien KIs zusätzlich direkt aus FreeLLMAPI. Wie viel Rest-Guthaben im Claude- oder ChatGPT-Abo übrig ist, verraten Anthropic und OpenAI nicht. Darum siehst du hier den Verbrauch und wann zuletzt ein Limit kam.</small>
+        <div class="row"><button type="button" class="ghost" id="btn-nutzung">Aktualisieren</button></div>
+        <div id="ki-nutzung" class="nutzung"><small>…</small></div>
+
+        <h3>Was macht Nova? (KI-Protokoll)</h3>
+        <small>Jede Frage, welche KI geantwortet hat und warum, welche Werkzeuge liefen und was blockiert hat. Neueste oben.</small>
+        <div class="row"><button type="button" class="ghost" id="btn-protokoll">Aktualisieren</button></div>
+        <div id="ki-protokoll" class="protokoll"><small>Noch nichts passiert.</small></div>
+
         <h3>Sicherheit (Wache)</h3>
         <small>Die Wache läuft immer und lässt sich nicht abschalten. Sie meldet Angriffe, sperrt Angreifer aus und schreibt mit, wer es war.</small>
         <div class="row">
@@ -246,10 +321,12 @@
           <button type="button" class="ghost" id="btn-security-unlock">Sperre aufheben</button>
         </div>
         <div id="security-status" class="security-status"><small>…</small></div>
+        <label class="check"><input type="checkbox" name="download_waechter"> Virenwächter: jede neue Datei in Downloads und auf dem Desktop sofort prüfen (Defender, Unterschrift, Herkunft, Tricks)</label>
 
         <h3>PC</h3>
         <label>Programme, die Nova starten darf <small>name = Pfad</small>
-          <textarea name="apps" rows="3" placeholder="discord = C:\Users\Varo\AppData\Local\Discord\Update.exe&#10;spotify = spotify:"></textarea>
+          <textarea name="apps" rows="3" placeholder="discord = C:\Users\Varo\AppData\Local\Discord\Update.exe
+spotify = spotify:"></textarea>
         </label>
         <label>Geräte für Wake-on-LAN <small>name = MAC</small>
           <textarea name="devices" rows="2" placeholder="server = AA:BB:CC:DD:EE:FF"></textarea>
@@ -258,12 +335,12 @@
         <h3>Stream &amp; OBS</h3>
         <p class="hint">In OBS: Werkzeuge → WebSocket-Server-Einstellungen → „WebSocket-Server aktivieren“, Passwort hier eintragen.</p>
         <div class="row">
-          <label>OBS-WebSocket <input name="obs.url" placeholder="ws://127.0.0.1:4455" /></label>
-          <label>Passwort <input name="obs.passwort" type="password" autocomplete="off" /></label>
+          <label>OBS-WebSocket <input name="obs.url" placeholder="ws://127.0.0.1:4455"></label>
+          <label>Passwort <input name="obs.passwort" type="password" autocomplete="off"></label>
         </div>
-        <label>Pfad zu OBS <input name="obs.pfad" placeholder="C:\Program Files\obs-studio\bin\64bit\obs64.exe" /></label>
+        <label>Pfad zu OBS <input name="obs.pfad" placeholder="C:\Program Files\obs-studio\bin\64bit\obs64.exe"></label>
         <div class="row">
-          <label>OBS auf Bildschirm <input name="obs.bildschirm" type="number" min="1" max="6" /></label>
+          <label>OBS auf Bildschirm <input name="obs.bildschirm" type="number" min="1" max="6"></label>
           <label>Bereich
             <select name="obs.bereich">
               <option value="links-unten">links unten</option>
@@ -277,8 +354,8 @@
           </label>
         </div>
         <div class="row">
-          <label>Szene für Stream-Start <input name="obs.szene_start" placeholder="Starting" /></label>
-          <label>Szene für Aufnahmen <input name="obs.szene_aufnahme" placeholder="Aufnahme" /></label>
+          <label>Szene für Stream-Start <input name="obs.szene_start" placeholder="Starting"></label>
+          <label>Szene für Aufnahmen <input name="obs.szene_aufnahme" placeholder="Aufnahme"></label>
         </div>
         <label>Wo streamst du?
           <select name="obs.plattform">
@@ -287,10 +364,12 @@
             <option value="youtube">YouTube</option>
           </select>
         </label>
-        <label>Twitch Client-ID <small>dev.twitch.tv → Anwendung, Typ „Öffentlich“</small> <input name="obs.twitch_client_id" /></label>
+        <label>Twitch Client-ID <small>dev.twitch.tv → Anwendung, Typ „Öffentlich“</small> <input name="obs.twitch_client_id"></label>
+        <div class="row"><button type="button" id="twitch-verbinden">Twitch verbinden</button><button type="button" id="twitch-pruefen">Twitch prüfen</button></div>
+        <small id="twitch-stand"></small>
         <div class="row">
-          <label>YouTube Client-ID <small>Google Cloud, Typ „Fernseher/begrenzte Eingabe“</small> <input name="obs.youtube_client_id" /></label>
-          <label>YouTube Client-Secret <input name="obs.youtube_client_secret" type="password" autocomplete="off" /></label>
+          <label>YouTube Client-ID <small>Google Cloud, Typ „Fernseher/begrenzte Eingabe“</small> <input name="obs.youtube_client_id"></label>
+          <label>YouTube Client-Secret <input name="obs.youtube_client_secret" type="password" autocomplete="off"></label>
         </div>
         <label>Dein Stil für Titel und Beschreibung
           <textarea name="obs.stil" rows="3"></textarea>
@@ -307,5 +386,13 @@
   <div class="toast" id="toast" role="status"></div>
   <script src="world.js"></script>
   <script src="app.js"></script>
-</body>
-</html>
+  <script src="buehne.js"></script>
+  <script src="vendor/ort/ort.wasm.min.js"></script>
+  <script src="ohr.js"></script>
+  <script src="sprecher.js"></script>
+  <script src="kugel3d.js"></script>
+  <script src="smartturn.js"></script>
+  <script src="echtzeit.js"></script>
+
+
+</body></html>
