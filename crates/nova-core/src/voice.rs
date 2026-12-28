@@ -496,7 +496,7 @@ pub async fn speak_any_opts(settings: &Settings, text: &str, free_only: bool, ge
     // Cartesia zuerst, wenn eingerichtet (sehr schnell, Deutsch) – außer im Nur-kostenlos-Modus.
     if !free_only && settings.voice_engine != "kostenlos" && cartesia_usable(settings) {
         match speak_cartesia(settings, text).await {
-            Ok(mp3) => return Ok((mp3, "audio/mpeg")),
+            Ok(mp3) => return Ok((merke("Cartesia", mp3), "audio/mpeg")),
             Err(e) => {
                 why = e.to_string();
                 let low = why.to_lowercase();
@@ -509,7 +509,7 @@ pub async fn speak_any_opts(settings: &Settings, text: &str, free_only: bool, ge
     }
     if !free_only && eleven_usable(settings) {
         match speak(settings, text).await {
-            Ok(mp3) => return Ok((mp3, "audio/mpeg")),
+            Ok(mp3) => return Ok((merke("ElevenLabs", mp3), "audio/mpeg")),
             Err(e) => {
                 why = e.to_string();
                 maybe_pause(&why);
@@ -518,7 +518,7 @@ pub async fn speak_any_opts(settings: &Settings, text: &str, free_only: bool, ge
     }
     if gemini && gemini_on(settings) {
         match speak_gemini(settings, text).await {
-            Ok(wav) => return Ok((wav, "audio/wav")),
+            Ok(wav) => return Ok((merke("Google", wav), "audio/wav")),
             Err(e) => {
                 log::warn!("Google-Stimme: {e}");
                 *LAST_PROBLEM.lock().unwrap_or_else(|e| e.into_inner()) = e.to_string();
@@ -527,15 +527,67 @@ pub async fn speak_any_opts(settings: &Settings, text: &str, free_only: bool, ge
     }
     if azure_on(settings) {
         match speak_azure(settings, text).await {
-            Ok(mp3) => return Ok((mp3, "audio/mpeg")),
+            Ok(mp3) => return Ok((merke("Azure", mp3), "audio/mpeg")),
             Err(e) => {
                 log::warn!("Azure-Stimme: {e}");
                 *LAST_PROBLEM.lock().unwrap_or_else(|e| e.into_inner()) = e.to_string();
             }
         }
     }
-    crate::freistimme::speak(text).await.map(|w| (w, "audio/wav")).map_err(|e| {
+    crate::freistimme::speak(text).await.map(|w| (merke("PC-Stimme", w), "audio/wav")).map_err(|e| {
         if why.is_empty() { e } else { anyhow::anyhow!("{why} {e}") }
+    })
+}
+
+/// Welche Stimme zuletzt wirklich gesprochen hat (Name, Uhrzeit) und wie viele Sätze je Stimme seit dem Start.
+static GESPROCHEN: std::sync::Mutex<(String, String, Vec<(&'static str, u32)>)> = std::sync::Mutex::new((String::new(), String::new(), Vec::new()));
+
+fn merke(name: &'static str, audio: Vec<u8>) -> Vec<u8> {
+    let mut g = GESPROCHEN.lock().unwrap_or_else(|e| e.into_inner());
+    g.0 = name.to_string();
+    g.1 = chrono::Local::now().format("%H:%M").to_string();
+    match g.2.iter_mut().find(|(n, _)| *n == name) {
+        Some(e) => e.1 += 1,
+        None => g.2.push((name, 1)),
+    }
+    audio
+}
+
+fn uhrzeit(unix: i64) -> String {
+    chrono::DateTime::from_timestamp(unix, 0)
+        .map(|t| t.with_timezone(&chrono::Local).format("%H:%M").to_string())
+        .unwrap_or_default()
+}
+
+/// Stand der Stimmen-Kette für die Einstellungen: welche Stimme eingerichtet, pausiert oder zuletzt aktiv war.
+/// Zeigt nur, was das Programm wirklich weiß.
+pub fn stand(s: &Settings) -> serde_json::Value {
+    let g = GESPROCHEN.lock().unwrap_or_else(|e| e.into_inner()).clone();
+    let saetze = |n: &str| g.2.iter().find(|(x, _)| *x == n).map(|(_, c)| *c).unwrap_or(0);
+    let nur_frei = s.voice_engine == "kostenlos";
+    let pause = |p: &std::sync::atomic::AtomicI64| {
+        let bis = p.load(std::sync::atomic::Ordering::Relaxed);
+        if bis > now() { uhrzeit(bis) } else { String::new() }
+    };
+    let glied = |name: &str, eingerichtet: bool, aus: &str, pausiert: String, stimme: &str| {
+        serde_json::json!({
+            "name": name, "eingerichtet": eingerichtet, "aus_grund": aus, "pausiert_bis": pausiert,
+            "fehler": "", "stimme": stimme, "saetze_heute": saetze(name),
+        })
+    };
+    let aus = if nur_frei { "aus: „nur kostenlose Stimme“ ist eingestellt" } else { "" };
+    let frei = crate::freistimme::status();
+    serde_json::json!({
+        "letzte": g.0,
+        "letzte_zeit": g.1,
+        "letzter_grund": LAST_PROBLEM.lock().unwrap_or_else(|e| e.into_inner()).clone(),
+        "kette": [
+            glied("Cartesia", !s.cartesia_api_key.is_empty(), aus, pause(&CARTESIA_PAUSE), &s.cartesia_voice_id),
+            glied("ElevenLabs", !s.elevenlabs_api_key.is_empty(), aus, pause(&ELEVEN_PAUSE), &s.elevenlabs_voice_id),
+            glied("Google", gemini_on(s), "", String::new(), &s.google_stimme),
+            glied("Azure", azure_on(s), "", String::new(), &s.azure_voice),
+            glied("PC-Stimme", true, if frei == "bereit" { "" } else { frei.as_str() }, String::new(), ""),
+        ],
     })
 }
 

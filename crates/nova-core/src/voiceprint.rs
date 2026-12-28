@@ -312,6 +312,18 @@ impl Voices {
         self.memory.get_profile(PEOPLE_KEY).and_then(|s| serde_json::from_str(&s).ok()).unwrap_or_default()
     }
 
+    /// Eine gespeicherte Person samt Stimmproben löschen. true, wenn es sie gab.
+    pub fn forget(&self, name: &str) -> bool {
+        let mut p = self.people();
+        let before = p.len();
+        p.retain(|x| !x.name.eq_ignore_ascii_case(name.trim()));
+        if p.len() == before {
+            return false;
+        }
+        self.save_people(&p);
+        true
+    }
+
     fn save_people(&self, p: &[Person]) {
         let _ = self.memory.set_profile(PEOPLE_KEY, &serde_json::to_string(p).unwrap_or_default());
     }

@@ -485,6 +485,39 @@ impl Transport for FreeTransport {
             _ => Err(ApiError::Status(status, text.chars().take(300).collect())),
         }
     }
+
+    /// FreeLLMAPI kann unter /v1/messages auch streamen (stream = true, gleiches SSE-Format wie Claude). So spricht
+    /// Nova auch mit den freien KIs Satz für Satz, statt auf die ganze Antwort zu warten.
+    async fn send_stream(&self, api_key: &str, beta: Option<&str>, body: &Value, on_text: OnText<'_>) -> Result<Value, ApiError> {
+        let base = self.settings.read().unwrap_or_else(|e| e.into_inner()).freellm_base();
+        let mut b = body.clone();
+        b["stream"] = json!(true);
+        let resp = match self
+            .client
+            .post(format!("{base}/messages"))
+            .bearer_auth(api_key)
+            .header("x-api-key", api_key)
+            .header("anthropic-version", API_VERSION)
+            .json(&b)
+            .send()
+            .await
+        {
+            Ok(r) => r,
+            Err(e) => return Err(ApiError::Connection(e.to_string())),
+        };
+        let stream_ok = resp
+            .headers()
+            .get(reqwest::header::CONTENT_TYPE)
+            .and_then(|v| v.to_str().ok())
+            .is_some_and(|t| t.contains("event-stream"));
+        match resp.status().as_u16() {
+            200 if stream_ok => parse_sse(resp.bytes_stream(), on_text).await,
+            401 | 403 => Err(ApiError::Auth),
+            429 => Err(ApiError::RateLimit),
+            // Kein Strom (ältere FreeLLMAPI oder Fehler): normal fragen, Text am Ende einmal durchreichen
+            _ => send_then_emit(self, api_key, beta, body, on_text).await,
+        }
+    }
 }
 
 /// Werkzeug, mit dem Claude Code über das Abo den Bildschirm steuert.
@@ -758,7 +791,7 @@ const MAX_TOOL_ROUNDS: usize = 12;
 /// Eine Aufgabe am Bildschirm braucht viele kleine Schritte.
 const MAX_COMPUTER_ROUNDS: usize = 60;
 const SESSION_IDLE: Duration = Duration::from_secs(45 * 60);
-const FREE_TIMEOUT: Duration = Duration::from_secs(15);
+const FREE_TIMEOUT: Duration = Duration::from_secs(25);
 const SESSION_MAX_MESSAGES: usize = 60;
 
 impl Brain {
@@ -1271,6 +1304,17 @@ impl Brain {
         (reply.trim().to_string(), ok && !gestoppt)
     }
 
+    /// Echte Testfrage an ein Abo („Claude“ oder „ChatGPT“) für den Selbsttest. None = dieses Abo gibt es nicht.
+    pub async fn abo_testen(&self, name: &str) -> Option<Result<String, String>> {
+        let (_, abo) = self.abo.iter().find(|(n, _)| *n == name)?.clone();
+        let stop = Arc::new(AtomicBool::new(false));
+        Some(match tokio::time::timeout(Duration::from_secs(60), abo.run("Antworte nur mit dem Wort OK.", true, stop)).await {
+            Ok(Ok(t)) => Ok(t),
+            Ok(Err(e)) => Err(e.to_string()),
+            Err(_) => Err("keine Antwort nach 60 Sekunden".into()),
+        })
+    }
+
     /// Gast oder Mitgehörtes: eingeschränkt
     fn guest_mode(&self) -> bool {
         self.guest.load(Ordering::SeqCst) || self.heard.load(Ordering::SeqCst)
@@ -1485,12 +1529,18 @@ impl Brain {
             }
             match r {
                 Ok(t) => {
+                    let tokens = crate::nutzung::schaetzen(prompt.len() + t.len());
+                    let wert = if name == "Claude" { crate::nutzung::claude_wert_usd(tokens) } else { 0.0 };
+                    crate::nutzung::zaehlen(&format!("{name}-Abo"), tokens, wert);
                     let t = if t.trim().is_empty() { "Erledigt.".to_string() } else { t };
                     messages.push(json!({"role": "assistant", "content": [{"type": "text", "text": t}]}));
                     return Some((t, true));
                 }
                 Err(AboError::Gestoppt) => return Some(("Okay, ich habe aufgehört.".into(), false)),
                 Err(e) => {
+                    if matches!(e, AboError::Limit(_)) {
+                        crate::nutzung::limit(&format!("{name}-Abo"));
+                    }
                     log::warn!("{name}-Abo: {e}");
                     problems.push((name, e));
                 }
@@ -1619,12 +1669,15 @@ impl Brain {
                 // Freie KIs dürfen nicht lange warten lassen: nach 15 s übernimmt Claude
                 let sent = tokio::time::timeout(
                     FREE_TIMEOUT,
-                    free.send(&s.freellm_key, None, &self.free_body(messages, system)),
+                    free.send_stream(&s.freellm_key, None, &self.free_body(messages, system), &on_text),
                 )
                 .await
                 .unwrap_or_else(|_| Err(ApiError::Connection("zu langsam".into())));
                 match sent {
                     Ok(r) => {
+                        let tokens = r["usage"]["input_tokens"].as_u64().unwrap_or(0) + r["usage"]["output_tokens"].as_u64().unwrap_or(0);
+                        let tokens = if tokens > 0 { tokens } else { crate::nutzung::schaetzen(r["content"].to_string().len()) };
+                        crate::nutzung::zaehlen(crate::nutzung::FREI, tokens, 0.0);
                         let blocks: Vec<Value> = r["content"]
                             .as_array()
                             .cloned()

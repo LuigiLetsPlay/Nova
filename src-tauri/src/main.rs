@@ -8,6 +8,7 @@ mod hintergrund;
 mod leerlauf;
 mod pcsetup;
 mod schnell;
+mod stand;
 
 use base64::Engine;
 use chrono::{Duration, Local};
@@ -894,6 +895,7 @@ fn main() {
             wache.start_watch();
             // Kostenlose Stimme und Spracherkennung als Ersatz für ElevenLabs bereitlegen (einmalig im Hintergrund)
             nova_core::freistimme::set_dir(&data_dir);
+            nova_core::nutzung::set_dir(&data_dir);
             nova_core::freistimme::ensure_installed();
             let settings_path = data_dir.join("settings.json");
             let settings = Arc::new(RwLock::new(Settings::load(&settings_path)));
@@ -1168,6 +1170,15 @@ fn main() {
             schnell::log_ereignis,
             schnell::ki_protokoll,
             schnell::schnellbefehl,
+            stand::brain_overview,
+            stand::ki_nutzung,
+            stand::stimmen_stand,
+            stand::echtzeit_zugang,
+            stand::echtzeit_merken,
+            stand::karten_zugang,
+            stand::feedback,
+            stand::person_vergessen,
+            stand::selbsttest,
             stop_nova,
             approve_change,
             reject_change,

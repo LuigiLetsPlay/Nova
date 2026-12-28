@@ -201,6 +201,17 @@ impl Memory {
             .unwrap_or(0)
     }
 
+    /// Wie viel Nova weiß: (gemerkte Fakten, Gesprächs-Zusammenfassungen, Sätze im Verlauf).
+    pub fn counts(&self) -> (i64, i64, i64) {
+        let conn = self.db.conn();
+        let n = |sql: &str| conn.query_row(sql, [], |r| r.get::<_, i64>(0)).unwrap_or(0);
+        (
+            n("SELECT COUNT(*) FROM facts"),
+            n("SELECT COUNT(*) FROM episodes"),
+            n("SELECT COUNT(*) FROM conversation_log"),
+        )
+    }
+
     /// Bis zu welcher Gesprächszeile schon zusammengefasst wurde.
     pub fn episodes_upto(&self) -> i64 {
         self.db
