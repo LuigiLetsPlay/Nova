@@ -59,6 +59,8 @@ pub struct Settings {
 
     pub water_interval_min: i64,
     pub proactive_interval_min: i64,
+    /// Nach so vielen Minuten ohne Maus/Tastatur erledigt Nova seine Hintergrund-Aufträge (0 = aus)
+    pub leerlauf_minuten: i64,
     pub active_from: u32,
     pub active_to: u32,
 
@@ -261,6 +263,7 @@ impl Default for Settings {
             skills_auto_approve: false,
             water_interval_min: 60,
             proactive_interval_min: 45,
+            leerlauf_minuten: 4,
             active_from: 8,
             active_to: 23,
             apps: BTreeMap::new(),

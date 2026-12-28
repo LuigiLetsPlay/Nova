@@ -308,8 +308,10 @@ pub mod imp {
             if SetForegroundWindow(hwnd) == 0 {
                 // Windows lässt Hintergrund-Programme nur nach einer Tastatureingabe nach vorne: kurz Alt tippen.
                 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{keybd_event, KEYEVENTF_KEYUP, VK_MENU};
+                crate::leerlauf::eigene_eingabe(true);
                 keybd_event(VK_MENU as u8, 0, 0, 0);
                 keybd_event(VK_MENU as u8, 0, KEYEVENTF_KEYUP, 0);
+                crate::leerlauf::eigene_eingabe(false);
                 if SetForegroundWindow(hwnd) == 0 {
                     return Err(ToolError::new("Windows hat das Fenster nicht nach vorne gelassen."));
                 }

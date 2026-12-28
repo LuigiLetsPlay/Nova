@@ -7,6 +7,7 @@
 //! Claude sieht das neue Werkzeug dann automatisch.
 
 pub mod anleitungen;
+pub mod auftraege;
 pub mod beobachter;
 pub mod calendar;
 pub mod citrus;

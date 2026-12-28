@@ -718,6 +718,8 @@ pub struct Brain {
     abo_control: AtomicBool,
     /// Gedanken von sich aus: nie ans Abo oder an die bezahlte API weitergeben
     quiet: AtomicBool,
+    /// Läuft gerade ein Hintergrund-Auftrag, den er selbst aufgetragen hat? (Abo ohne Rückfrage, nie bezahlte API)
+    auftrag: AtomicBool,
     /// Er hat gerade „ja“ zur bezahlten API gesagt: dieser eine Auftrag darf sie benutzen
     paid_once: AtomicBool,
     /// Auftrag, für den Nova gefragt hat, ob er die bezahlte API nehmen darf
@@ -781,6 +783,7 @@ impl Brain {
             abo_active: AtomicBool::new(false),
             abo_control: AtomicBool::new(false),
             quiet: AtomicBool::new(false),
+            auftrag: AtomicBool::new(false),
             paid_once: AtomicBool::new(false),
             paid_pending: Default::default(),
             claude_pending: Default::default(),
@@ -1241,6 +1244,27 @@ impl Brain {
         Some(reply)
     }
 
+    /// Einen Hintergrund-Auftrag abarbeiten, während er nicht am PC ist. Gibt (Antwort, ok) zurück; `ok = false`
+    /// heißt Fehler oder gestoppt (er kam zurück). Nova spricht dabei nicht.
+    pub async fn hintergrund_auftrag(&self, anweisung: &str) -> (String, bool) {
+        let s = self.settings();
+        let _guard = self.session.lock().await;
+        self.guest.store(false, Ordering::SeqCst);
+        self.heard.store(false, Ordering::SeqCst);
+        self.stop.store(false, Ordering::SeqCst);
+        *self.last_task.lock().unwrap_or_else(|e| e.into_inner()) = anweisung.to_string();
+        let now = Local::now().naive_local();
+        let system = self.build_system(&s.user_name);
+        let mut messages = vec![json!({"role": "user", "content": format!("{}\n{}", self.turn_context(now), anweisung)})];
+        self.auftrag.store(true, Ordering::SeqCst);
+        let (reply, ok) = self.run_loop(&s, &mut messages, &system, false).await;
+        self.auftrag.store(false, Ordering::SeqCst);
+        let gestoppt = self.stopped();
+        self.stop.store(false, Ordering::SeqCst);
+        let _ = self.memory.log("Nova (Hintergrund-Auftrag)", reply.trim());
+        (reply.trim().to_string(), ok && !gestoppt)
+    }
+
     /// Gast oder Mitgehörtes: eingeschränkt
     fn guest_mode(&self) -> bool {
         self.guest.load(Ordering::SeqCst) || self.heard.load(Ordering::SeqCst)
@@ -1388,7 +1412,10 @@ impl Brain {
         // Reihenfolge: was er gerade verlangt hat, sonst seine Einstellung (Claude oder ChatGPT zuerst)
         let wish = self.prefer.lock().unwrap_or_else(|e| e.into_inner()).take();
         // Er hat ausdrücklich Claude verlangt oder eben „ja“ gesagt: nicht nochmal fragen
-        let claude_ok = self.claude_ok_once.swap(false, Ordering::SeqCst) || wish == Some("Claude") || !s.claude_fragen;
+        let claude_ok = self.claude_ok_once.swap(false, Ordering::SeqCst)
+            || wish == Some("Claude")
+            || !s.claude_fragen
+            || self.auftrag.load(Ordering::SeqCst);
         let first = wish.unwrap_or(if s.abo_zuerst == "chatgpt" { "ChatGPT" } else { "Claude" });
         let mut list: Vec<(&'static str, Arc<dyn AboRunner>)> = self
             .abo
@@ -1479,7 +1506,9 @@ impl Brain {
             AboError::Limit(_) => format!("Dein {limited}-Abo ist gerade im Limit."),
             _ => "Claude und ChatGPT über deine Abos haben gerade nicht geklappt.".to_string(),
         };
-        if owner && !s.anthropic_api_key.is_empty() {
+        if self.auftrag.load(Ordering::SeqCst) {
+            // Im Hintergrund nie Geld ausgeben und nicht fragen: später nochmal versuchen
+        } else if owner && !s.anthropic_api_key.is_empty() {
             *self.paid_pending.lock().unwrap_or_else(|e| e.into_inner()) =
                 Some(self.last_task.lock().unwrap_or_else(|e| e.into_inner()).clone());
             text.push_str(" Ich könnte es über die bezahlte Claude-API machen, das kostet aber Guthaben. Soll ich? Sag einfach ja.");

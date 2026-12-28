@@ -5,6 +5,7 @@ mod audio;
 mod computer;
 mod desktop;
 mod hintergrund;
+mod leerlauf;
 mod pcsetup;
 
 use base64::Engine;
@@ -903,6 +904,7 @@ fn main() {
             registry.register(Arc::new(MemoryPlugin { memory: memory.clone() }))?;
             registry.register(Arc::new(CalendarPlugin { calendar: calendar.clone() }))?;
             registry.register(Arc::new(ListsPlugin { memory: memory.clone() }))?;
+            registry.register(Arc::new(nova_core::tools::auftraege::AuftraegePlugin { memory: memory.clone() }))?;
             registry.register(Arc::new(nova_core::tools::ki::KiPlugin::new(settings.clone())))?;
             registry.register(Arc::new(nova_core::tools::internet::InternetPlugin::new(Arc::new(skills::PowerShell))))?;
             registry.register(Arc::new(nova_core::tools::anleitungen::AnleitungenPlugin::new(
@@ -1124,6 +1126,7 @@ fn main() {
                 .build()?;
 
             start_scheduler(app.handle().clone());
+            leerlauf::starte(app.handle().clone());
             start_handy_loop(app.handle().clone());
             Ok(())
         })

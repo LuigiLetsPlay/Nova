@@ -3602,8 +3602,8 @@ $("#composer").addEventListener("submit", (e) => {
 // Erinnerungen & eigene Gedanken -> Hinweis-Karte + Stimme
 // ---------------------------------------------------------------------------
 const noticeQueue = [];
-const NOTICE_SPRECHEN = new Set(["termin", "geburtstag", "sicherheit", "trinken", "handy", "chat"]);
-const NOTICE_TITLE = { chat: "Twitch-Chat", gelernt: "Gelernt", termin: "Erinnerung", geburtstag: "Geburtstag", trinken: "Trinken", gedanke: "Idee", handy: "Handy", sicherheit: "Sicherheit", leistung: "Leistung", leise: "Info" };
+const NOTICE_SPRECHEN = new Set(["termin", "geburtstag", "sicherheit", "trinken", "handy", "chat", "auftrag"]);
+const NOTICE_TITLE = { auftrag: "Im Hintergrund erledigt", chat: "Twitch-Chat", gelernt: "Gelernt", termin: "Erinnerung", geburtstag: "Geburtstag", trinken: "Trinken", gedanke: "Idee", handy: "Handy", sicherheit: "Sicherheit", leistung: "Leistung", leise: "Info" };
 listen("nova-notice", (e) => { noticeQueue.push(e.payload); drainNotices(); });
 async function drainNotices() {
   if (drainNotices.running) return;
@@ -3931,6 +3931,7 @@ $("#settings-form").addEventListener("submit", async (e) => {
     wake_word: f.wake_word.value.trim().toLowerCase() || "nova",
     water_interval_min: num("water_interval_min"),
     proactive_interval_min: num("proactive_interval_min"),
+    leerlauf_minuten: f.leerlauf_minuten ? num("leerlauf_minuten") : 4,
     active_from: num("active_from"),
     active_to: num("active_to"),
     computer_use: f.computer_use.checked,

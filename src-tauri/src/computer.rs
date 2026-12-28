@@ -100,7 +100,15 @@ impl ComputerDriver for Control {
         if !matches!(action, "screenshot" | "zoom" | "wait") && crate::hintergrund::mouse_blocked() {
             return Err(crate::hintergrund::BLOCKED.into());
         }
-        imp::execute(self, action, input)
+        let eingabe = !matches!(action, "screenshot" | "zoom" | "wait");
+        if eingabe {
+            crate::leerlauf::eigene_eingabe(true);
+        }
+        let r = imp::execute(self, action, input);
+        if eingabe {
+            crate::leerlauf::eigene_eingabe(false);
+        }
+        r
     }
 }
 
