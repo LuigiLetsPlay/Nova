@@ -523,6 +523,11 @@ impl Settings {
     }
 
     /// Basis-URL mit /v1 (egal, ob der Nutzer es mit oder ohne eingetragen hat).
+    /// Text einer Einstellung, die dieser Kern nicht als eigenes Feld führt (z. B. `fish_api_key`). Fehlt sie: leer.
+    pub fn extra_text(&self, name: &str) -> String {
+        self.extra.get(name).and_then(|v| v.as_str()).unwrap_or("").trim().to_string()
+    }
+
     pub fn freellm_base(&self) -> String {
         let u = self.freellm_url.trim().trim_end_matches('/');
         if u.ends_with("/v1") { u.to_string() } else { format!("{u}/v1") }

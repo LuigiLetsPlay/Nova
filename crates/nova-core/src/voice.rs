@@ -96,6 +96,48 @@ pub async fn speak_cartesia(settings: &Settings, text: &str) -> anyhow::Result<V
     Ok(resp.bytes().await?.to_vec())
 }
 
+/// Fish Audio: sehr natürliche Stimme. Schlüssel, Stimme und Modell stehen in den Einstellungen.
+pub async fn speak_fish(settings: &Settings, text: &str) -> anyhow::Result<Vec<u8>> {
+    let key = settings.extra_text("fish_api_key");
+    anyhow::ensure!(!key.is_empty(), "Kein Fish-Audio-Schlüssel");
+    let modell = settings.extra_text("fish_model");
+    let mut body = serde_json::json!({"text": text, "format": "mp3", "mp3_bitrate": 128, "latency": "normal", "normalize": true});
+    let stimme = settings.extra_text("fish_voice_id");
+    if !stimme.is_empty() {
+        body["reference_id"] = serde_json::json!(stimme);
+    }
+    let resp = client()
+        .post("https://api.fish.audio/v1/tts")
+        .bearer_auth(&key)
+        .header("model", if modell.is_empty() { "s1" } else { modell.as_str() })
+        .json(&body)
+        .send()
+        .await?;
+    let status = resp.status().as_u16();
+    if status != 200 {
+        let body = resp.text().await.unwrap_or_default();
+        anyhow::bail!(fish_error(status, &body));
+    }
+    Ok(resp.bytes().await?.to_vec())
+}
+
+fn fish_error(status: u16, body: &str) -> String {
+    let lower = body.to_lowercase();
+    if status == 401 || status == 403 {
+        "Fish-Audio-Schlüssel ungültig (fish.audio → API Keys).".into()
+    } else if status == 402 || lower.contains("credit") || lower.contains("balance") || lower.contains("quota") {
+        "Fish-Audio-Credits aufgebraucht – Nova nimmt solange eine andere Stimme.".into()
+    } else {
+        format!("Fish-Audio-Fehler {status}: {}", detail(body))
+    }
+}
+
+static FISH_PAUSE: std::sync::atomic::AtomicI64 = std::sync::atomic::AtomicI64::new(0);
+
+pub fn fish_usable(settings: &Settings) -> bool {
+    !settings.extra_text("fish_api_key").is_empty() && now() >= FISH_PAUSE.load(std::sync::atomic::Ordering::Relaxed)
+}
+
 fn cartesia_error(status: u16, body: &str) -> String {
     let lower = body.to_lowercase();
     if status == 401 || lower.contains("api key") || lower.contains("unauthorized") {
@@ -507,6 +549,19 @@ pub async fn speak_any_opts(settings: &Settings, text: &str, free_only: bool, ge
             }
         }
     }
+    // Fish Audio direkt nach Cartesia, damit die PC-Stimme so selten wie möglich spricht
+    if !free_only && settings.voice_engine != "kostenlos" && fish_usable(settings) {
+        match speak_fish(settings, text).await {
+            Ok(mp3) => return Ok((merke("Fish Audio", mp3), "audio/mpeg")),
+            Err(e) => {
+                why = e.to_string();
+                if why.contains("ungültig") || why.contains("aufgebraucht") {
+                    FISH_PAUSE.store(now() + 6 * 3600, std::sync::atomic::Ordering::Relaxed);
+                }
+                *LAST_PROBLEM.lock().unwrap_or_else(|e| e.into_inner()) = why.clone();
+            }
+        }
+    }
     if !free_only && eleven_usable(settings) {
         match speak(settings, text).await {
             Ok(mp3) => return Ok((merke("ElevenLabs", mp3), "audio/mpeg")),
@@ -583,6 +638,7 @@ pub fn stand(s: &Settings) -> serde_json::Value {
         "letzter_grund": LAST_PROBLEM.lock().unwrap_or_else(|e| e.into_inner()).clone(),
         "kette": [
             glied("Cartesia", !s.cartesia_api_key.is_empty(), aus, pause(&CARTESIA_PAUSE), &s.cartesia_voice_id),
+            glied("Fish Audio", !s.extra_text("fish_api_key").is_empty(), aus, pause(&FISH_PAUSE), &s.extra_text("fish_voice_id")),
             glied("ElevenLabs", !s.elevenlabs_api_key.is_empty(), aus, pause(&ELEVEN_PAUSE), &s.elevenlabs_voice_id),
             glied("Google", gemini_on(s), "", String::new(), &s.google_stimme),
             glied("Azure", azure_on(s), "", String::new(), &s.azure_voice),
@@ -624,6 +680,25 @@ pub async fn transcribe(settings: &Settings, audio: Vec<u8>, mime: &str) -> anyh
     }
     let v: serde_json::Value = serde_json::from_str(&body)?;
     Ok(v["text"].as_str().unwrap_or("").trim().to_string())
+}
+
+#[cfg(test)]
+mod fish_tests {
+    use super::*;
+
+    #[test]
+    fn fish_fehler_sind_verstaendlich() {
+        assert!(fish_error(401, "").contains("ungültig"));
+        assert!(fish_error(402, "").contains("aufgebraucht"));
+        assert!(fish_error(400, r#"{"message":"insufficient balance"}"#).contains("aufgebraucht"));
+        assert!(fish_error(500, "kaputt").starts_with("Fish-Audio-Fehler 500"));
+        let mut s = Settings::default();
+        assert!(!fish_usable(&s));
+        s.extra.insert("fish_api_key".into(), serde_json::json!("abc"));
+        assert!(fish_usable(&s));
+        assert_eq!(stand(&s)["kette"][1]["name"], "Fish Audio");
+        assert_eq!(stand(&s)["kette"][1]["eingerichtet"], true);
+    }
 }
 
 #[cfg(test)]

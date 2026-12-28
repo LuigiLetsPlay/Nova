@@ -20,6 +20,47 @@ const PITCH_MIN: f64 = 0.22;
 
 /// Profil-Schlüssel im Gedächtnis
 pub const PROFILE_KEY: &str = "_stimmabdruck_pc";
+/// Fingerabdrücke seiner Stimme aus dem neuronalen Modell
+pub const EMB_KEY: &str = "_stimm_emb_proben";
+const MAX_EMBS: usize = 40;
+/// Ähnlichkeit zum Mittel seiner Fingerabdrücke (1 = gleich): ab hier sicher er (wird dazugelernt) / er / knapp daneben.
+/// Übliche Werte für dieses Modell; am echten Mikrofon noch nicht nachgemessen.
+const EMB_SICHER: f64 = 0.62;
+const EMB_ER: f64 = 0.50;
+const EMB_NAH: f64 = 0.36;
+
+/// Bringt einen Fingerabdruck auf Länge 1. None bei leerem oder kaputtem Vektor.
+pub fn norm(v: &[f64]) -> Option<Vec<f64>> {
+    let l = v.iter().map(|x| x * x).sum::<f64>().sqrt();
+    (v.len() >= 16 && l.is_finite() && l > 1e-9).then(|| v.iter().map(|x| x / l).collect())
+}
+
+/// Ähnlichkeit zweier Fingerabdrücke (−1 … 1).
+pub fn kosinus(a: &[f64], b: &[f64]) -> f64 {
+    if a.len() != b.len() || a.is_empty() {
+        return 0.0;
+    }
+    let (mut ab, mut aa, mut bb) = (0.0, 0.0, 0.0);
+    for (x, y) in a.iter().zip(b) {
+        ab += x * y;
+        aa += x * x;
+        bb += y * y;
+    }
+    if aa <= 0.0 || bb <= 0.0 { 0.0 } else { ab / (aa.sqrt() * bb.sqrt()) }
+}
+
+/// Mittel mehrerer Fingerabdrücke (nur gleich lange zählen).
+pub fn mitte(alle: &[Vec<f64>]) -> Option<Vec<f64>> {
+    let n = alle.first()?.len();
+    let passend: Vec<&Vec<f64>> = alle.iter().filter(|e| e.len() == n).collect();
+    let mut m = vec![0.0; n];
+    for e in &passend {
+        for (i, x) in e.iter().enumerate() {
+            m[i] += x;
+        }
+    }
+    norm(&m.iter().map(|x| x / passend.len() as f64).collect::<Vec<_>>())
+}
 
 fn hz_to_mel(f: f64) -> f64 {
     2595.0 * (1.0 + f / 700.0).log10()
@@ -310,6 +351,63 @@ impl Voices {
 
     pub fn people(&self) -> Vec<Person> {
         self.memory.get_profile(PEOPLE_KEY).and_then(|s| serde_json::from_str(&s).ok()).unwrap_or_default()
+    }
+
+    // ---------- Stimm-Fingerabdruck aus dem neuronalen Modell (CAM++, läuft in der Oberfläche) ----------
+
+    /// Gespeicherte Fingerabdrücke seiner Stimme (je Satz 512 Zahlen, auf Länge 1 gebracht).
+    pub fn embs(&self) -> Vec<Vec<f64>> {
+        self.memory.get_profile(EMB_KEY).and_then(|s| serde_json::from_str(&s).ok()).unwrap_or_default()
+    }
+
+    pub fn emb_anzahl(&self) -> usize {
+        self.embs().len()
+    }
+
+    /// Einlernen: ersetzt die gespeicherten Fingerabdrücke (mindestens drei brauchbare Sätze).
+    pub fn emb_einlernen(&self, neu: &[Vec<f64>]) -> bool {
+        let gut: Vec<Vec<f64>> = neu.iter().filter_map(|e| norm(e)).collect();
+        if gut.len() < 3 {
+            return false;
+        }
+        self.memory.set_profile(EMB_KEY, &serde_json::to_string(&gut).unwrap_or_default()).is_ok()
+    }
+
+    /// Sicher er: Fingerabdruck dazulernen (höchstens `MAX_EMBS`, die ältesten fallen raus).
+    fn emb_lernen(&self, e: Vec<f64>) {
+        let mut alle = self.embs();
+        alle.push(e);
+        if alle.len() > MAX_EMBS {
+            let weg = alle.len() - MAX_EMBS;
+            alle.drain(0..weg);
+        }
+        let _ = self.memory.set_profile(EMB_KEY, &serde_json::to_string(&alle).unwrap_or_default());
+    }
+
+    /// Wer spricht? Mit Fingerabdruck (falls die Oberfläche einen liefert und er eingelernt ist) – das ist deutlich
+    /// treffsicherer als der alte Klang-Abdruck. Sonst wie `identify`. Zweiter Wert: Abstand (0 = gleich).
+    pub fn identify_mit(&self, pcm: &[i16], emb: Option<&[f64]>) -> (Who, f64, bool) {
+        let gespeichert = self.embs();
+        let (Some(e), true) = (emb.and_then(norm), gespeichert.len() >= 3) else {
+            let (wer, d) = self.identify(pcm);
+            let nah = matches!(wer, Who::Unknown) && self.profile().is_some_and(|p| d <= p.threshold * 1.6);
+            return (wer, d, nah);
+        };
+        let Some(m) = mitte(&gespeichert) else { return (Who::Owner, 0.0, false) };
+        let aehnlich = kosinus(&e, &m);
+        let abstand = 1.0 - aehnlich;
+        if aehnlich >= EMB_SICHER {
+            self.emb_lernen(e);
+            return (Who::Owner, abstand, false);
+        }
+        if aehnlich >= EMB_ER {
+            return (Who::Owner, abstand, false);
+        }
+        // Nicht er: vielleicht eine bekannte Person (über den Klang-Abdruck)
+        if let (Who::Guest(n), _) = self.identify(pcm) {
+            return (Who::Guest(n), abstand, false);
+        }
+        (Who::Unknown, abstand, aehnlich >= EMB_NAH)
     }
 
     /// Eine gespeicherte Person samt Stimmproben löschen. true, wenn es sie gab.
@@ -804,5 +902,37 @@ mod tests {
         // alte Abdrücke ohne Tonhöhe funktionieren weiter
         let old: Profile = serde_json::from_str(r#"{"mean":[0.0],"scale":[1.0],"threshold":2.0}"#).unwrap();
         assert!(old.pitch.is_none() && old.pitch_ok(&[0.0; 25], 1.0));
+    }
+}
+
+#[cfg(test)]
+mod emb_tests {
+    use super::*;
+
+    fn richtung(seed: f64, n: usize) -> Vec<f64> {
+        (0..n).map(|i| ((i as f64 + 1.0) * seed).sin()).collect()
+    }
+
+    #[test]
+    fn fingerabdruck_erkennt_ihn_und_fremde() {
+        let v = Voices::new(crate::memory::Memory::new(crate::db::Db::in_memory().unwrap()));
+        let er = richtung(0.37, 64);
+        let fremd = richtung(1.91, 64);
+        // Ohne Einlernen: alter Weg (kein Abdruck = immer er)
+        assert_eq!(v.identify_mit(&[], Some(&er)).0, Who::Owner);
+        assert!(!v.emb_einlernen(&[er.clone(), vec![]]));
+        let leicht = |k: f64| -> Vec<f64> { er.iter().enumerate().map(|(i, x)| x + k * ((i * 7) as f64).cos()).collect() };
+        assert!(v.emb_einlernen(&[leicht(0.05), leicht(-0.05), leicht(0.08)]));
+        assert_eq!(v.emb_anzahl(), 3);
+        let (wer, abstand, _) = v.identify_mit(&[], Some(&leicht(0.1)));
+        assert_eq!(wer, Who::Owner);
+        assert!(abstand < 0.2);
+        assert_eq!(v.emb_anzahl(), 4, "sicher erkannt wird dazugelernt");
+        let (wer, abstand, nah) = v.identify_mit(&[], Some(&fremd));
+        assert_eq!(wer, Who::Unknown);
+        assert!(abstand > 0.6 && !nah);
+        assert_eq!(v.emb_anzahl(), 4, "Fremde werden nie dazugelernt");
+        assert!((kosinus(&er, &er) - 1.0).abs() < 1e-9 && kosinus(&er, &[]) == 0.0);
+        assert!(norm(&[0.0; 64]).is_none() && mitte(&[]).is_none());
     }
 }

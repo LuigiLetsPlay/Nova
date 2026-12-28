@@ -538,22 +538,20 @@ fn voice_profile(state: &AppState) -> Option<voiceprint::Profile> {
 }
 
 /// Wer spricht? {wer: ich | gast | fremd, name}. Ist die Stimmerkennung aus, immer „ich“.
+/// `emb` = Stimm-Fingerabdruck aus der Oberfläche (falls das Modell dort geladen ist).
 #[tauri::command]
-fn voice_check(state: State<'_, AppState>, pcm_b64: String) -> CmdResult<serde_json::Value> {
+fn voice_check(state: State<'_, AppState>, pcm_b64: String, emb: Option<Vec<f64>>) -> CmdResult<serde_json::Value> {
     if !state.settings().voice_lock {
         return Ok(serde_json::json!({"wer": "ich"}));
     }
     let pcm = pcm_from_b64(&pcm_b64)?;
-    let (who, d) = state.voices.identify(&pcm);
+    let (who, d, nah) = state.voices.identify_mit(&pcm, emb.as_deref());
     log::info!("Stimme: Abstand {d:.2} -> {who:?}");
     Ok(match who {
         voiceprint::Who::Owner => serde_json::json!({"wer": "ich"}),
         voiceprint::Who::Guest(n) => serde_json::json!({"wer": "gast", "name": n}),
         // nah: knapp daneben (kurzer Satz, Nebengeräusch) – im laufenden Gespräch ist das wohl doch er
-        voiceprint::Who::Unknown => {
-            let near = state.voices.profile().is_some_and(|p| d <= p.threshold * 1.6);
-            serde_json::json!({"wer": "fremd", "nah": near})
-        }
+        voiceprint::Who::Unknown => serde_json::json!({"wer": "fremd", "nah": nah}),
     })
 }
 
@@ -591,8 +589,12 @@ fn voice_features(pcm_b64: String) -> CmdResult<Option<Vec<f64>>> {
 
 /// Aus den Einlern-Sätzen den Abdruck bauen und das Stimmschloss einschalten.
 #[tauri::command]
-fn voice_enroll(state: State<'_, AppState>, samples: Vec<Vec<f64>>) -> CmdResult<PublicSettings> {
+fn voice_enroll(state: State<'_, AppState>, samples: Vec<Vec<f64>>, embs: Option<Vec<Vec<f64>>>) -> CmdResult<PublicSettings> {
     state.voices.enroll(&samples).ok_or("Mindestens drei Sätze nötig.")?;
+    // Stimm-Fingerabdrücke (falls die Oberfläche sie mitliefert): machen die Erkennung deutlich sicherer
+    if let Some(e) = embs {
+        state.voices.emb_einlernen(&e);
+    }
     let mut s = state.settings();
     s.voice_lock = true;
     s.save(&state.settings_path).map_err(err)?;
