@@ -143,6 +143,32 @@ mod imp {
         });
     }
 
+    /// Ein Foto eines Bildschirms als JPEG (base64), höchstens 1600 Pixel breit. `nr`: 1 = ganz links, 2 = der
+    /// nächste … ; 0 = der Hauptbildschirm. Nur ansehen, nichts wird bedient.
+    pub fn bildschirm_jpeg(nr: i64) -> Result<String, String> {
+        let mut all = Monitor::all().map_err(|e| format!("Bildschirm nicht gefunden: {e}"))?;
+        all.sort_by_key(|m| (m.x().unwrap_or(0), m.y().unwrap_or(0)));
+        if all.is_empty() {
+            return Err("Kein Bildschirm gefunden".into());
+        }
+        let idx = if nr >= 1 {
+            (nr as usize - 1).min(all.len() - 1)
+        } else {
+            all.iter().position(|m| m.is_primary().unwrap_or(false)).unwrap_or(0)
+        };
+        let img = all[idx].capture_image().map_err(|e| format!("Screenshot fehlgeschlagen: {e}"))?;
+        let (w, h) = (img.width(), img.height());
+        let k = (1600.0 / w as f64).min(1.0);
+        let klein = if k < 1.0 {
+            DynamicImage::ImageRgba8(image::imageops::resize(&img, (w as f64 * k) as u32, (h as f64 * k) as u32, FilterType::Triangle))
+        } else {
+            DynamicImage::ImageRgba8(img)
+        };
+        let mut buf = Vec::new();
+        image::codecs::jpeg::JpegEncoder::new_with_quality(&mut buf, 80).encode_image(&klein.to_rgb8()).map_err(|e| e.to_string())?;
+        Ok(base64::engine::general_purpose::STANDARD.encode(buf))
+    }
+
     /// Der Bildschirm, auf dem Nova gerade arbeitet (gleiche Reihenfolge wie im Überblick: von links nach rechts).
     fn selected(c: &Control) -> Result<Monitor, String> {
         let mut all = Monitor::all().map_err(|e| format!("Bildschirm nicht gefunden: {e}"))?;
@@ -412,4 +438,13 @@ mod imp {
     pub fn execute(_: &Control, _: &str, _: &Value) -> Result<ComputerOutput, String> {
         Err("Bildschirmsteuerung gibt es bisher nur unter Windows.".into())
     }
+
+    pub fn bildschirm_jpeg(_: i64) -> Result<String, String> {
+        Err("Bildschirm ansehen gibt es bisher nur unter Windows.".into())
+    }
+}
+
+/// Foto eines Bildschirms als JPEG (base64). Nur ansehen.
+pub fn bildschirm_jpeg(nr: i64) -> Result<String, String> {
+    imp::bildschirm_jpeg(nr)
 }

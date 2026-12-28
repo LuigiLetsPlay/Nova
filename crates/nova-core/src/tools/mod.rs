@@ -12,6 +12,7 @@ pub mod beobachter;
 pub mod calendar;
 pub mod chatwache;
 pub mod citrus;
+pub mod dateien;
 pub mod desktop;
 pub mod discord;
 pub mod email;
@@ -29,6 +30,7 @@ pub mod twitch;
 pub mod skills;
 pub mod video;
 pub mod virenscan;
+pub mod welt;
 
 use serde_json::{json, Value};
 use std::collections::HashMap;
