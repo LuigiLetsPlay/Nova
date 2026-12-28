@@ -308,6 +308,8 @@ function liveSchnell(t) {
     .replace(/^\s*(?:(?:hey|hallo|hi|ok|okay|ey|yo|na)[,!.]?\s+)?(?:(?:hey|he|ge|je|che|e)?no[vwb]a[hs]?|noah|nuova|nueva)[,!.]?\s*/i, "")
     .replace(/^(?:(?:kannst|könntest|koenntest|würdest|wuerdest|magst)\s+du\s+)(?:(?:bitte|mal|mir|kurz|jetzt|schnell)[,]?\s+)*/i, "")
     .replace(/^(?:bitte|mal|und)\s+/i, "");
+  // Hintergrund-Aufträge („wenn ich weg bin, …“) merkt sich Nova sofort selbst – auch wenn der Satz lang ist
+  if (typeof RX_AUFTRAG !== "undefined" && (RX_AUFTRAG.test(k) || RX_AUFTRAG_ZEIGEN.test(k))) return true;
   if (k.split(/\s+/).length > 22) return false;
   return /^(öffne|oeffne|starte?\b|zock\w*|drück\w*|drueck\w*|play\b|pause\b|pausier\w*|weiter\b|nächst\w*\s+(lied|song)|naechst\w*\s+(lied|song)|überspring\w*|skip\b|lauter\b|leiser\b|clip\w*|klipp\w*|lösch\w*|loesch\w*|timeout\w*|time\s?out\w*|bann?e?\b|banne\b|entbann\w*|unban\w*|pinn?\w*|entpinn\w*|lös\w*\s+(den\s+)?pin|loes\w*\s+(den\s+)?pin|gib\s+\S+\s+(einen\s+)?time)/i.test(k)
     || /^mach\s+(mal\s+)?(play|pause|spotify|die musik|musik|discord)\b/i.test(k)

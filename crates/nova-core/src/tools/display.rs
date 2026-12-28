@@ -5,7 +5,7 @@ use serde::Serialize;
 use serde_json::{json, Value};
 use std::sync::Arc;
 
-pub const CARD_TYPES: [&str; 11] = [
+pub const CARD_TYPES: [&str; 18] = [
     "notiz",
     "liste",
     "kalender",
@@ -17,6 +17,13 @@ pub const CARD_TYPES: [&str; 11] = [
     "welt",
     "wetter",
     "gehirn",
+    "laufwerke",
+    "wetterkarte",
+    "diagramm",
+    "flug",
+    "karte",
+    "flugzeuge",
+    "ordner",
 ];
 
 #[derive(Debug, Clone, Default, Serialize, PartialEq)]
@@ -36,6 +43,9 @@ pub struct Card {
     /// Knöpfe zum Antippen; ein Klick kommt bei Nova an, als hätte er die Antwort gesagt
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub buttons: Vec<String>,
+    /// Zusatzdaten für die große Bühne (Diagramm-Werte, Flug-Kennung, Weg von/nach)
+    #[serde(skip_serializing_if = "Value::is_null")]
+    pub daten: Value,
 }
 
 #[derive(Debug, Clone, Serialize, PartialEq)]
@@ -85,6 +95,16 @@ impl Plugin for DisplayPlugin {
                  (über ihn, Content Creation, Finanzen, über andere, Kalender, Welt-Netz, Fähigkeiten). \
                  boerse, welt, wetter und gehirn öffnen sich als Vollbild; du selbst trittst dabei kurz beiseite. Zum \
                  Schließen: karte_entfernen mit id \"boerse\", \"welt\", \"wetter\" bzw. \"gehirn\". \
+                 Laufwerke/Speicher (typ laufwerke): live Diagramme – SSD/HDD, wie voll, was drauf liegt. Wetter-Karte (typ \
+                 wetterkarte, in „text“ die Region: deutschland, oesterreich, schweiz, italien, suedtirol oder europa): \
+                 Landkarte mit dem aktuellen Wetter in vielen Städten. Diagramm (typ diagramm): baue JEDES Diagramm live aus \
+                 echten Zahlen, die du gerade hast (Werkzeug-Ergebnis, Recherche) – nie Zahlen erfinden. Flug in 3D \
+                 nachstellen (typ flug, daten {kennung, zeit}): echte Flugbahn zum Drehen. Große Karte (typ karte, ort = \
+                 Ort, Adresse oder Gebäude, text = karte|satellit|streetview|3d). Weg von A nach B: erst weg_berechnen, \
+                 dann typ karte mit daten {von, nach, modus}. Flugzeuge live: typ flugzeuge. Nie Webseiten wie Flightradar \
+                 oder Google Maps im Browser öffnen. Ordner/Laufwerk durchstöbern (typ ordner, ort = Pfad wie „D:\\“): \
+                 Balken je Unterordner, er kann reinklicken und selbst in den Papierkorb legen. laufwerke, wetterkarte, \
+                 diagramm, flug, karte und ordner erscheinen groß auf der Bühne; schließen mit id \"buehne\". \
                  Sag dabei nur kurz, was du zeigst – lies den Inhalt nicht komplett vor.",
                 json!({
                     "typ": {"type": "string", "enum": CARD_TYPES},
@@ -95,6 +115,7 @@ impl Plugin for DisplayPlugin {
                     "url": {"type": "string", "description": "Für link: https-Adresse"},
                     "tage": {"type": "integer", "description": "Für kalender: wie viele Tage (Standard 7)"},
                     "knoepfe": {"type": "array", "items": {"type": "string"}, "description": "Optional, max. 4: Antwort-Knöpfe, z. B. [\"Ja, lernen\", \"Nein\"]. Klickt er einen, bekommst du das sofort als seine Antwort. Ideal für Ja/Nein-Fragen (z. B. ob du einen Skill lernen sollst)."},
+                    "daten": {"type": "object", "description": "Für diagramm: {\"art\": \"balken\"|\"torte\"|\"linie\", \"einheit\": \"GB\", \"werte\": [{\"name\": \"…\", \"wert\": 12.5}]} (max. 24 Werte, echte Zahlen). Für flug: {kennung, zeit}. Für karte mit Weg: {von, nach, modus}."},
                     "id": {"type": "string", "description": "Optional. Gleiche ID ersetzt die alte Karte."}
                 }),
                 &["typ", "titel"],
@@ -124,8 +145,19 @@ impl Plugin for DisplayPlugin {
                     return Err(ToolError::new("Link braucht eine https-Adresse."));
                 }
                 let place = arg_str(args, "ort").unwrap_or("").to_string();
-                if kind == "ort" && place.is_empty() {
+                if (kind == "ort" || kind == "ordner") && place.is_empty() {
                     return Err(ToolError::new("ort fehlt."));
+                }
+                let daten = args.get("daten").filter(|d| d.is_object()).cloned().unwrap_or(Value::Null);
+                if kind == "diagramm" {
+                    let werte = daten["werte"].as_array().map(|w| w.len()).unwrap_or(0);
+                    let echt = daten["werte"].as_array().is_some_and(|w| w.iter().all(|x| x["wert"].is_number() && x["name"].is_string()));
+                    if werte == 0 || werte > 24 || !echt {
+                        return Err(ToolError::new("diagramm braucht daten.werte: 1 bis 24 Einträge {name, wert} mit echten Zahlen."));
+                    }
+                }
+                if kind == "flug" && daten["kennung"].as_str().is_none_or(|k| k.trim().is_empty()) {
+                    return Err(ToolError::new("flug braucht daten.kennung (Rufzeichen oder Kennzeichen)."));
                 }
                 let items = args
                     .get("punkte")
@@ -159,6 +191,7 @@ impl Plugin for DisplayPlugin {
                         .and_then(Value::as_array)
                         .map(|a| a.iter().filter_map(|v| v.as_str()).map(|s| s.chars().take(40).collect()).take(4).collect())
                         .unwrap_or_default(),
+                    daten,
                 };
                 (self.emit)(BoardEvent::Show(card));
                 Ok(format!("Karte angezeigt (id {id})."))
@@ -245,5 +278,22 @@ mod tests {
                 id: "liste-einkauf".into()
             }
         );
+    }
+
+    #[test]
+    fn buehne_karten_brauchen_echte_daten() {
+        let (p, events) = plugin();
+        assert!(p.handle("anzeigen", &json!({"typ": "diagramm", "titel": "Speicher"})).unwrap_err().0.contains("daten.werte"));
+        assert!(p.handle("anzeigen", &json!({"typ": "diagramm", "titel": "x", "daten": {"werte": [{"name": "a", "wert": "viel"}]}})).is_err());
+        assert!(p.handle("anzeigen", &json!({"typ": "flug", "titel": "Flug"})).unwrap_err().0.contains("kennung"));
+        assert!(p.handle("anzeigen", &json!({"typ": "ordner", "titel": "D"})).unwrap_err().0.contains("ort fehlt"));
+        p.handle("anzeigen", &json!({"typ": "diagramm", "titel": "Speicher", "daten": {"art": "balken", "einheit": "GB", "werte": [{"name": "Spiele", "wert": 312.5}]}})).unwrap();
+        p.handle("anzeigen", &json!({"typ": "karte", "titel": "Weg", "ort": "München", "daten": {"von": "Bozen", "nach": "München", "modus": "auto"}})).unwrap();
+        let e = events.lock().unwrap();
+        let BoardEvent::Show(c) = &e[0] else { panic!() };
+        assert_eq!(c.daten["werte"][0]["wert"], 312.5);
+        let v = serde_json::to_value(&e[1]).unwrap();
+        assert_eq!(v["daten"]["nach"], "München");
+        assert_eq!(v["type"], "karte");
     }
 }

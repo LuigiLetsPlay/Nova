@@ -15,27 +15,36 @@ die Texte im alten Programm (`strings nova.exe`: Werkzeug-Beschreibungen, Prompt
 - `nutzung.json` (Verbrauchszähler), `faehigkeiten/`, `gelernt/`, `anleitungen/`, `oberflaeche/` im Datenordner.
 
 ## Befehle, die die Oberfläche aufruft
-Prüfen: `python3 docs/befehle_pruefen.py` listet, was noch fehlt.
+Prüfen: `python3 docs/befehle_pruefen.py` listet, was fehlt. Stand: alle 91 Befehle sind da.
 
-Erledigt (neu): programm_oeffnen, medientaste, schnellbefehl, log_ereignis, ki_protokoll
+Bewusst nur mit ehrlicher Meldung: `brille_zugang` (Brillen-Brücke fehlt noch), `bruecke_einrichten` (nicht mehr nötig,
+das Cockpit läuft in Nova).
 
-Offen:
-- Zustand: brain_overview (um anbieter/freellm/claude/chatgpt erweitern), ki_nutzung, stimmen_stand, selbsttest,
-  feedback, freellm_starten, person_vergessen
-- Live-Gespräch: echtzeit_zugang, echtzeit_merken, karten_zugang, brille_zugang
-- Stream: twitch_verbinden, twitch_pruefen, clip + Werkzeuge chat_nachricht_loeschen, chat_anpinnen,
-  chat_moderieren, stream_chat_lesen, chat_wache, stream_vertretung
-- Finanzen: cockpit_oeffnen/lesen/schreiben/ki/bild/auswertung/uebernehmen, finanzen_ansicht, bruecke_einrichten
-- Welt/Karte: flugzeuge, schiffe, satelliten, raketen, flug_track, route, ort_finden, wetter_karte, wetter(ort)
-- Laufwerke: laufwerke, laufwerk_inhalt, ordner_groessen, in_papierkorb
-- Musik: musik_direkt
+## Wo was liegt (neu gebaut)
+| Bereich | Kern (`crates/nova-core/src`) | App (`src-tauri/src`) |
+|---|---|---|
+| Hintergrund-Aufträge bei Leerlauf | `tools/auftraege.rs`, `brain.rs` (hintergrund_auftrag) | `leerlauf.rs` |
+| Schneller Weg ohne KI-Runde | `programme.rs` | `schnell.rs` |
+| Programme im Hintergrund bedienen | `tools/desktop.rs` (agent-desktop) | `schnell.rs` (exe ablegen, musik_direkt) |
+| Zustand, Selbsttest, Verbrauch | `nutzung.rs`, `freellm.rs`, `voice.rs` (stand) | `stand.rs` |
+| Laufwerke, Ordner, Papierkorb | `dateien.rs`, `tools/dateien.rs` | `laufwerk.rs` |
+| Karte und Welt | `welt.rs`, `tools/welt.rs` | `welt.rs` |
+| Twitch | `tools/chatwache.rs` (Logik), `tools/twitch.rs` (Netz) | `stream.rs` |
+| Finanz-Cockpit | `cockpit.rs`, `tools/finanzen.rs` | `finanz.rs` |
+| Stimme | `voice.rs` (Fish Audio), `voiceprint.rs` (Fingerabdruck) | `main.rs` (voice_check, voice_enroll) |
 
-## Werkzeuge/Module des alten Kerns, die fehlen
-geheim (Schwärzen), nutzung (Zähler), sinn (semantische Erinnerung), lernen (Arbeitsweisen, Traum), desktop
-(agent-desktop: desktop_sehen/desktop_bedienen), dateien, pcdoktor, virenwaechter, werkstatt, bericht, chatwache,
-claudechats, clipschnitt, finanzen, cockpit, spielpilot/pilot, Stimmen Fish Audio + Google, Sprecher-Erkennung
-(voice_check mit `emb`).
+Jede Datenquelle hat eine reine `parse_…`-Funktion mit Test. Grundsatz überall: Kommt nichts an oder fehlt ein Recht,
+gibt es eine ehrliche Meldung – nie erfundene Daten und nie „erledigt“, wenn es nicht erledigt ist.
 
-## Neu in diesem Kern
-- `tools/auftraege.rs` + `src-tauri/leerlauf.rs`: Hintergrund-Aufträge bei Leerlauf
-- `programme.rs` + `src-tauri/schnell.rs`: schneller Weg ohne KI-Runde
+## Was vom alten Kern noch fehlt
+- lernen (Arbeitsweisen, nächtlicher „Traum“, Verbesserungsvorschläge), sinn (semantische Erinnerung),
+  geheim (Schwärzen von Passwörtern im Gedächtnis), Werkzeug-Vorauswahl für freie KIs
+- clipschnitt (TikTok-Schnitt nach „Clip das“), vorlage_laden, bericht/Lagebericht, claudechats
+- pcdoktor, Virenwächter-Extras, werkstatt, spielpilot
+- Brillen-Brücke und der /finanzen-Zugang im Handy-Link
+- Android-App: Quellcode nach 0.27.x fehlt ebenfalls (nur APKs)
+
+## Nicht getestet
+Nichts lief bisher auf echtem Windows oder gegen die echten Dienste (Twitch, open-meteo, adsb.lol, Fish Audio,
+aisstream, Google) – der Bau-Rechner erreicht sie nicht. Getestet sind: die Logik (Rust-Tests), der Windows-Build
+und die Oberfläche mit nachgestelltem Kern (keine Skriptfehler beim Start, lokale Befehle laufen).
