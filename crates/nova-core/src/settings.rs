@@ -120,6 +120,17 @@ pub struct Settings {
 
     /// OBS, VTube Studio und Stream-Titel (Twitch/YouTube)
     pub obs: ObsSettings,
+
+    /// Alles, was dieser Kern (noch) nicht kennt, z. B. Einstellungen einer neueren oder älteren Version.
+    /// Bleibt beim Speichern unverändert erhalten, damit nie ein Schlüssel verloren geht.
+    #[serde(flatten)]
+    pub extra: BTreeMap<String, serde_json::Value>,
+}
+
+/// Sieht ein unbekannter Einstellungsname nach einem Geheimnis aus (Schlüssel, Token, Passwort)?
+pub fn is_secret_name(name: &str) -> bool {
+    let n = name.to_lowercase();
+    ["key", "token", "passwort", "password", "secret", "schluessel"].iter().any(|w| n.contains(w))
 }
 
 /// Einstellungen für den Stream-Assistenten.
@@ -255,6 +266,7 @@ impl Default for Settings {
             apps: BTreeMap::new(),
             devices: BTreeMap::new(),
             obs: ObsSettings::default(),
+            extra: BTreeMap::new(),
         }
     }
 }
@@ -351,6 +363,11 @@ impl Settings {
         for v in s.obs.secrets() {
             if !v.is_empty() {
                 *v = MASK.into();
+            }
+        }
+        for (k, v) in s.extra.iter_mut() {
+            if is_secret_name(k) && v.as_str().is_some_and(|t| !t.is_empty()) {
+                *v = serde_json::Value::String(MASK.into());
             }
         }
         PublicSettings {
@@ -451,6 +468,19 @@ impl Settings {
                 *new = old.clone();
             }
         }
+        // Unbekannte Einstellungen: was die Oberfläche nicht mitschickt, bleibt; Geheimnisse bleiben, solange
+        // nur die Maske oder nichts zurückkommt.
+        for (k, alt) in &self.extra {
+            match incoming.extra.get(k) {
+                None => {
+                    incoming.extra.insert(k.clone(), alt.clone());
+                }
+                Some(neu) if is_secret_name(k) && neu.as_str().is_some_and(|t| t.trim().is_empty() || t == MASK) => {
+                    incoming.extra.insert(k.clone(), alt.clone());
+                }
+                _ => {}
+            }
+        }
         incoming
     }
 
@@ -481,6 +511,23 @@ impl Settings {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn unknown_settings_survive_and_secrets_are_masked() {
+        let alt: Settings = serde_json::from_str(r#"{"user_name":"Varo","fish_api_key":"geheim","barge_in":true}"#).unwrap();
+        assert_eq!(alt.extra["barge_in"], serde_json::json!(true));
+        let oeffentlich = serde_json::to_value(alt.public()).unwrap();
+        assert_eq!(oeffentlich["fish_api_key"], serde_json::json!(MASK));
+        assert_eq!(oeffentlich["barge_in"], serde_json::json!(true));
+        // Die Oberfläche schickt die Maske zurück und lässt barge_in weg: beides bleibt wie vorher
+        let mut ui: Settings = serde_json::from_value(oeffentlich).unwrap();
+        ui.extra.remove("barge_in");
+        let neu = alt.merge_from_ui(ui);
+        assert_eq!(neu.extra["fish_api_key"], serde_json::json!("geheim"));
+        assert_eq!(neu.extra["barge_in"], serde_json::json!(true));
+        let text = serde_json::to_string(&neu).unwrap();
+        assert!(text.contains("\"fish_api_key\":\"geheim\""));
+    }
+
     use super::*;
 
     #[test]
