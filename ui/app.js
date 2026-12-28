@@ -640,6 +640,24 @@ const RX_WETTER_ORT = /wetter\s+(?:heute\s+|morgen\s+|gerade\s+|jetzt\s+)?(?:in|
 const RX_WO_LIEGT = /^(?:und\s+)?wo\s+liegt\s+(?:eigentlich\s+|denn\s+|genau\s+)*(.+?)\s*[?.!]*\s*$|zeig\w*\s+(?:mir\s+)?(?:mal\s+)?,?\s*wo\s+(.+?)\s+(?:liegt|ist)\s*[?.!]*\s*$/i;
 const RX_TEST = /(funktioniert|klappt|läuft|laeuft) (bei dir )?(alles|überhaupt alles)|selbsttest|mach (mal )?(einen|nen) (check|test|selbsttest)|prüf (mal )?(dich|alles)/i;
 
+// --- Hintergrund-Aufträge ohne KI ---
+const RX_AUFTRAG = /^(?:(?:wenn|sobald|falls)\s+ich\s+(?:mal\s+)?(?:weg|afk|nicht\s+da|nicht\s+am\s+(?:pc|rechner|computer)|nichts\s+(?:mache|tue|am\s+pc\s+mache))(?:\s+bin)?|(?:später|spaeter|nachher)?\s*im\s+hintergrund|als\s+(?:hintergrund[- ]?)?auftrag)\s*[,:]?\s*(?:dann\s+)?(?:kannst\s+du\s+|sollst\s+du\s+|bitte\s+)?(.{6,400}?)\s*[.!]*$/i;
+const RX_AUFTRAG_ZEIGEN = /^(?:zeig\w*\s+(?:mir\s+)?(?:mal\s+)?(?:meine|deine|die)\s+(?:hintergrund[- ]?)?(?:aufträge|auftraege|aufgaben)|was\s+(?:hast\s+du|steht)\s+(?:noch\s+)?(?:im\s+hintergrund\s+)?(?:zu\s+erledigen|offen|auf\s+(?:deiner|der)\s+(?:liste|aufgabenliste))|welche\s+(?:hintergrund[- ]?)?(?:aufträge|auftraege|aufgaben)\s+hast\s+du(?:\s+noch)?)\s*[?.!]*$/i;
+async function auftragIntent(t) {
+  if (RX_AUFTRAG_ZEIGEN.test(t)) {
+    try { return String(await invoke("schnellbefehl", { name: "auftraege_zeigen", args: {} })); } catch (e) { return String(e); }
+  }
+  const m = t.match(RX_AUFTRAG);
+  if (!m) return undefined;
+  const text = m[1].trim();
+  const taeglich = /\b(jeden tag|täglich|taeglich|immer wenn)\b/i.test(t);
+  try {
+    await invoke("schnellbefehl", { name: "auftrag_merken", args: { text, taeglich } });
+    if (typeof actionFx === "function") actionFx("chat", "Auftrag gemerkt");
+    return taeglich ? "Mach ich, jeden Tag, sobald du weg bist." : "Mach ich, sobald du weg bist.";
+  } catch (e) { return String(e); }
+}
+
 // --- Stream-Chat ohne KI ---
 const ZAHLWORT = { ein: 1, eine: 1, einen: 1, zwei: 2, drei: 3, vier: 4, fünf: 5, fuenf: 5, sechs: 6, sieben: 7, acht: 8, neun: 9, zehn: 10 };
 const zahl = (x) => (/^\d+$/.test(x || "") ? +x : ZAHLWORT[(x || "").toLowerCase()] || 0);
@@ -862,6 +880,9 @@ async function localIntent(text, owner = true) {
     actionFx("clip", "Clip gespeichert");
     try { await invoke("clip"); return "Okay."; } catch (e) { return String(e); }
   }
+  // Hintergrund-Aufträge: „wenn ich weg bin, räum meine Downloads auf“ → sofort merken (ohne KI-Runde).
+  // Nova erledigt sie, sobald er ein paar Minuten nichts am PC macht.
+  if (owner) { const r = await auftragIntent(t); if (r !== undefined) return r; }
   // Stream-Chat: sofort selbst (ohne KI-Runden) – löschen, schreiben, Timeout/Bann, Titel; Anpinnen ehrlich ablehnen
   if (owner) { const r = await chatIntent(t); if (r !== undefined) return r; }
   // Discord stumm/laut (Strg+Umschalt+F9 / F10 – einmal in Discord unter Tastenbelegung festlegen)

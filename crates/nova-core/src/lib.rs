@@ -12,6 +12,7 @@ pub mod handyfern;
 pub mod hearing;
 pub mod link;
 pub mod memory;
+pub mod programme;
 pub mod relay;
 pub mod scheduler;
 pub mod schutz;

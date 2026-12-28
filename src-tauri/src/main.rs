@@ -7,6 +7,7 @@ mod desktop;
 mod hintergrund;
 mod leerlauf;
 mod pcsetup;
+mod schnell;
 
 use base64::Engine;
 use chrono::{Duration, Local};
@@ -905,6 +906,8 @@ fn main() {
             registry.register(Arc::new(CalendarPlugin { calendar: calendar.clone() }))?;
             registry.register(Arc::new(ListsPlugin { memory: memory.clone() }))?;
             registry.register(Arc::new(nova_core::tools::auftraege::AuftraegePlugin { memory: memory.clone() }))?;
+            registry.register(Arc::new(schnell::SchnellPlugin { settings: settings.clone() }))?;
+            schnell::vorwaermen();
             registry.register(Arc::new(nova_core::tools::ki::KiPlugin::new(settings.clone())))?;
             registry.register(Arc::new(nova_core::tools::internet::InternetPlugin::new(Arc::new(skills::PowerShell))))?;
             registry.register(Arc::new(nova_core::tools::anleitungen::AnleitungenPlugin::new(
@@ -1160,6 +1163,11 @@ fn main() {
             welt_news,
             get_focus,
             open_url,
+            schnell::programm_oeffnen,
+            schnell::medientaste,
+            schnell::log_ereignis,
+            schnell::ki_protokoll,
+            schnell::schnellbefehl,
             stop_nova,
             approve_change,
             reject_change,
