@@ -42,6 +42,9 @@ pub struct Wetter {
     pub code: i64,
     pub text: String,
     pub tage: Vec<WetterTag>,
+    /// Koordinaten des Orts (0 = Standard Südtirol), damit die Kugel dorthin fährt
+    pub lat: f64,
+    pub lon: f64,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -622,7 +625,7 @@ pub fn parse_wetter(body: &str) -> Wetter {
             });
         }
     }
-    Wetter { ort: "Südtirol".into(), temp, code, text: wetter_text(code).to_string(), tage }
+    Wetter { ort: "Südtirol".into(), temp, code, text: wetter_text(code).to_string(), tage, lat: 0.0, lon: 0.0 }
 }
 
 /// WMO-Wettercode → kurzer deutscher Text.

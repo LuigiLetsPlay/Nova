@@ -23,6 +23,7 @@ pub mod settings;
 pub mod tonfall;
 pub mod tools;
 pub mod voice;
+pub mod welt;
 pub mod voiceprint;
 pub mod wache;
 pub mod wakeword;

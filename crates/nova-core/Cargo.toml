@@ -26,7 +26,7 @@ aes-gcm = "0.10"
 sha2 = "0.10"
 p256 = { version = "0.13", features = ["ecdh", "pkcs8"] }
 # OBS und VTube Studio werden über ihre lokale WebSocket-Schnittstelle gesteuert (keine Maus nötig)
-tokio-tungstenite = { version = "0.24", default-features = false, features = ["connect", "handshake"] }
+tokio-tungstenite = { version = "0.24", default-features = false, features = ["connect", "handshake", "rustls-tls-webpki-roots"] }
 futures-util = { version = "0.3", default-features = false, features = ["sink", "std"] }
 # E-Mail (Gmail über IMAP/SMTP mit App-Passwort)
 tokio-rustls = { version = "0.26", default-features = false, features = ["ring", "tls12"] }

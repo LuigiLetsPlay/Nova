@@ -10,6 +10,7 @@ mod leerlauf;
 mod pcsetup;
 mod schnell;
 mod stand;
+mod welt;
 
 use base64::Engine;
 use chrono::{Duration, Local};
@@ -728,11 +729,13 @@ async fn markt_raster(symbole: Option<String>) -> CmdResult<Vec<nova_core::tools
     Ok(p.verlauf_viele(symbole.as_deref().unwrap_or("")).await)
 }
 
-/// Kleine Wettervorschau (Südtirol) fürs Cockpit.
+/// Wettervorschau fürs Cockpit: ohne Ort Südtirol, sonst jeder Ort der Welt.
 #[tauri::command]
-async fn wetter() -> CmdResult<nova_core::tools::nachrichten::Wetter> {
-    let p = nova_core::tools::nachrichten::NachrichtenPlugin::new();
-    Ok(p.wetter().await)
+async fn wetter(ort: Option<String>) -> CmdResult<nova_core::tools::nachrichten::Wetter> {
+    match ort.as_deref().map(str::trim).filter(|o| !o.is_empty()) {
+        Some(o) => nova_core::welt::wetter_ort(o).await,
+        None => Ok(nova_core::tools::nachrichten::NachrichtenPlugin::new().wetter().await),
+    }
 }
 
 /// Öffnet einen Link von einer Whiteboard-Karte im Standardbrowser (nur https).
@@ -1202,6 +1205,14 @@ fn main() {
             schnell::ki_protokoll,
             schnell::schnellbefehl,
             schnell::musik_direkt,
+            welt::ort_finden,
+            welt::wetter_karte,
+            welt::route,
+            welt::flugzeuge,
+            welt::flug_track,
+            welt::satelliten,
+            welt::raketen,
+            welt::schiffe,
             laufwerk::laufwerke,
             laufwerk::laufwerk_inhalt,
             laufwerk::ordner_groessen,
