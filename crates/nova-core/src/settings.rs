@@ -321,11 +321,51 @@ impl Settings {
         if let Some(r) = &raw {
             crate::wache::wache().datei_bekannt(path, r.as_bytes());
         }
-        let mut s: Settings = raw.and_then(|s| serde_json::from_str(&s).ok()).unwrap_or_default();
+        let mut s = match &raw {
+            None => Settings::default(),
+            Some(text) => Self::lesen_nachsichtig(text).unwrap_or_else(|| {
+                // Gar nicht lesbar: die Datei beiseitelegen, damit ein späteres Speichern nichts überschreibt
+                let _ = std::fs::copy(path, path.with_extension(format!("unlesbar-{}.json", chrono::Local::now().format("%Y%m%d-%H%M%S"))));
+                Settings::default()
+            }),
+        };
+        // Einmalige Sicherung, bevor dieser Kern die Datei zum ersten Mal neu schreibt
+        if raw.is_some() {
+            let sicherung = path.with_extension("vor-neuem-kern.json");
+            if !sicherung.exists() {
+                let _ = std::fs::copy(path, sicherung);
+            }
+        }
         for v in s.all_secrets() {
             *v = crate::schutz::open_str(v);
         }
         s
+    }
+
+    /// Liest Einstellungen so, dass ein einzelnes unpassendes Feld (z. B. aus einer neueren Version) nicht alles
+    /// kippt: Dieses Feld fällt auf den Standard zurück, alle anderen bleiben. None nur, wenn es gar kein JSON-Objekt ist.
+    pub fn lesen_nachsichtig(text: &str) -> Option<Settings> {
+        let text = text.trim_start_matches('\u{feff}');
+        if let Ok(s) = serde_json::from_str::<Settings>(text) {
+            return Some(s);
+        }
+        let roh: serde_json::Value = serde_json::from_str(text).ok()?;
+        let roh = roh.as_object()?;
+        let mut stand = serde_json::to_value(Settings::default()).ok()?;
+        for (k, v) in roh {
+            let alt = stand.get(k).cloned();
+            stand[k.as_str()] = v.clone();
+            if serde_json::from_value::<Settings>(stand.clone()).is_err() {
+                log::warn!("Einstellung „{k}“ passt nicht zu diesem Kern und bleibt auf dem Standard.");
+                match alt {
+                    Some(a) => stand[k.as_str()] = a,
+                    None => {
+                        stand.as_object_mut()?.remove(k);
+                    }
+                }
+            }
+        }
+        serde_json::from_value(stand).ok()
     }
 
     /// Alle Schlüssel und Passwörter (werden auf der Platte verschlüsselt, siehe `schutz`).
@@ -345,6 +385,14 @@ impl Settings {
         ];
         v.extend(self.mcp_servers.iter_mut().map(|m| &mut m.token));
         v.extend(self.obs.secrets());
+        // Schlüssel, die dieser Kern nicht als eigenes Feld führt (z. B. fish_api_key), genauso schützen
+        for (k, w) in self.extra.iter_mut() {
+            if is_secret_name(k) {
+                if let serde_json::Value::String(t) = w {
+                    v.push(t);
+                }
+            }
+        }
         v
     }
 
@@ -637,5 +685,38 @@ mod tests {
             ..Default::default()
         };
         assert!(night.is_active_hour(22) && night.is_active_hour(2) && !night.is_active_hour(12));
+    }
+
+    #[test]
+    fn ein_unpassendes_feld_kippt_nicht_alles() {
+        // „effort“ als Zahl (falscher Typ) und ein neues Feld: Name, Schlüssel und Unbekanntes bleiben trotzdem
+        let text = r#"{"user_name":"Varo","effort":5,"freellm_key":"abc","leerlauf_minuten":7,"neu_in_0_99":{"a":1},"fish_api_key":"fisch"}"#;
+        let s = Settings::lesen_nachsichtig(text).unwrap();
+        assert_eq!((s.user_name.as_str(), s.freellm_key.as_str(), s.leerlauf_minuten), ("Varo", "abc", 7));
+        assert_eq!(s.effort, Settings::default().effort);
+        assert_eq!(s.extra["neu_in_0_99"], serde_json::json!({"a": 1}));
+        assert!(Settings::lesen_nachsichtig("kein json").is_none());
+        assert!(Settings::lesen_nachsichtig("[1,2]").is_none());
+        // Schlüssel in unbekannten Feldern gelten als Geheimnis (werden geschützt gespeichert und nie ausgeplaudert)
+        let mut s = s;
+        assert!(s.all_secrets().iter().any(|v| v.as_str() == "fisch"));
+    }
+
+    #[test]
+    fn laden_sichert_die_alte_datei_einmal() {
+        let d = std::env::temp_dir().join(format!("nova-settings-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(&d).unwrap();
+        let p = d.join("settings.json");
+        std::fs::write(&p, r#"{"user_name":"Varo","freellm_key":"abc"}"#).unwrap();
+        let s = Settings::load(&p);
+        assert_eq!(s.freellm_key, "abc");
+        let sicherung = d.join("settings.vor-neuem-kern.json");
+        assert_eq!(std::fs::read_to_string(&sicherung).unwrap(), r#"{"user_name":"Varo","freellm_key":"abc"}"#);
+        // Unlesbare Datei: beiseitegelegt statt später überschrieben
+        std::fs::write(&p, "kaputt{").unwrap();
+        assert_eq!(Settings::load(&p).user_name, Settings::default().user_name);
+        assert!(std::fs::read_dir(&d).unwrap().flatten().any(|e| e.file_name().to_string_lossy().contains("unlesbar-")));
+        assert!(std::fs::read_to_string(&sicherung).unwrap().contains("abc"), "die erste Sicherung bleibt unangetastet");
     }
 }
