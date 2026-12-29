@@ -26,6 +26,17 @@ pub struct WindowInfo {
     pub monitor: usize,
     pub foreground: bool,
     pub minimized: bool,
+    /// Lage auf dem Schreibtisch: links, oben, rechts, unten (echte Bildschirm-Punkte)
+    pub rect: (i32, i32, i32, i32),
+}
+
+/// Wo liegt ein Fenster im Bild seines Bildschirms? Als 0–1000 (links, oben, rechts, unten), auf das Bild begrenzt.
+/// None, wenn es gar nicht auf diesem Bildschirm liegt.
+pub fn im_raster(rect: (i32, i32, i32, i32), m: &MonitorInfo) -> Option<(i32, i32, i32, i32)> {
+    let (b, h) = (m.width.max(1) as f64, m.height.max(1) as f64);
+    let um = |v: i32, null: i32, max: f64| (((v - null) as f64 / max) * 1000.0).round().clamp(0.0, 1000.0) as i32;
+    let r = (um(rect.0, m.x, b), um(rect.1, m.y, h), um(rect.2, m.x, b), um(rect.3, m.y, h));
+    (r.2 - r.0 >= 20 && r.3 - r.1 >= 20).then_some(r)
 }
 
 /// Bildschirme, von links nach rechts sortiert.
@@ -237,6 +248,96 @@ pub fn place(target: Target, nr: usize, bereich: &str) -> Result<String, String>
     Ok(format!("{} liegt jetzt auf Bildschirm {nr} ({bereich}).", win.app))
 }
 
+/// Die Bildschirme in der Form, mit der `nova_core::hand` rechnet.
+pub fn schirme() -> Vec<nova_core::hand::Schirm> {
+    monitors().iter().map(|m| nova_core::hand::Schirm { x: m.x, y: m.y, b: m.width, h: m.height, haupt: m.primary }).collect()
+}
+
+/// Sucht ein offenes Fenster über Programmnamen oder Titel. Leerer Name = das vordere Fenster (nie Nova selbst).
+pub fn fenster_suchen(name: &str, nova: isize) -> Result<WindowInfo, String> {
+    let mons = monitors();
+    let wins: Vec<WindowInfo> = imp::windows(&mons).into_iter().filter(|w| w.id != nova).collect();
+    let n = name.trim().to_lowercase();
+    let n = n.trim_start_matches("das ").trim_start_matches("den ").trim_start_matches("die ").trim_end_matches(" fenster").trim();
+    let fund = if n.is_empty() || matches!(n, "fenster" | "es" | "das" | "dieses" | "vordere" | "aktuelle") {
+        wins.iter().find(|w| w.foreground)
+    } else {
+        wins.iter()
+            .find(|w| w.app.to_lowercase() == n)
+            .or_else(|| wins.iter().find(|w| w.app.to_lowercase().contains(n)))
+            .or_else(|| wins.iter().find(|w| w.title.to_lowercase().contains(n)))
+            // „Google Chrome“ → chrome, „Datei Explorer“ → explorer
+            .or_else(|| wins.iter().find(|w| n.split_whitespace().any(|t| t.len() >= 4 && (w.app.to_lowercase().contains(t) || w.title.to_lowercase().contains(t)))))
+    };
+    fund.cloned().ok_or_else(|| {
+        let mut offen: Vec<String> = wins.iter().map(|w| w.app.clone()).collect();
+        offen.sort();
+        offen.dedup();
+        if n.is_empty() {
+            "Vorne ist gerade kein Fenster.".to_string()
+        } else {
+            format!("Von „{}“ ist kein Fenster offen (vielleicht nur im Infobereich: dann erst mit pc_oeffnen öffnen). Offen sind: {}.", name.trim(), offen.join(", "))
+        }
+    })
+}
+
+/// Bewegt ein Fenster direkt über Windows, ohne Maus: auf einen Bildschirm legen, groß/klein machen, nach vorne
+/// holen, schließen. `bildschirm`: „haupt“, „zweit“, „links“, „mitte“, „rechts“, „hochformat“ oder Nummer.
+/// Prüft danach, ob es wirklich dort liegt, und gibt (Satz, Bildschirm-Nummer) zurück.
+pub fn fenster_tun(fenster: &str, aktion: &str, bildschirm: &str, bereich: &str, nova: isize) -> Result<(String, usize), String> {
+    let win = fenster_suchen(fenster, nova)?;
+    let mons = monitors();
+    let schirme = schirme();
+    match aktion {
+        "maximieren" => {
+            imp::maximize(win.id, true);
+            let _ = imp::activate(win.id);
+            Ok((format!("{} ist jetzt groß.", win.app), win.monitor))
+        }
+        "minimieren" => {
+            imp::maximize(win.id, false);
+            Ok((format!("{} ist jetzt unten in der Taskleiste.", win.app), win.monitor))
+        }
+        "schliessen" => {
+            imp::close(win.id)?;
+            std::thread::sleep(std::time::Duration::from_millis(350));
+            let noch = imp::windows(&mons).iter().any(|w| w.id == win.id);
+            Ok((if noch { format!("{} wurde gebeten zu schließen, ist aber noch offen (fragt vielleicht nach dem Speichern: schau hin).", win.app) } else { format!("{} ist zu.", win.app) }, win.monitor))
+        }
+        "vorne" => {
+            imp::activate(win.id).map_err(|e| e.to_string())?;
+            Ok((format!("{} ist jetzt vorne (Bildschirm {}).", win.app, win.monitor), win.monitor))
+        }
+        _ => {
+            let nr = if bildschirm.trim().is_empty() {
+                win.monitor.max(1)
+            } else {
+                nova_core::hand::bildschirm_finden(bildschirm, &schirme)
+                    .ok_or_else(|| format!("Den Bildschirm „{}“ gibt es nicht. {}", bildschirm.trim(), nova_core::hand::bildschirme_text(&schirme)))?
+            };
+            let m = mons.get(nr - 1).ok_or("Diesen Bildschirm gibt es nicht.")?;
+            let bereich = if bereich.trim().is_empty() { "ganz" } else { bereich.trim() };
+            let rect = area_rect(imp::work_area(m), bereich).ok_or_else(|| format!("Den Bereich „{bereich}“ kenne ich nicht ({}).", AREAS.join(", ")))?;
+            imp::move_window(win.id, rect)?;
+            if matches!(bereich, "ganz" | "voll" | "vollbild") {
+                imp::maximize(win.id, true);
+            }
+            let _ = imp::activate(win.id);
+            std::thread::sleep(std::time::Duration::from_millis(120));
+            let jetzt = imp::window_monitor(win.id, &mons);
+            if jetzt != nr {
+                return Err(format!(
+                    "Windows hat {} nicht verschoben: Es liegt weiter auf Bildschirm {jetzt}. (Läuft das Programm als Administrator oder im Vollbild? Dann lässt es sich nicht bewegen.)",
+                    win.app
+                ));
+            }
+            let haupt = if m.primary { ", dein Hauptbildschirm" } else { "" };
+            let wo = if matches!(bereich, "ganz" | "voll" | "vollbild") { String::new() } else { format!(", {bereich}") };
+            Ok((format!("{} liegt jetzt auf Bildschirm {nr}{haupt}{wo}. Geprüft: Es ist wirklich dort.", win.app), nr))
+        }
+    }
+}
+
 /// Fenster und Programme für den Stream-Assistenten.
 pub struct WinFenster;
 
@@ -328,6 +429,23 @@ pub mod imp {
         }
     }
 
+    /// Fenster groß (`true`) oder klein in die Taskleiste (`false`) machen.
+    pub fn maximize(id: isize, gross: bool) {
+        use windows_sys::Win32::UI::WindowsAndMessaging::{SW_MAXIMIZE, SW_MINIMIZE};
+        unsafe {
+            ShowWindow(id as HWND, if gross { SW_MAXIMIZE } else { SW_MINIMIZE });
+        }
+    }
+
+    /// Bittet das Fenster, sich zu schließen (wie ein Klick auf das X: Das Programm darf noch nach dem Speichern fragen).
+    pub fn close(id: isize) -> Result<(), String> {
+        use windows_sys::Win32::UI::WindowsAndMessaging::{PostMessageW, WM_CLOSE};
+        if unsafe { PostMessageW(id as HWND, WM_CLOSE, 0, 0) } == 0 {
+            return Err("Windows hat das Schließen nicht angenommen.".into());
+        }
+        Ok(())
+    }
+
     /// Arbeitsfläche eines Bildschirms (ohne Taskleiste).
     pub fn work_area(m: &MonitorInfo) -> (i32, i32, i32, i32) {
         use windows_sys::Win32::Foundation::POINT;
@@ -417,6 +535,8 @@ pub mod imp {
                 if title == "Program Manager" || title == "Nova steuert" {
                     continue;
                 }
+                let mut r = RECT { left: 0, top: 0, right: 0, bottom: 0 };
+                GetWindowRect(hwnd, &mut r);
                 out.push(WindowInfo {
                     id: hwnd as isize,
                     title,
@@ -424,6 +544,7 @@ pub mod imp {
                     monitor: window_monitor(hwnd as isize, mons),
                     foreground: hwnd == fg,
                     minimized: IsIconic(hwnd) != 0,
+                    rect: (r.left, r.top, r.right, r.bottom),
                 });
             }
         }
@@ -446,6 +567,10 @@ pub mod imp {
         Err(ToolError::new("Nur unter Windows."))
     }
     pub fn show_no_activate(_: isize) {}
+    pub fn maximize(_: isize, _: bool) {}
+    pub fn close(_: isize) -> Result<(), String> {
+        Err("Nur unter Windows.".into())
+    }
     pub fn work_area(m: &MonitorInfo) -> (i32, i32, i32, i32) {
         (m.x, m.y, m.width as i32, m.height as i32)
     }
@@ -475,6 +600,16 @@ mod tests {
         assert_eq!(selected_index(&list, 0), 1); // Hauptbildschirm
         assert_eq!(selected_index(&list, 3), 2);
         assert_eq!(selected_index(&list, 7), 1);
+    }
+
+    #[test]
+    fn fenster_lage_im_bild() {
+        let m = MonitorInfo { x: 1920, y: 0, width: 2560, height: 1440, primary: true };
+        assert_eq!(im_raster((1920, 0, 4480, 1440), &m), Some((0, 0, 1000, 1000)));
+        assert_eq!(im_raster((2560, 360, 3840, 1080), &m), Some((250, 250, 750, 750)));
+        // maximiert ragt es 8 Punkte über den Rand: wird aufs Bild begrenzt
+        assert_eq!(im_raster((1912, -8, 4488, 1408), &m), Some((0, 0, 1000, 978)));
+        assert_eq!(im_raster((0, 0, 1900, 1000), &m), None, "liegt auf einem anderen Bildschirm");
     }
 
     #[test]

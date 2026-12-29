@@ -24,6 +24,11 @@ pub struct Control {
     pub previous: AtomicIsize,
     /// Novas Fenster wurde aus dem Weg geräumt
     pub hid_nova: AtomicBool,
+    /// Die schnelle Hand aus dem Live-Gespräch: Er hat es gerade selbst befohlen, also gilt die Spiel-Sperre nicht
+    /// (Stopp per Esc und „er greift selbst zur Maus“ gelten weiter).
+    pub spiel_egal: bool,
+    /// Wie der Mauszeiger fährt: 0 = springt (Gehirn-Steuerung), 1 gemütlich, 2 normal, 3 schnell (flüssig gleiten)
+    pub tempo: std::sync::atomic::AtomicU8,
 }
 
 impl Control {
@@ -114,7 +119,7 @@ impl ComputerDriver for Control {
 
     fn execute(&self, action: &str, input: &Value) -> Result<ComputerOutput, String> {
         // Zockt er gerade, gehören Maus und Tastatur ihm (nur Hinschauen ist erlaubt)
-        if !matches!(action, "screenshot" | "zoom" | "wait" | "groesse" | "cursor_position") && crate::hintergrund::mouse_blocked() {
+        if !self.spiel_egal && !matches!(action, "screenshot" | "zoom" | "wait" | "groesse" | "cursor_position") && crate::hintergrund::mouse_blocked() {
             return Err(crate::hintergrund::BLOCKED.into());
         }
         let eingabe = !matches!(action, "screenshot" | "zoom" | "wait" | "groesse" | "cursor_position");
@@ -331,11 +336,27 @@ mod imp {
 
         let map = screen_map(&selected(c)?)?;
         let mut enigo = Enigo::new(&enigo::Settings::default()).map_err(err)?;
+        let tempo = c.tempo.load(Ordering::SeqCst);
+        // Zeiger zu einem Punkt führen: flüssig gleiten (schnelle Hand) oder springen (Gehirn-Steuerung)
+        let glide = |enigo: &mut Enigo, tx: i32, ty: i32, tempo: u8| -> Result<(), String> {
+            let von = if tempo == 0 { (tx, ty) } else { enigo.location().unwrap_or((tx, ty)) };
+            let (weg, takt) = nova_core::hand::gleitweg(von, (tx, ty), tempo);
+            for (px, py) in weg {
+                if c.stop.load(Ordering::SeqCst) {
+                    return Err("Vom Nutzer gestoppt.".into());
+                }
+                enigo.move_mouse(px, py, Coordinate::Abs).map_err(err)?;
+                if takt > 0 {
+                    pause(takt);
+                }
+            }
+            Ok(())
+        };
         let move_to = |enigo: &mut Enigo, key: &str| -> Result<(), String> {
             if let Some((x, y)) = coordinate(input, key) {
                 let (rx, ry) = map.to_real(x, y);
-                enigo.move_mouse(rx, ry, Coordinate::Abs).map_err(err)?;
-                pause(40);
+                glide(enigo, rx, ry, tempo)?;
+                pause(if tempo == 0 { 40 } else { 25 });
             }
             Ok(())
         };
@@ -361,18 +382,73 @@ mod imp {
                 move_to(&mut enigo, "start_coordinate")?;
                 let (x, y) = coordinate(input, "coordinate").ok_or("coordinate fehlt")?;
                 let (tx, ty) = map.to_real(x, y);
-                with_modifiers(&mut enigo, input, |e| {
-                    let (sx, sy) = e.location().map_err(err)?;
-                    e.button(Button::Left, Direction::Press).map_err(err)?;
-                    for i in 1..=12 {
-                        let f = i as f64 / 12.0;
-                        let px = sx + ((tx - sx) as f64 * f) as i32;
-                        let py = sy + ((ty - sy) as f64 * f) as i32;
-                        e.move_mouse(px, py, Coordinate::Abs).map_err(err)?;
-                        pause(15);
+                if tempo > 0 {
+                    // Schnelle Hand: drücken, flüssig hinüberziehen (nicht zu hastig, sonst merkt das Programm das
+                    // Ziehen nicht), loslassen
+                    with_modifiers(&mut enigo, input, |e| {
+                        e.button(Button::Left, Direction::Press).map_err(err)?;
+                        pause(60);
+                        let r = glide(e, tx, ty, tempo.min(2));
+                        pause(60);
+                        let _ = e.button(Button::Left, Direction::Release);
+                        r
+                    })?;
+                } else {
+                    with_modifiers(&mut enigo, input, |e| {
+                        let (sx, sy) = e.location().map_err(err)?;
+                        e.button(Button::Left, Direction::Press).map_err(err)?;
+                        for i in 1..=12 {
+                            let f = i as f64 / 12.0;
+                            let px = sx + ((tx - sx) as f64 * f) as i32;
+                            let py = sy + ((ty - sy) as f64 * f) as i32;
+                            e.move_mouse(px, py, Coordinate::Abs).map_err(err)?;
+                            pause(15);
+                        }
+                        e.button(Button::Left, Direction::Release).map_err(err)
+                    })?;
+                }
+            }
+            // Freihand zeichnen: mehrere Striche, jeder mit gedrückter linker Taste durch alle seine Punkte
+            "draw" => {
+                let striche = input.get("strokes").and_then(Value::as_array).ok_or("strokes fehlt")?;
+                let takt = match tempo {
+                    1 => 10,
+                    2 => 5,
+                    _ => 3,
+                };
+                for strich in striche {
+                    let punkte: Vec<(i32, i32)> = strich
+                        .as_array()
+                        .map(|l| l.iter().filter_map(|p| Some(map.to_real(p.get(0)?.as_f64()?, p.get(1)?.as_f64()?))).collect())
+                        .unwrap_or_default();
+                    if punkte.len() < 2 {
+                        continue;
                     }
-                    e.button(Button::Left, Direction::Release).map_err(err)
-                })?;
+                    glide(&mut enigo, punkte[0].0, punkte[0].1, tempo.max(1))?;
+                    pause(30);
+                    enigo.button(Button::Left, Direction::Press).map_err(err)?;
+                    pause(30);
+                    let r = (|| -> Result<(), String> {
+                        for w in punkte.windows(2) {
+                            let ((ax, ay), (bx, by)) = (w[0], w[1]);
+                            let weit = (((bx - ax) as f64).powi(2) + ((by - ay) as f64).powi(2)).sqrt();
+                            let n = (weit / 8.0).ceil().max(1.0) as i32;
+                            for i in 1..=n {
+                                if c.stop.load(Ordering::SeqCst) {
+                                    return Err("Vom Nutzer gestoppt.".into());
+                                }
+                                let f = i as f64 / n as f64;
+                                enigo.move_mouse(ax + ((bx - ax) as f64 * f).round() as i32, ay + ((by - ay) as f64 * f).round() as i32, Coordinate::Abs).map_err(err)?;
+                                pause(takt);
+                            }
+                            pause(12); // an der Ecke kurz halten, sonst rundet das Malprogramm sie ab
+                        }
+                        Ok(())
+                    })();
+                    let _ = enigo.button(Button::Left, Direction::Release);
+                    r?;
+                    pause(40);
+                }
             }
             "mouse_move" => move_to(&mut enigo, "coordinate")?,
             "left_mouse_down" => enigo.button(Button::Left, Direction::Press).map_err(err)?,
@@ -441,7 +517,7 @@ mod imp {
             }
             other => return Err(format!("Unbekannte Aktion: {other}")),
         }
-        pause(120); // der Oberfläche kurz Zeit zum Reagieren geben
+        pause(if tempo == 0 { 120 } else { 30 }); // der Oberfläche kurz Zeit zum Reagieren geben (die schnelle Hand wartet selbst)
         ok()
     }
 }

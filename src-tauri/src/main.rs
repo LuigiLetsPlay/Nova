@@ -1113,6 +1113,8 @@ fn main() {
                 monitor: Arc::new(std::sync::atomic::AtomicUsize::new(0)),
                 previous: Default::default(),
                 hid_nova: Default::default(),
+                spiel_egal: true,
+                tempo: std::sync::atomic::AtomicU8::new(3),
             }));
             let brain = Arc::new(brain.with_computer(Arc::new(computer::Control {
                 app: app.handle().clone(),
@@ -1122,6 +1124,8 @@ fn main() {
                 monitor,
                 previous: Default::default(),
                 hid_nova: Default::default(),
+                spiel_egal: false,
+                tempo: Default::default(),
             })));
             {
                 // Novas Werkzeuge für Claude Code (nur 127.0.0.1, mit Zufallsschlüssel)
@@ -1239,6 +1243,7 @@ fn main() {
         .invoke_handler(tauri::generate_handler![
             hand::hand,
             hand::hand_neu,
+            hand::fenster_setzen,
             claude_status,
             claude_einrichten,
             chatgpt_status,

@@ -46,13 +46,26 @@ gibt es eine ehrliche Meldung – nie erfundene Daten und nie „erledigt“, we
 - Brillen-Brücke und der /finanzen-Zugang im Handy-Link
 - Android-App: Quellcode nach 0.27.x fehlt ebenfalls (nur APKs)
 
-## Hände (0.61): so läuft ein Schritt
+## Hände (0.61/0.62): so läuft ein Schritt
 Live-Modell ruft `pc_klick`/`pc_tippen`/… auf → `echtzeit.js` (`liveHand`) → Befehl `hand` → `nova_core::hand::plan`
 (0–1000-Raster → Bildpunkte, Prüfungen) → Treiber (`computer::Control`) → Foto → Bild als `realtimeInput.video` +
 kurzer Text als `toolResponse` zurück. Keine zweite KI. Lehnt Google die Werkzeuge ab, verbindet `LIVE_VERSUCHE`
-dieselbe Einrichtung ohne Hände. Grenzen: Esc/Stopp, eigene Mausbewegung, Spiel-Sperre, 40 Schritte pro Wunsch,
+dieselbe Einrichtung ohne Hände. Grenzen: Esc/Stopp, eigene Mausbewegung, 80 Schritte pro Wunsch,
 keine gespeicherten Schlüssel tippen, nur http/https/ms-settings-Adressen. Rückfrage vor Senden/Löschen/Kaufen steht
 nur in der Anweisung an das Modell (keine harte Sperre).
+
+Seit 0.62:
+- Die Spiel-Sperre (`hintergrund::mouse_blocked`) gilt für die Hand NICHT mehr (`Control.spiel_egal`): Der Schritt
+  kommt aus seinem gesprochenen Befehl. Für Gehirn und Hintergrund-Aufträge bleibt sie. Ein maximiertes Fenster mit
+  Titelleiste zählt nicht mehr als Spiel (das traf auf Bildschirmen ohne Taskleiste jedes maximierte Programm).
+- `pc_fenster` → `desktop::fenster_tun`: Fenster ohne Maus auf einen Bildschirm legen, groß/klein, vorne, schließen;
+  prüft danach, ob es wirklich dort liegt. Bildschirm-Worte (haupt, zweit, links, mitte, rechts, hochformat, Nummer)
+  löst `hand::bildschirm_finden` auf. Derselbe Weg ohne KI: `fensterWunsch()` in `ui/app.js` → Befehl `fenster_setzen`.
+- `pc_zeichnen` (Treiber-Aktion `draw`: mehrere Striche in einem Zug), `pc_folge` (bis 16 Schritte ohne KI-Runde
+  dazwischen), `pc_zeigen` mit `striche` (malt nur über den Bildschirm, `ui/zeiger.js`).
+- Zeiger gleitet (`hand::gleitweg`, Einstellung `hand_tempo`: langsam | normal | schnell). Das Gehirn springt weiter.
+- Ehrlichkeit: Anweisung „erst Werkzeug, dann reden“; `liveNurBehauptet()` hakt einmal nach, wenn das Modell eine
+  PC-Handlung nur behauptet, ohne ein Werkzeug zu rufen.
 
 ## Nicht getestet
 Nichts lief bisher auf echtem Windows oder gegen die echten Dienste (Twitch, open-meteo, adsb.lol, Fish Audio,

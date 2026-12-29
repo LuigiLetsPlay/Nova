@@ -285,6 +285,13 @@
         <h3>Selbstständigkeit</h3>
         <label>Hintergrund-Aufträge erledigen, wenn ich … Min. nichts am PC mache <small>(0 = aus; sag z. B. „Nova, wenn ich weg bin, räum meine Downloads auf“)</small> <input name="leerlauf_minuten" type="number" min="0" max="240"></label>
         <label class="check"><input type="checkbox" name="computer_use"> Nova darf Bildschirm sehen und Maus &amp; Tastatur bedienen (Esc stoppt)</label>
+        <label>Maus-Tempo, wenn Nova deinen PC bedient <small>(Esc oder selbst die Maus bewegen stoppt ihn sofort)</small>
+          <select name="hand_tempo">
+            <option value="schnell">Schnell</option>
+            <option value="normal">Normal (zum Mitschauen)</option>
+            <option value="langsam">Gemütlich</option>
+          </select>
+        </label>
         <label class="check"><input type="checkbox" name="skills_auto_approve"> Selbst geschriebenen Code und neues Aussehen ohne Rückfrage übernehmen</label>
         <div class="row">
           <button type="button" class="ghost" id="btn-reset-ui">Aussehen zurücksetzen</button>

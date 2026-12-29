@@ -165,7 +165,8 @@ mod imp {
     };
     use windows_sys::Win32::UI::Shell::{SHQueryUserNotificationState, QUERY_USER_NOTIFICATION_STATE};
     use windows_sys::Win32::UI::WindowsAndMessaging::{
-        GetClassNameW, GetForegroundWindow, GetWindowRect, PostMessageW, WM_CHAR, WM_KEYDOWN, WM_KEYUP,
+        GetClassNameW, GetForegroundWindow, GetWindowLongW, GetWindowRect, IsZoomed, PostMessageW, GWL_STYLE, WM_CHAR, WM_KEYDOWN,
+        WM_KEYUP, WS_CAPTION,
     };
 
     const MAX_ELEMENTS: usize = 150;
@@ -174,7 +175,10 @@ mod imp {
     pub fn gaming() -> Option<String> {
         unsafe {
             let mut state: QUERY_USER_NOTIFICATION_STATE = 0;
-            let d3d = SHQueryUserNotificationState(&mut state) == 0 && (state == 3 || state == 2); // D3D-Vollbild / Vollbild-App
+            // 3 = Direct3D-Vollbild (sicher ein Spiel). 2 = „beschäftigt“ meldet Windows auch bei Präsentationen und
+            // Vollbild-Videos: zählt nur zusammen mit einem randlosen Fenster über den ganzen Bildschirm.
+            let gemeldet = SHQueryUserNotificationState(&mut state) == 0;
+            let d3d = gemeldet && state == 3;
             let fg = GetForegroundWindow();
             if fg.is_null() {
                 return None;
@@ -196,7 +200,11 @@ mod imp {
                 && r.top <= mi.rcMonitor.top
                 && r.right >= mi.rcMonitor.right
                 && r.bottom >= mi.rcMonitor.bottom;
-            if !(d3d || covers) {
+            // Ein normal maximiertes Fenster (mit Titelleiste) ragt auf Bildschirmen ohne Taskleiste ebenfalls über
+            // den Rand: Das ist Chrome oder Paint, kein Spiel. Nur randlose Fenster zählen.
+            let stil = GetWindowLongW(fg, GWL_STYLE) as u32;
+            let randlos = stil & WS_CAPTION != WS_CAPTION && IsZoomed(fg) == 0;
+            if !(d3d || (covers && randlos)) {
                 return None;
             }
             let w = desktop::imp::windows(&desktop::monitors()).into_iter().find(|w| w.id == fg as isize);

@@ -778,12 +778,57 @@ async function mehrereAuftraege(t) {
   return null;
 }
 
+// „Hey Nova, Nova, könntest du mir bitte ganz kurz …“ → nur der Auftrag (der Name darf mehrfach fallen)
+function nurAuftrag(text) {
+  return String(text || "")
+    .replace(/^\s*(?:(?:hey|hallo|hi|ok|okay|ey|yo|na)[,!.]?\s+)?(?:(?:(?:hey|he|ge|je|che|e)?no[vwb]a[hs]?|noah|nuova|nueva)[,!.]?\s*)+/i, "")
+    .replace(/^(?:(?:kannst|könntest|koenntest|würdest|wuerdest|magst)\s+du\s+)(?:(?:bitte|mal|mir|kurz|jetzt|schnell|ganz|eben|einmal|grad|gerade)[,]?\s+)*/i, "")
+    .replace(/^(?:bitte|mal)\s+/i, "");
+}
+// „Zieh Spotify auf den Hauptbildschirm“ / „kannst du Chrome auf den linken Monitor schieben“ → { fenster, bildschirm }.
+// Das macht Nova sofort selbst über Windows (ohne Maus, ohne KI-Runde).
+const RX_SCHIRM = "((?:haupt|zweit|dritt|neben)[- ]?(?:bildschirm|monitor|screen)|(?:link\\w*|recht\\w*|mittl\\w*|erst\\w*|zweit\\w*|dritt\\w*|hochformat\\w*|hochkant\\w*|vertikal\\w*)[- ]?\\s*(?:bildschirm|monitor|screen)|(?:bildschirm|monitor|screen)\\s+(?:[1-8]|eins|zwei|drei|vier))";
+const RX_FENSTER_VERB = "(?:zieh\\w*|schieb\\w*|verschieb\\w*|pack\\w*|leg\\w*|tu|tue|tun|setz\\w*|beweg\\w*|bring\\w*|hol\\w*|mach\\w*|schmei\\w*|rück\\w*|rueck\\w*)";
+const RX_FUELL = "(?:(?:mir|mal|bitte|ganz|kurz|schnell|eben|jetzt|einmal|doch)\\s+)*";
+const RX_FENSTER_A = new RegExp(`^${RX_FENSTER_VERB}\\s+${RX_FUELL}(.+?)\\s+(?:r(?:ü|ue)ber\\s+)?(?:auf|zum|zu|in|an)\\s+(?:(?:den|dem|meinen|meinem|mein)\\s+)?${RX_SCHIRM}(?:\\s+r(?:ü|ue)ber)?\\s*(?:bitte)?\\s*[.!?]*$`, "i");
+const RX_FENSTER_B = new RegExp(`^${RX_FUELL}(.+?)\\s+(?:r(?:ü|ue)ber\\s+)?(?:auf|zum|zu|in|an)\\s+(?:(?:den|dem|meinen|meinem|mein)\\s+)?${RX_SCHIRM}\\s+(?:r(?:ü|ue)ber\\s*)?${RX_FENSTER_VERB}\\s*(?:bitte)?\\s*[.!?]*$`, "i");
+function fensterWunsch(text) {
+  const t = nurAuftrag(text).trim();
+  const m = t.match(RX_FENSTER_A) || t.match(RX_FENSTER_B);
+  if (!m) return null;
+  let fenster = m[1].replace(/^(?:das|den|die|mein|meinen|meine)\s+/i, "").replace(/[- ]?(?:fenster|app|programm)$/i, "").trim();
+  if (/^(?:es|das|dieses|fenster|das hier|das da|dieses hier)?$/i.test(fenster)) fenster = "";
+  if (fenster.split(/\s+/).length > 4 || /\b(und|dann|maus|zeiger|datei\w*|ordner|bild|text)\b/i.test(fenster)) return null;
+  const zahl = { eins: "1", zwei: "2", drei: "3", vier: "4" };
+  const bildschirm = m[2].toLowerCase().replace(/\b(eins|zwei|drei|vier)\b/, (x) => zahl[x]);
+  return { fenster, bildschirm };
+}
+// Führt so einen Wunsch aus und gibt den Satz zurück, den Nova sagt. Ist das Programm noch zu, öffnet Nova es erst.
+async function fensterVerschieben(w) {
+  const setzen = () => invoke("fenster_setzen", { fenster: w.fenster, bildschirm: w.bildschirm, aktion: "verschieben" });
+  const kurz = (r) => String(r).replace(/\s*Geprüft:.*$/, "");
+  try { return kurz(await setzen()); }
+  catch (e) {
+    const fehler = String(e);
+    if (!w.fenster || !/kein Fenster offen/.test(fehler)) return fehler.replace(/\s*\(.*$/, "").replace(/\s*Offen sind:.*$/, "") || "Das ging nicht.";
+    // Noch nicht offen: erst starten, dann hinlegen
+    const r = await invoke("programm_oeffnen", { name: w.fenster }).catch(() => null);
+    if (!(r && r.ok)) return `${w.fenster} ist nicht offen, und ich finde das Programm nicht.`;
+    for (let i = 0; i < 12; i++) {
+      await sleep(500);
+      try { return kurz(await setzen()); } catch {}
+    }
+    return `${r.name || w.fenster} ist gestartet, aber ich konnte das Fenster noch nicht verschieben. Sag es gleich nochmal.`;
+  }
+}
+
 async function localIntent(text, owner = true) {
   // „Hey Nova, könntest du bitte …“ → nur der Auftrag
-  const t = text.replace(/^\s*(?:(?:hey|hallo|hi|ok|okay|ey|yo|na)[,!.]?\s+)?(?:(?:hey|he|ge|je|che|e)?no[vwb]a[hs]?|noah|nuova|nueva)[,!.]?\s*/i, "")
-    .replace(/^(?:(?:kannst|könntest|koenntest|würdest|wuerdest|magst)\s+du\s+)(?:(?:bitte|mal|mir|kurz|jetzt|schnell)[,]?\s+)*/i, "")
-    .replace(/^(?:bitte|mal)\s+/i, "");
+  const t = nurAuftrag(text);
   if (RX_STOPP.test(t)) { novaStopp(); return ""; }
+  // Fenster auf einen anderen Bildschirm legen: sofort, ohne Maus und ohne KI
+  { const w = owner && fensterWunsch(t);
+    if (w) { statusEl.textContent = "Nova verschiebt das Fenster …"; return await fensterVerschieben(w); } }
   if (owner && RX_FIN_COCKPIT.test(t) && !/wie (steh|sieht)|wie viel|ausgegeben/i.test(t)) {
     try { await invoke("cockpit_oeffnen"); return "Dein Finanz-Cockpit ist offen."; } catch (e) { return `Cockpit ging nicht auf: ${e}`; }
   }
@@ -3960,6 +4005,7 @@ $("#settings-form").addEventListener("submit", async (e) => {
     water_interval_min: num("water_interval_min"),
     proactive_interval_min: num("proactive_interval_min"),
     leerlauf_minuten: f.leerlauf_minuten ? num("leerlauf_minuten") : 4,
+    hand_tempo: f.hand_tempo ? f.hand_tempo.value || "schnell" : "schnell",
     active_from: num("active_from"),
     active_to: num("active_to"),
     computer_use: f.computer_use.checked,
