@@ -70,6 +70,18 @@ Seit 0.62:
   `draw` vergleicht ein Foto vorher/nachher im Bereich der Striche (`hand::gezeichnet_sichtbar`) und meldet
   „NICHT FERTIG“, wenn nichts aufs Blatt kam. `pc_oeffnen` holt ein schon offenes Programm nach vorne
   (`desktop::schon_offen`), statt ein zweites zu starten.
+- 0.63: (1) Keine Dauer-Sperre mehr „er hat die Maus bewegt“: `Hand::warte_auf_ruhige_maus` misst, ob er sie GERADE
+  bewegt, wartet bis sie 0,3 s ruhig ist (höchstens 4 s) und macht weiter. Stopp (Esc/Knopf/„Nova stopp“) gilt für den
+  Wunsch, heilt nach 20 s von selbst; `echtzeit.js` setzt `handNeu` auch am Ende jeder Antwort (die Abschrift seines
+  Satzes kommt manchmal erst nach dem Werkzeug-Aufruf an) und fasst 6 s nach einem Stopp nichts an.
+  (2) Fokus-Bild: `hand::ausschnitt` → `Control.ausschnitt`: Das Modell bekommt das vordere Fenster herangeholt
+  (`ScreenMap::ausschnitt`, bis 2x vergrößert); 0–1000 gilt für dieses Bild. `pc_schauen ganz=true` = ganzer Bildschirm.
+  (3) Jede Rückmeldung enthält die Bedienelemente des vorderen Fensters mit Mitte im Bild
+  (`hintergrund::elemente_mit_lage`, 300 ms Zeitgrenze, `hand::elemente_zeilen`). `pc_element` klickt mit der echten
+  Maus, wenn sich das Element nicht per UI Automation drücken lässt.
+  (4) `pc_fenster` kleiner/groesser/normal (+ bereich als Seite), `pc_medien`, lokale Sätze „mach Spotify kleiner“
+  (`fensterAktion`). (5) Nachfragen ohne „Nova“ gelten 45 s nach PC-Arbeit (`liveAmPc`). (6) Kein festes Beispielhaus
+  mehr in `pc_zeichnen` (das Modell hat es jedes Mal kopiert).
 - Ehrlichkeit: Anweisung „erst Werkzeug, dann reden“; `liveNurBehauptet()` hakt einmal nach, wenn das Modell eine
   PC-Handlung nur behauptet, ohne ein Werkzeug zu rufen.
 

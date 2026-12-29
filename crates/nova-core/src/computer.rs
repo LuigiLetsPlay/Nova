@@ -74,6 +74,20 @@ impl ScreenMap {
         }
     }
 
+    /// Nur ein Ausschnitt des Bildschirms (z. B. das vordere Fenster). Kleine Ausschnitte werden bis zum Doppelten
+    /// vergrößert, damit das Modell Knöpfe und Schrift besser erkennt.
+    pub fn ausschnitt(real_x: i32, real_y: i32, real_w: u32, real_h: u32) -> Self {
+        let s = (SHOT_MAX_W as f64 / real_w.max(1) as f64).min(SHOT_MAX_H as f64 / real_h.max(1) as f64).min(2.0);
+        Self {
+            real_x,
+            real_y,
+            real_w,
+            real_h,
+            shot_w: ((real_w as f64 * s).round() as u32).max(1),
+            shot_h: ((real_h as f64 * s).round() as u32).max(1),
+        }
+    }
+
     fn scale(&self) -> f64 {
         self.real_w as f64 / self.shot_w.max(1) as f64
     }

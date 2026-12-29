@@ -1115,6 +1115,7 @@ fn main() {
                 hid_nova: Default::default(),
                 spiel_egal: true,
                 tempo: std::sync::atomic::AtomicU8::new(3),
+                ausschnitt: Default::default(),
             }));
             let brain = Arc::new(brain.with_computer(Arc::new(computer::Control {
                 app: app.handle().clone(),
@@ -1126,6 +1127,7 @@ fn main() {
                 hid_nova: Default::default(),
                 spiel_egal: false,
                 tempo: Default::default(),
+                ausschnitt: Default::default(),
             })));
             {
                 // Novas Werkzeuge für Claude Code (nur 127.0.0.1, mit Zufallsschlüssel)

@@ -131,10 +131,48 @@ impl Plugin for HintergrundPlugin {
     }
 }
 
-/// Bedienelemente eines Fensters als nummerierte Liste (für die schnelle Steuerung aus dem Live-Gespräch).
-pub fn elemente_von(fenster: &str) -> Result<String, String> {
-    let w = fenster.to_string();
-    in_com_thread(move || imp::elements(&w)).map_err(|e| e.0)
+/// Ein Bedienelement mit seiner Lage auf dem Schreibtisch (echte Punkte: links, oben, rechts, unten).
+#[derive(Debug, Clone)]
+pub struct Element {
+    pub nr: usize,
+    pub art: String,
+    pub name: String,
+    pub rect: (i32, i32, i32, i32),
+}
+
+/// Die Bedienelemente eines Fensters mit ihrer Lage – damit das Live-Modell auch ohne scharfes Auge genau trifft.
+/// Hört nach `grenze_ms` auf zu suchen (große Fenster haben tausende Elemente); die Nummern passen zu `elemente_von`.
+pub fn elemente_mit_lage(fenster_id: isize, grenze_ms: u64) -> Vec<Element> {
+    std::thread::spawn(move || imp::elements_lage(fenster_id, grenze_ms)).join().unwrap_or_default()
+}
+
+/// Die Mitte eines Elements (Nummer oder Beschriftung) als echter Bildschirm-Punkt – für einen echten Mausklick,
+/// wenn es sich nicht im Hintergrund drücken lässt.
+pub fn element_mitte(fenster: &str, element: &str) -> Result<(i32, i32), String> {
+    let (w, e) = (fenster.to_string(), element.to_string());
+    std::thread::spawn(move || imp::element_centre(&w, &e)).join().map_err(|_| "UI Automation ist abgestürzt".to_string())?
+}
+
+/// Kurzer deutscher Name für die Art eines Elements.
+pub fn art_kurz(art: &str) -> &str {
+    match art {
+        "Button" | "SplitButton" => "Knopf",
+        "Edit" => "Feld",
+        "MenuItem" | "Menu" | "MenuBar" => "Menü",
+        "TabItem" => "Reiter",
+        "ListItem" | "TreeItem" | "DataItem" => "Eintrag",
+        "Hyperlink" => "Link",
+        "CheckBox" => "Haken",
+        "ComboBox" => "Auswahl",
+        "RadioButton" => "Wahl",
+        "Slider" => "Regler",
+        "Image" => "Bild",
+        "Text" => "Text",
+        "Document" => "Seite",
+        "Pane" | "Group" | "Custom" => "Bereich",
+        "Window" => "Fenster",
+        andere => andere,
+    }
 }
 
 /// Ein Element eines Fensters über Nummer oder Beschriftung drücken oder Text hineinsetzen.
@@ -240,15 +278,20 @@ mod imp {
 
     /// Alle sichtbaren Elemente in fester Reihenfolge (Nummern bleiben gleich, solange sich das Fenster nicht ändert).
     fn walk(auto: &UIAutomation, root: &UIElement) -> Vec<UIElement> {
+        walk_bis(auto, root, None)
+    }
+
+    /// Wie `walk`, hört aber zur Zeit `bis` auf (die Reihenfolge und damit die Nummern bleiben dieselben).
+    fn walk_bis(auto: &UIAutomation, root: &UIElement, bis: Option<std::time::Instant>) -> Vec<UIElement> {
         let mut out = vec![];
         let Ok(walker) = auto.get_control_view_walker() else { return out };
-        fn rec(w: &uiautomation::UITreeWalker, e: &UIElement, depth: usize, out: &mut Vec<UIElement>) {
+        fn rec(w: &uiautomation::UITreeWalker, e: &UIElement, depth: usize, out: &mut Vec<UIElement>, bis: Option<std::time::Instant>) {
             if out.len() >= MAX_ELEMENTS || depth > 25 {
                 return;
             }
             let mut child = w.get_first_child(e).ok();
             while let Some(c) = child {
-                if out.len() >= MAX_ELEMENTS {
+                if out.len() >= MAX_ELEMENTS || bis.is_some_and(|b| std::time::Instant::now() > b) {
                     return;
                 }
                 if !c.is_offscreen().unwrap_or(false) {
@@ -257,13 +300,50 @@ mod imp {
                     if useful {
                         out.push(c.clone());
                     }
-                    rec(w, &c, depth + 1, out);
+                    rec(w, &c, depth + 1, out, bis);
                 }
                 child = w.get_next_sibling(&c).ok();
             }
         }
-        rec(&walker, root, 0, &mut out);
+        rec(&walker, root, 0, &mut out, bis);
         out
+    }
+
+    fn rechteck(e: &UIElement) -> Option<(i32, i32, i32, i32)> {
+        let r = e.get_bounding_rectangle().ok()?;
+        let (l, o, rr, u) = (r.get_left(), r.get_top(), r.get_right(), r.get_bottom());
+        (rr - l >= 4 && u - o >= 4).then_some((l, o, rr, u))
+    }
+
+    pub fn elements_lage(hwnd: isize, grenze_ms: u64) -> Vec<super::Element> {
+        let bis = std::time::Instant::now() + std::time::Duration::from_millis(grenze_ms);
+        let Ok(auto) = UIAutomation::new() else { return vec![] };
+        let Ok(root) = auto.element_from_handle(Handle::from(hwnd)) else { return vec![] };
+        let mut out = vec![];
+        for (i, e) in walk_bis(&auto, &root, Some(bis)).iter().enumerate() {
+            // Die Lage abzufragen kostet auch Zeit: etwas Nachlauf erlauben, dann aufhören
+            if std::time::Instant::now() > bis + std::time::Duration::from_millis(grenze_ms / 2) {
+                break;
+            }
+            let name = label(e);
+            let Some(rect) = rechteck(e) else { continue };
+            if name.trim().is_empty() {
+                continue;
+            }
+            let art = e.get_control_type().map(|t| format!("{t:?}")).unwrap_or_default();
+            out.push(super::Element { nr: i + 1, art, name: name.split_whitespace().collect::<Vec<_>>().join(" ").chars().take(60).collect(), rect });
+        }
+        out
+    }
+
+    pub fn element_centre(window: &str, target: &str) -> Result<(i32, i32), String> {
+        let w = find_window(window)?;
+        let auto = UIAutomation::new().map_err(|e| e.to_string())?;
+        let root = window_root(&auto, &w)?;
+        let els = walk(&auto, &root);
+        let e = pick(&els, target).ok_or_else(|| format!("Kein Element „{target}“ in diesem Fenster."))?;
+        let (l, o, r, u) = rechteck(&e).ok_or("Das Element hat keine sichtbare Lage.")?;
+        Ok(((l + r) / 2, (o + u) / 2))
     }
 
     fn window_root(auto: &UIAutomation, w: &desktop::WindowInfo) -> Result<UIElement, String> {
@@ -404,6 +484,12 @@ mod imp {
     }
     pub fn operate(_: &str, _: &str, _: &str, _: &str) -> Result<String, String> {
         Err("Geht nur unter Windows.".into())
+    }
+    pub fn elements_lage(_: isize, _: u64) -> Vec<super::Element> {
+        vec![]
+    }
+    pub fn element_centre(_: &str, _: &str) -> Result<(i32, i32), String> {
+        Err("Nur unter Windows.".into())
     }
     pub fn post_keys(_: &str, _: &str, _: &str) -> Result<String, String> {
         Err("Geht nur unter Windows.".into())

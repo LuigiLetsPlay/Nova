@@ -29,6 +29,24 @@ pub struct Control {
     pub spiel_egal: bool,
     /// Wie der Mauszeiger fährt: 0 = springt (Gehirn-Steuerung), 1 gemütlich, 2 normal, 3 schnell (flüssig gleiten)
     pub tempo: std::sync::atomic::AtomicU8,
+    /// Nur dieser Teil des Schreibtischs (x, y, Breite, Höhe in echten Punkten) ist im Bild – z. B. das vordere Fenster,
+    /// herangeholt. Klick-Koordinaten beziehen sich dann darauf. None = der ganze gewählte Bildschirm.
+    pub ausschnitt: std::sync::Mutex<Option<(i32, i32, u32, u32)>>,
+}
+
+impl Control {
+    pub fn ausschnitt_setzen(&self, a: Option<(i32, i32, u32, u32)>) {
+        *self.ausschnitt.lock().unwrap_or_else(|e| e.into_inner()) = a;
+    }
+
+    pub fn ausschnitt_jetzt(&self) -> Option<(i32, i32, u32, u32)> {
+        *self.ausschnitt.lock().unwrap_or_else(|e| e.into_inner())
+    }
+}
+
+/// Wo steht der Mauszeiger gerade (echte Bildschirm-Punkte)?
+pub fn zeiger_roh() -> Option<(i32, i32)> {
+    imp::zeiger_roh()
 }
 
 impl Control {
@@ -209,10 +227,31 @@ mod imp {
         Ok(ScreenMap::new(m.x().map_err(e)?, m.y().map_err(e)?, m.width().map_err(e)?, m.height().map_err(e)?))
     }
 
+    /// Die Umrechnung Bild ↔ Bildschirm, die gerade gilt: der gewählte Ausschnitt (vorderes Fenster) oder der ganze
+    /// gewählte Bildschirm.
+    fn karte(c: &Control) -> Result<ScreenMap, String> {
+        match c.ausschnitt_jetzt() {
+            Some((x, y, b, h)) => Ok(ScreenMap::ausschnitt(x, y, b, h)),
+            None => screen_map(&selected(c)?),
+        }
+    }
+
     fn capture(c: &Control) -> Result<(RgbaImage, ScreenMap), String> {
         let m = selected(c)?;
         let img = m.capture_image().map_err(|e| format!("Screenshot fehlgeschlagen: {e}"))?;
         let mut map = screen_map(&m)?;
+        if let Some((ax, ay, ab, ah)) = c.ausschnitt_jetzt() {
+            // Nur den Ausschnitt herausschneiden (das Foto kann anders skaliert sein als die gemeldete Größe)
+            let (fx, fy) = (img.width() as f64 / map.real_w.max(1) as f64, img.height() as f64 / map.real_h.max(1) as f64);
+            let x = (((ax - map.real_x).max(0)) as f64 * fx).round() as u32;
+            let y = (((ay - map.real_y).max(0)) as f64 * fy).round() as u32;
+            let b = ((ab as f64 * fx).round() as u32).min(img.width().saturating_sub(x));
+            let h = ((ah as f64 * fy).round() as u32).min(img.height().saturating_sub(y));
+            if b >= 100 && h >= 80 {
+                let teil = image::imageops::crop_imm(&img, x, y, b, h).to_image();
+                return Ok((teil, ScreenMap::ausschnitt(ax, ay, ab, ah)));
+            }
+        }
         // Falls das Bild eine andere Größe hat als gemeldet (Skalierung), zählt das Bild.
         if img.width() != map.real_w || img.height() != map.real_h {
             map = ScreenMap::new(map.real_x, map.real_y, img.width(), img.height());
@@ -291,6 +330,10 @@ mod imp {
 
     fn pause(ms: u64) {
         std::thread::sleep(Duration::from_millis(ms));
+    }
+
+    pub fn zeiger_roh() -> Option<(i32, i32)> {
+        zeiger_jetzt()
     }
 
     fn zeiger_jetzt() -> Option<(i32, i32)> {
@@ -403,7 +446,7 @@ mod imp {
             }
             // Wie groß ist das Bild, auf das sich Klick-Koordinaten beziehen? (ohne Foto)
             "groesse" => {
-                let map = screen_map(&selected(c)?)?;
+                let map = karte(c)?;
                 return Ok(ComputerOutput::Text(format!("{}x{}", map.shot_w, map.shot_h)));
             }
             "wait" => {
@@ -416,7 +459,7 @@ mod imp {
             _ => {}
         }
 
-        let map = screen_map(&selected(c)?)?;
+        let map = karte(c)?;
         let mut enigo = Enigo::new(&enigo::Settings::default()).map_err(err)?;
         let tempo = c.tempo.load(Ordering::SeqCst);
         // Zeiger zu einem Punkt führen: flüssig gleiten (schnelle Hand) oder springen (Gehirn-Steuerung)
@@ -436,7 +479,11 @@ mod imp {
             maus_genau(tx, ty)
         };
         let move_to = |enigo: &mut Enigo, key: &str| -> Result<(), String> {
-            if let Some((x, y)) = coordinate(input, key) {
+            // „real“: schon ein echter Bildschirm-Punkt (z. B. die Mitte eines Bedienelements)
+            if let Some((x, y)) = coordinate(input, "real").filter(|_| key == "coordinate") {
+                glide(enigo, x.round() as i32, y.round() as i32, tempo)?;
+                pause(if tempo == 0 { 40 } else { 25 });
+            } else if let Some((x, y)) = coordinate(input, key) {
                 let (rx, ry) = map.to_real(x, y);
                 glide(enigo, rx, ry, tempo)?;
                 pause(if tempo == 0 { 40 } else { 25 });
@@ -645,6 +692,10 @@ mod imp {
 
     pub fn bildschirm_jpeg(_: i64) -> Result<String, String> {
         Err("Bildschirm ansehen gibt es bisher nur unter Windows.".into())
+    }
+
+    pub fn zeiger_roh() -> Option<(i32, i32)> {
+        None
     }
 }
 

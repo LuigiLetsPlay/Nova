@@ -803,8 +803,28 @@ function fensterWunsch(text) {
   const bildschirm = m[2].toLowerCase().replace(/\b(eins|zwei|drei|vier)\b/, (x) => zahl[x]);
   return { fenster, bildschirm };
 }
+// „Mach Spotify kleiner“, „maximier Chrome“, „minimier das Fenster“, „schließ Paint“ → { fenster, aktion }
+const RX_FENSTER_TUN = new RegExp(`^(maximier\\w*|minimier\\w*|verkleiner\\w*|vergr(?:ö|oe)(?:ß|ss)er\\w*|schlie(?:ß|ss)\\w*)\\s+${RX_FUELL}(.+?)\\s*(?:bitte)?\\s*[.!?]*$`, "i");
+const RX_FENSTER_MACH = new RegExp(`^mach\\w*\\s+${RX_FUELL}(.+?)\\s+(?:(?:ein\\s+)?(?:bisschen|wenig|stück|stueck|etwas)\\s+)?(kleiner|gr(?:ö|oe)(?:ß|ss)er|gro(?:ß|ss)|ganz gro(?:ß|ss)|klein|zu)\\s*(?:bitte)?\\s*[.!?]*$`, "i");
+function fensterAktion(text) {
+  const t = nurAuftrag(text).trim();
+  let m = t.match(RX_FENSTER_TUN), wort, name;
+  if (m) { wort = m[1].toLowerCase(); name = m[2]; }
+  else if ((m = t.match(RX_FENSTER_MACH))) { wort = m[2].toLowerCase(); name = m[1]; }
+  else return null;
+  let fenster = name.replace(/^(?:das|den|die|mein|meinen|meine)\s+/i, "").replace(/[- ]?(?:fenster|app|programm)$/i, "").trim();
+  if (/^(?:es|das|dieses|fenster|das hier|das da)?$/i.test(fenster)) fenster = "";
+  // Nichts, was kein Fenster ist („mach die Musik leiser“ passt ohnehin nicht, aber „schließ die Tür“ schon)
+  if (fenster.split(/\s+/).length > 3 || /\b(und|dann|musik|ton|lautstärke|licht|tür|tuer|auge\w*|mund|schrift|text|bild|video|stream|karte|gehirn|cockpit|einstellung\w*|alles|alle)\b/i.test(fenster)) return null;
+  const aktion = /^maximier|^gro|^ganz gro/.test(wort) ? "maximieren" : /^minimier/.test(wort) ? "minimieren" : /^verkleiner|^klein/.test(wort) ? "kleiner"
+    : /^vergr|^gr/.test(wort) ? "groesser" : "schliessen";
+  // Schließen nur mit Namen (sonst träfe „mach zu“ irgendein Fenster)
+  if (aktion === "schliessen" && !fenster) return null;
+  return { fenster, aktion };
+}
 // Führt so einen Wunsch aus und gibt den Satz zurück, den Nova sagt. Ist das Programm noch zu, öffnet Nova es erst.
 async function fensterVerschieben(w) {
+  window.novaPcAm = Date.now(); // sie arbeiten gerade zusammen am PC: Nachfragen gelten kurz auch ohne „Nova“
   const setzen = () => invoke("fenster_setzen", { fenster: w.fenster, bildschirm: w.bildschirm, aktion: "verschieben" });
   const kurz = (r) => String(r).replace(/\s*Geprüft:.*$/, "");
   try { return kurz(await setzen()); }
@@ -828,7 +848,13 @@ async function localIntent(text, owner = true) {
   if (RX_STOPP.test(t)) { novaStopp(); return ""; }
   // Fenster auf einen anderen Bildschirm legen: sofort, ohne Maus und ohne KI
   { const w = owner && fensterWunsch(t);
-    if (w) { statusEl.textContent = "Nova verschiebt das Fenster …"; return await fensterVerschieben(w); } }
+    if (w) { statusEl.textContent = "Nova verschiebt das Fenster …"; return await fensterVerschieben(w); }
+    // Fenster größer, kleiner, maximieren, minimieren, schließen. Gibt es so ein Fenster nicht, entscheidet die KI.
+    const a = owner && fensterAktion(t);
+    if (a) {
+      try { const r = await invoke("fenster_setzen", { fenster: a.fenster, bildschirm: "", aktion: a.aktion }); window.novaPcAm = Date.now(); return String(r).replace(/\s*\(\d+x\d+ Punkte[^)]*\)/, ""); }
+      catch (e) { if (!/kein Fenster/i.test(String(e))) return String(e).replace(/\s*\(.*$/, ""); }
+    } }
   if (owner && RX_FIN_COCKPIT.test(t) && !/wie (steh|sieht)|wie viel|ausgegeben/i.test(t)) {
     try { await invoke("cockpit_oeffnen"); return "Dein Finanz-Cockpit ist offen."; } catch (e) { return `Cockpit ging nicht auf: ${e}`; }
   }

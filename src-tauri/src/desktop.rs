@@ -316,6 +316,47 @@ pub fn fenster_tun(fenster: &str, aktion: &str, bildschirm: &str, bereich: &str,
             imp::maximize(win.id, false);
             Ok((format!("{} ist jetzt unten in der Taskleiste.", win.app), win.monitor))
         }
+        "kleiner" | "groesser" | "normal" => {
+            // Maximierte Fenster erst wieder „normal“ machen, dann um die Mitte herum skalieren
+            let ziel = if bildschirm.trim().is_empty() { None } else { nova_core::hand::bildschirm_finden(bildschirm, &schirme) };
+            let nr = ziel.unwrap_or(win.monitor.max(1));
+            let m = mons.get(nr - 1).ok_or("Der Bildschirm des Fensters ist nicht zu finden.")?;
+            let (ax, ay, ab, ah) = imp::work_area(m);
+            let (l, o, r, u) = win.rect;
+            // Ein maximiertes Fenster startet von der ganzen Arbeitsfläche
+            let voll = (r - l) >= ab - 4 && (u - o) >= ah - 4;
+            let (b, h) = if voll { (ab, ah) } else { (r - l, u - o) };
+            let f = match aktion {
+                "kleiner" => 0.7,
+                "groesser" => 1.35,
+                _ => if voll { 0.7 } else { 1.0 },
+            };
+            let (nb, nh) = (((b as f64 * f) as i32).clamp(520.min(ab), ab), ((h as f64 * f) as i32).clamp(360.min(ah), ah));
+            let (mx, my) = if voll || ziel.is_some_and(|z| z != win.monitor) { (ax + ab / 2, ay + ah / 2) } else { ((l + r) / 2, (o + u) / 2) };
+            let mut nx = (mx - nb / 2).clamp(ax, ax + ab - nb);
+            let mut ny = (my - nh / 2).clamp(ay, ay + ah - nh);
+            // „kleiner und nach oben“: an die gewünschte Seite rücken
+            let wo = bereich.to_lowercase();
+            if wo.contains("oben") {
+                ny = ay;
+            } else if wo.contains("unten") {
+                ny = ay + ah - nh;
+            }
+            if wo.contains("links") {
+                nx = ax;
+            } else if wo.contains("rechts") {
+                nx = ax + ab - nb;
+            }
+            imp::move_window(win.id, (nx, ny, nb, nh))?;
+            let _ = imp::activate(win.id);
+            std::thread::sleep(std::time::Duration::from_millis(120));
+            let wort = match aktion {
+                "kleiner" => "kleiner",
+                "groesser" => "größer",
+                _ => "wieder ein normales Fenster",
+            };
+            Ok((format!("{} ist jetzt {wort} ({nb}x{nh} Punkte auf Bildschirm {nr}).", win.app), nr))
+        }
         "schliessen" => {
             imp::close(win.id)?;
             std::thread::sleep(std::time::Duration::from_millis(350));

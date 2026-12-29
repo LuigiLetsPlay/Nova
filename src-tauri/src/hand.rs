@@ -5,7 +5,8 @@
 //!
 //! Sicherungen, die immer gelten:
 //! - Esc oder der Stopp-Knopf in der Leiste halten alles an, bis er wieder etwas sagt.
-//! - Bewegt er selbst die Maus, lässt Nova sofort los.
+//! - Bewegt er GERADE selbst die Maus, wartet Nova, bis sie ruhig ist, und macht dann weiter (wie Skydive: „resume
+//!   when you pause“). Kein Dauer-Stopp mehr, nur weil der Zeiger woanders steht als vorhin.
 //! - Die Spiel-Sperre aus `hintergrund` gilt hier NICHT: Diese Schritte kommen direkt aus seinem gesprochenen Befehl.
 //!   (Sie bleibt für alles, was Nova von sich aus oder im Hintergrund tut.)
 //! - Höchstens `MAX_SCHRITTE` Schritte pro Wunsch; gespeicherte Schlüssel werden nie getippt.
@@ -24,11 +25,10 @@ use tauri::State;
 /// Nova hat vor und nach dem Zeichnen ein Foto verglichen: An der Stelle hat sich nichts geändert.
 const LEERES_BLATT: &str = "Die Maus ist die Striche gefahren, aber auf dem Bildschirm hat sich dort NICHTS verändert – es ist nichts gezeichnet.     Sag ihm das ehrlich und behaupte nicht, es sei etwas zu sehen. Mögliche Gründe: Die Stelle liegt nicht in der Zeichenfläche,     es ist kein Stift oder Pinsel gewählt, oder das Malprogramm ist nicht vorne. Schau mit pc_schauen genau hin und versuch es anders.";
 
+const GESTOPPT: &str = "Gestoppt: Er hat Esc oder Stopp gedrückt. Fass nichts mehr an, sag ihm in einem kurzen Satz, dass du aufgehört hast, und warte, bis er wieder etwas sagt.";
+
 /// Ohne neuen Schritt endet die Steuerung nach dieser Zeit von selbst (Leiste weg).
 const RUHE: Duration = Duration::from_secs(12);
-/// So weit darf der Mauszeiger von der Stelle abweichen, an der Nova ihn gelassen hat (in Bild-Punkten).
-const MAUS_SPIEL: i64 = 14;
-
 pub struct Hand {
     pub control: Arc<Control>,
     start: Instant,
@@ -36,11 +36,11 @@ pub struct Hand {
     sitzung: AtomicBool,
     /// Zeitpunkt des letzten Schritts (ms seit `start`)
     zuletzt: AtomicU64,
-    /// Er hat selbst zur Maus gegriffen oder gestoppt: nichts mehr anfassen, bis er wieder etwas sagt
+    /// Er hat gestoppt (Esc, Stopp-Knopf, „Nova stopp“): nichts mehr anfassen, bis er wieder etwas sagt
     losgelassen: AtomicBool,
+    /// Wann er gestoppt hat (ms seit `start`)
+    gestoppt_am: AtomicU64,
     budget: Mutex<Budget>,
-    /// Wo Nova den Mauszeiger zuletzt gelassen hat
-    maus: Mutex<Option<(i64, i64)>>,
     /// Zählt die Markierungen (die neueste bestimmt, wann das Zeige-Fenster wieder verschwindet)
     zeiger_nr: AtomicU64,
 }
@@ -49,25 +49,30 @@ fn sperre<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
     m.lock().unwrap_or_else(|e| e.into_inner())
 }
 
-/// „X=12, Y=34“ aus dem Treiber lesen.
-pub fn zeiger_lesen(text: &str) -> Option<(i64, i64)> {
-    let zahl = |teil: &str| teil.split('=').nth(1)?.trim().parse::<i64>().ok();
-    let mut teile = text.split(',');
-    Some((zahl(teile.next()?)?, zahl(teile.next()?)?))
-}
-
 /// „1024x576“ aus dem Treiber lesen.
 pub fn groesse_lesen(text: &str) -> Option<(u32, u32)> {
     let (b, h) = text.trim().split_once('x')?;
     Some((b.parse().ok()?, h.parse().ok()?))
 }
 
-/// Hat er die Maus selbst bewegt, seit Nova sie zuletzt abgelegt hat?
-pub fn selbst_bewegt(gelassen: Option<(i64, i64)>, jetzt: Option<(i64, i64)>) -> bool {
-    match (gelassen, jetzt) {
-        (Some((ax, ay)), Some((bx, by))) => (ax - bx).abs() > MAUS_SPIEL || (ay - by).abs() > MAUS_SPIEL,
-        _ => false,
+/// Die Bedienelemente als kurze Liste für das Modell: Nummer, Art, Name und die Mitte im Bild (0–1000).
+/// Erst alles Bedienbare, dann (wenn noch Platz ist) reine Texte. Nur was im Bild liegt.
+pub fn elemente_zeilen(liste: &[crate::hintergrund::Element], bild: (i32, i32, u32, u32), hoechstens: usize, zeichen: usize) -> String {
+    let mut zeilen: Vec<String> = Vec::new();
+    let mut laenge = 0;
+    for nur_text in [false, true] {
+        for e in liste.iter().filter(|e| (e.art == "Text") == nur_text) {
+            let (mx, my) = ((e.rect.0 + e.rect.2) / 2, (e.rect.1 + e.rect.3) / 2);
+            let Some((x, y)) = hand::echt_ins_raster(mx, my, bild) else { continue };
+            let z = format!("[{}] {} „{}“ ({x}, {y})", e.nr, crate::hintergrund::art_kurz(&e.art), e.name);
+            if zeilen.len() >= hoechstens || laenge + z.len() > zeichen {
+                return zeilen.join("\n");
+            }
+            laenge += z.len() + 1;
+            zeilen.push(z);
+        }
     }
+    zeilen.join("\n")
 }
 
 impl Hand {
@@ -78,8 +83,8 @@ impl Hand {
             sitzung: AtomicBool::new(false),
             zuletzt: AtomicU64::new(0),
             losgelassen: AtomicBool::new(false),
+            gestoppt_am: AtomicU64::new(0),
             budget: Mutex::new(Budget::default()),
-            maus: Mutex::new(None),
             zeiger_nr: AtomicU64::new(0),
         })
     }
@@ -91,7 +96,6 @@ impl Hand {
     /// Er hat einen neuen Wunsch gesagt: Zähler zurück, Stopp und „losgelassen“ aufheben.
     pub fn neu(&self, gehirn_arbeitet: bool) {
         sperre(&self.budget).neu();
-        *sperre(&self.maus) = None;
         self.losgelassen.store(false, Ordering::SeqCst);
         // Die Stopp-Flagge teilt sich die Hand mit dem Gehirn: nur aufheben, wenn dort gerade nichts läuft
         if !gehirn_arbeitet {
@@ -99,10 +103,33 @@ impl Hand {
         }
     }
 
-    fn zeiger(&self) -> Option<(i64, i64)> {
-        match self.control.execute("cursor_position", &json!({})) {
-            Ok(ComputerOutput::Text(t)) => zeiger_lesen(&t),
-            _ => None,
+    /// Bewegt er die Maus gerade selbst? Dann nicht dazwischenfunken: warten, bis sie kurz ruhig ist, und dann
+    /// weitermachen. Nur wenn er mehrere Sekunden am Stück weiterbewegt, wird dieser eine Schritt ausgelassen.
+    fn warte_auf_ruhige_maus(&self) -> Result<(), String> {
+        let erste = crate::computer::zeiger_roh();
+        std::thread::sleep(Duration::from_millis(40));
+        let mut letzte = crate::computer::zeiger_roh();
+        if !hand::maus_in_bewegung(erste, letzte) {
+            return Ok(());
+        }
+        let (start, mut ruhe) = (Instant::now(), Instant::now());
+        loop {
+            std::thread::sleep(Duration::from_millis(50));
+            if self.control.stop.load(Ordering::SeqCst) {
+                return Err(GESTOPPT.into());
+            }
+            let p = crate::computer::zeiger_roh();
+            if hand::maus_in_bewegung(letzte, p) {
+                ruhe = Instant::now();
+            }
+            letzte = p;
+            if ruhe.elapsed() > Duration::from_millis(300) {
+                return Ok(());
+            }
+            if start.elapsed() > Duration::from_secs(4) {
+                return Err("Er bewegt gerade selbst die Maus, darum hast du DIESEN Schritt noch nicht gemacht. Das ist KEIN Stopp und kein Fehler von ihm:                     Warte kurz (pc_warten mit 2 Sekunden) und mach dann denselben Schritt einfach nochmal. Frag ihn nicht, ob du es nochmal versuchen sollst."
+                    .into());
+            }
         }
     }
 
@@ -203,9 +230,17 @@ impl Hand {
         if nova_core::wache::wache().is_lockdown() {
             return Err("Nova ist gerade gesperrt (Sicherheit). Erst entsperren.".into());
         }
-        if self.control.stop.load(Ordering::SeqCst) {
-            self.losgelassen.store(true, Ordering::SeqCst);
+        if self.control.stop.load(Ordering::SeqCst) && !self.losgelassen.swap(true, Ordering::SeqCst) {
+            self.gestoppt_am.store(self.jetzt(), Ordering::SeqCst);
         }
+        // Ein Stopp gilt für den laufenden Wunsch. Kommt lange danach wieder ein Schritt, ist das ein neuer Wunsch –
+        // auch wenn die Meldung „er hat etwas Neues gesagt“ einmal verloren ging (sonst bliebe Nova für immer gesperrt).
+        if self.losgelassen.load(Ordering::SeqCst) && self.jetzt().saturating_sub(self.gestoppt_am.load(Ordering::SeqCst)) > 20_000 {
+            self.losgelassen.store(false, Ordering::SeqCst);
+            self.control.stop.store(false, Ordering::SeqCst);
+        }
+        // Was das Modell zuletzt gesehen hat: Darauf beziehen sich seine Koordinaten
+        let gesehen = self.control.ausschnitt_jetzt();
         // Erst der richtige Bildschirm, dann die Bildgröße dazu: Darauf beziehen sich die Klick-Koordinaten
         let vorher = self.control.monitor.load(Ordering::SeqCst);
         if name == "pc_schauen" {
@@ -218,13 +253,10 @@ impl Hand {
         let schritt = hand::plan(name, args, b, h, geheim)?;
         let greift = schritt.greift_ein();
         if greift && self.losgelassen.load(Ordering::SeqCst) {
-            return Err("Gestoppt: Er hat Stopp gedrückt oder selbst zur Maus gegriffen. Fass nichts mehr an, sag ihm in einem kurzen Satz, dass du aufgehört hast, und warte, bis er wieder etwas sagt.".into());
+            return Err(GESTOPPT.into());
         }
-        if greift && selbst_bewegt(*sperre(&self.maus), self.zeiger()) {
-            self.losgelassen.store(true, Ordering::SeqCst);
-            *sperre(&self.maus) = None;
-            self.beenden();
-            return Err("Er bewegt die Maus gerade selbst, also lässt du sofort los. Fass nichts mehr an, sag ihm kurz, dass du aufgehört hast, und warte auf ihn.".into());
+        if greift {
+            self.warte_auf_ruhige_maus()?;
         }
         sperre(&self.budget).mehrere(greift, schritt.anzahl())?;
         if greift {
@@ -271,15 +303,16 @@ impl Hand {
                 std::thread::sleep(Duration::from_millis(350));
                 "Die Seite geht im Browser auf.".to_string()
             }
-            Schritt::Schauen { elemente: mit, .. } => {
-                if *mit {
-                    if let Some(w) = self.vorne() {
-                        elemente = Some(crate::hintergrund::elemente_von(&w.title).unwrap_or_else(|e| format!("(Elemente nicht lesbar: {e})")));
-                    }
-                }
-                format!("Hier ist Bildschirm {hier}. {}", hand::bildschirme_text(&schirme))
-            }
+            Schritt::Schauen { .. } => format!("Hier ist Bildschirm {hier}. {}", hand::bildschirme_text(&schirme)),
             Schritt::Zeigen { x, y, text, striche } => {
+                // Die Markierung liegt über dem ganzen Bildschirm; das Modell meint Punkte in dem Bild, das es sah
+                let mons = desktop::monitors();
+                let schirm = mons.get(hier - 1).map(|m| (m.x, m.y, m.width, m.height)).unwrap_or((0, 0, 1920, 1080));
+                let bild = gesehen.unwrap_or(schirm);
+                let um = |p: [f64; 2]| if p[0] < 0.0 { p } else { hand::raster_auf_schirm(p, bild, schirm) };
+                let [x, y] = um([*x, *y]);
+                let striche: Vec<Vec<[f64; 2]>> = striche.iter().map(|s| s.iter().map(|p| um(*p)).collect()).collect();
+                let (x, y, striche) = (&x, &y, &striche);
                 self.zeigen(*x, *y, text, striche);
                 if striche.is_empty() {
                     "Die Stelle ist auf seinem Bildschirm markiert (Ring). Du hast nichts angeklickt.".to_string()
@@ -306,10 +339,11 @@ impl Hand {
                         fehler = Some("Er hat gestoppt.".to_string());
                         break;
                     }
-                    if i > 0 && selbst_bewegt(*sperre(&self.maus), self.zeiger()) {
-                        self.losgelassen.store(true, Ordering::SeqCst);
-                        fehler = Some("Er hat selbst zur Maus gegriffen, also hast du losgelassen.".to_string());
-                        break;
+                    if i > 0 {
+                        if let Err(e) = self.warte_auf_ruhige_maus() {
+                            fehler = Some(e);
+                            break;
+                        }
                     }
                     match self.control.execute(aktion, input) {
                         Err(e) => {
@@ -323,7 +357,6 @@ impl Hand {
                         Ok(_) => {}
                     }
                     fertig += 1;
-                    *sperre(&self.maus) = self.zeiger();
                     self.zuletzt.store(self.jetzt(), Ordering::SeqCst);
                     std::thread::sleep(Duration::from_millis(if *aktion == "type" || *aktion == "key" { 90 } else { 140 }));
                 }
@@ -337,8 +370,25 @@ impl Hand {
                 crate::leerlauf::eigene_eingabe(true);
                 let r = crate::hintergrund::bedienen(&w.title, element, if text.is_some() { "text" } else { "klicken" }, text.as_deref().unwrap_or(""));
                 crate::leerlauf::eigene_eingabe(false);
+                let r = match r {
+                    Ok(t) => t,
+                    // Lässt es sich nicht „unsichtbar“ drücken (viele Programme), klickt Nova es mit der echten Maus an
+                    Err(e) => match crate::hintergrund::element_mitte(&w.title, element) {
+                        Ok((mx, my)) => {
+                            self.control.execute("left_click", &json!({"real": [mx, my]}))?;
+                            if let Some(t) = text {
+                                self.control.execute("key", &json!({"text": "ctrl+a"}))?;
+                                self.control.execute("type", &json!({"text": t}))?;
+                                format!("„{element}“ mit der Maus angeklickt und den Text getippt.")
+                            } else {
+                                format!("„{element}“ mit der Maus angeklickt.")
+                            }
+                        }
+                        Err(_) => return Err(e),
+                    },
+                };
                 std::thread::sleep(Duration::from_millis(200));
-                r?
+                r
             }
             Schritt::Treiber { aktion, input } => {
                 let aus = self.control.execute(aktion, input)?;
@@ -357,31 +407,56 @@ impl Hand {
             self.bildschirm(None);
         }
         let hier = desktop::selected_index(&desktop::monitors(), self.control.monitor.load(Ordering::SeqCst)) + 1;
-        // Zeiger-Stand erst jetzt merken (bezieht sich auf den Bildschirm, auf dem es weitergeht)
         if greift {
-            *sperre(&self.maus) = self.zeiger();
             self.zuletzt.store(self.jetzt(), Ordering::SeqCst);
-        } else if bildschirm_gewechselt {
-            // Anderer Bildschirm = andere Koordinaten: Der alte Stand passt nicht mehr
-            *sperre(&self.maus) = None;
         }
-        // Welches Fenster ist vorne, und wo liegt es im Bild? (hilft beim Zielen, auch wenn das Bild einmal fehlt)
-        let vorne = self
-            .vorne()
-            .map(|w| {
-                let lage = desktop::monitors()
+        let _ = bildschirm_gewechselt;
+        // Was bekommt das Modell jetzt zu sehen? Das vordere Fenster groß (mit etwas Rand) – außer er will den ganzen
+        // Bildschirm sehen oder das Fenster füllt ihn ohnehin. Die nächsten Klick-Koordinaten gelten für dieses Bild.
+        let mons = desktop::monitors();
+        let schirm = mons.get(hier - 1).map(|m| (m.x, m.y, m.width, m.height));
+        let fenster = self.vorne().filter(|w| w.monitor == hier && !w.minimized);
+        let ganz = matches!(schritt, Schritt::Schauen { ganz: true, .. });
+        let region = match (&fenster, schirm, ganz) {
+            (Some(w), Some(s), false) => hand::ausschnitt(Some(w.rect), s),
+            _ => None,
+        };
+        self.control.ausschnitt_setzen(region);
+        let bild_rect = region.or(schirm);
+        // Die Knöpfe und Felder des vorderen Fensters mit ihrer Lage im Bild: Damit trifft das Modell auch dann,
+        // wenn es das Bild nur grob erkennt. Nicht nach reinem Tippen/Scrollen/Zeichnen (kostet jedes Mal etwas Zeit).
+        let ausfuehrlich = matches!(schritt, Schritt::Schauen { elemente: true, .. });
+        let ohne_liste = matches!(&schritt, Schritt::Zeigen { .. })
+            || matches!(&schritt, Schritt::Treiber { aktion, .. } if matches!(*aktion, "type" | "wait" | "draw" | "scroll"));
+        if let (Some(w), Some(bild), false) = (&fenster, bild_rect, ohne_liste) {
+            let liste = crate::hintergrund::elemente_mit_lage(w.id, if ausfuehrlich { 1500 } else { 300 });
+            let zeilen = elemente_zeilen(&liste, bild, if ausfuehrlich { 110 } else { 55 }, if ausfuehrlich { 5000 } else { 2400 });
+            if !zeilen.is_empty() {
+                elemente = Some(zeilen);
+            }
+        }
+        // Welches Fenster ist vorne, und wie hängt das Bild damit zusammen?
+        let vorne = match (&fenster, region) {
+            (Some(w), Some(_)) => format!(
+                "{} ({}) – das Bild zeigt NUR dieses Fenster, herangeholt; x und y (0–1000) gelten für dieses Bild. Den ganzen Bildschirm siehst du mit pc_schauen und ganz=true",
+                w.title.chars().take(70).collect::<String>(),
+                w.app
+            ),
+            (Some(w), None) => {
+                let lage = mons
                     .get(hier - 1)
                     .and_then(|m| desktop::im_raster(w.rect, m))
-                    .map(|(l, o, r, u)| format!(" – es liegt im Bild bei x {l}–{r}, y {o}–{u}"))
+                    .map(|(l, o, r, u)| format!(" – das Bild zeigt den ganzen Bildschirm, das Fenster liegt darin bei x {l}–{r}, y {o}–{u}"))
                     .unwrap_or_default();
                 format!("{} ({}){lage}", w.title.chars().take(70).collect::<String>(), w.app)
-            })
-            .unwrap_or_default();
+            }
+            _ => self.vorne().map(|w| format!("{} ({}) auf Bildschirm {}", w.title.chars().take(70).collect::<String>(), w.app, w.monitor)).unwrap_or_default(),
+        };
         let (bild, (b, h)) = match self.control.execute("screenshot", &json!({})) {
             Ok(ComputerOutput::Image { data_b64, .. }) => (data_b64, self.bild_groesse()),
             _ => (String::new(), (b, h)),
         };
-        let ergebnis = if schirme.len() > 1 && !matches!(schritt, Schritt::Schauen { .. }) { format!("{ergebnis} (Das Bild zeigt Bildschirm {hier}.)") } else { ergebnis };
+        let ergebnis = if schirme.len() > 1 && !matches!(schritt, Schritt::Schauen { .. }) { format!("{ergebnis} (Das ist auf Bildschirm {hier}.)") } else { ergebnis };
         Ok(json!({
             "text": hand::rueckmeldung(&ergebnis, &vorne, elemente.as_deref(), !bild.is_empty()),
             "bild": bild,
@@ -439,19 +514,24 @@ mod tests {
 
     #[test]
     fn treiber_antworten_lesen() {
-        assert_eq!(zeiger_lesen("X=512, Y=288"), Some((512, 288)));
-        assert_eq!(zeiger_lesen("X=-3, Y=0"), Some((-3, 0)));
-        assert_eq!(zeiger_lesen("OK"), None);
         assert_eq!(groesse_lesen("1024x576"), Some((1024, 576)));
         assert_eq!(groesse_lesen("kaputt"), None);
     }
 
     #[test]
-    fn eigene_mausbewegung_wird_erkannt() {
-        assert!(!selbst_bewegt(None, Some((5, 5))), "ohne eigenen letzten Stand kein Alarm");
-        assert!(!selbst_bewegt(Some((100, 100)), Some((104, 97))), "kleines Zittern zählt nicht");
-        assert!(selbst_bewegt(Some((100, 100)), Some((160, 100))));
-        assert!(selbst_bewegt(Some((100, 100)), Some((100, 60))));
-        assert!(!selbst_bewegt(Some((100, 100)), None));
+    fn elementliste_nennt_die_lage_im_bild() {
+        use crate::hintergrund::Element;
+        let e = |nr, art: &str, name: &str, rect| Element { nr, art: art.into(), name: name.into(), rect };
+        let liste = vec![
+            e(1, "Text", "Willkommen", (800, 300, 1000, 330)),
+            e(2, "Button", "Bibliothek", (900, 280, 1000, 320)),
+            e(3, "Edit", "Suchen", (1100, 400, 1500, 440)),
+            e(4, "Button", "Außerhalb", (10, 10, 60, 40)),
+        ];
+        // Bild = Ausschnitt 760,260 mit 980x780
+        let t = elemente_zeilen(&liste, (760, 260, 980, 780), 50, 2000);
+        assert_eq!(t, "[2] Knopf „Bibliothek“ (194, 51)\n[3] Feld „Suchen“ (551, 205)\n[1] Text „Willkommen“ (143, 71)");
+        assert_eq!(elemente_zeilen(&liste, (760, 260, 980, 780), 1, 2000), "[2] Knopf „Bibliothek“ (194, 51)");
+        assert_eq!(elemente_zeilen(&[], (0, 0, 100, 100), 10, 100), "");
     }
 }

@@ -84,11 +84,11 @@ const HAND_WERKZEUGE = [
     parameters: { type: "OBJECT", properties: { name: { type: "STRING" } }, required: ["name"] } },
   { name: "pc_url", description: "Öffnet eine Webadresse direkt im Browser. Am schnellsten für Suchen: die Suchadresse selbst bauen (YouTube, Google, Amazon …). Auch ms-settings:… für Windows-Einstellungen.",
     parameters: { type: "OBJECT", properties: { url: { type: "STRING" } }, required: ["url"] } },
-  { name: "pc_schauen", description: "Zeigt dir seinen Bildschirm (du bekommst ein aktuelles Bild). bildschirm: 1 = ganz links, 2 = der nächste. elemente=true liefert zusätzlich die Liste der Knöpfe/Felder des vorderen Fensters.",
-    parameters: { type: "OBJECT", properties: { bildschirm: { type: "INTEGER" }, elemente: { type: "BOOLEAN" } } } },
+  { name: "pc_schauen", description: "Zeigt dir, was er gerade vor sich hat: ein aktuelles Bild des vorderen Fensters (groß herangeholt) und die Liste seiner Knöpfe und Felder mit ihrer Lage. ganz=true zeigt den ganzen Bildschirm (z. B. um Fenster zu finden oder die Taskleiste zu sehen). bildschirm: einen bestimmten Bildschirm ansehen (1 = ganz links). elemente=true liefert eine längere Liste der Knöpfe/Felder.",
+    parameters: { type: "OBJECT", properties: { ganz: { type: "BOOLEAN" }, bildschirm: { type: "INTEGER" }, elemente: { type: "BOOLEAN" } } } },
   { name: "pc_klick", description: "Klickt mit der Maus auf eine Stelle im letzten Bild. art: links (Standard), rechts, doppel.",
     parameters: { type: "OBJECT", properties: { ...HAND_XY, art: { type: "STRING" } }, required: ["x", "y"] } },
-  { name: "pc_element", description: "Drückt einen Knopf/ein Element des vorderen Fensters über seinen Namen oder seine Nummer aus der Elementliste (treffsicherer als Koordinaten). Mit text wird der Text in das Feld gesetzt.",
+  { name: "pc_element", description: "Drückt einen Knopf, Reiter, Eintrag oder ein Feld des vorderen Fensters über seinen Namen oder seine Nummer aus der Liste der Bedienelemente. Das ist der SICHERSTE Weg zu klicken: Nimm ihn immer, wenn das Gesuchte in der Liste steht. Mit text wird der Text in das Feld geschrieben.",
     parameters: { type: "OBJECT", properties: { element: { type: "STRING" }, text: { type: "STRING" } }, required: ["element"] } },
   { name: "pc_tippen", description: "Tippt Text dort, wo der Cursor gerade steht. enter=true drückt danach Enter.",
     parameters: { type: "OBJECT", properties: { text: { type: "STRING" }, enter: { type: "BOOLEAN" } }, required: ["text"] } },
@@ -100,10 +100,12 @@ const HAND_WERKZEUGE = [
     parameters: { type: "OBJECT", properties: { ...HAND_XY, nach_x: { type: "NUMBER" }, nach_y: { type: "NUMBER" } }, required: ["x", "y", "nach_x", "nach_y"] } },
   { name: "pc_zeigen", description: "Markiert eine Stelle auf seinem Bildschirm mit einem leuchtenden Ring und kurzem Text, OHNE zu klicken – wenn er wissen will, wo er selbst klicken soll. Mit striche malst du zusätzlich über seinen Bildschirm (Pfeil, Kreis, Skizze): nur eine Einblendung, die wieder verschwindet. Form von striche wie bei pc_zeichnen.",
     parameters: { type: "OBJECT", properties: { ...HAND_XY, text: { type: "STRING" }, striche: { type: "STRING" } } } },
-  { name: "pc_fenster", description: "Bewegt ein Programmfenster SOFORT und ohne Maus: auf einen anderen Bildschirm legen, maximieren, minimieren, nach vorne holen oder schließen. Für „zieh/schieb/pack X auf den Hauptbildschirm“ IMMER dieses Werkzeug, nie mit der Maus ziehen. fenster: Programmname (z. B. Spotify, Chrome); leer = das vordere Fenster. bildschirm: haupt, zweit, links, mitte, rechts, hochformat oder eine Nummer (1 = ganz links). aktion: verschieben (Standard), maximieren, minimieren, vorne, schliessen. bereich (optional): ganz, links, rechts, oben, unten. Das Ergebnis sagt dir, ob es WIRKLICH geklappt hat.",
+  { name: "pc_fenster", description: "Bewegt ein Programmfenster SOFORT und ohne Maus: auf einen anderen Bildschirm legen, maximieren, minimieren, nach vorne holen oder schließen. Für „zieh/schieb/pack X auf den Hauptbildschirm“ IMMER dieses Werkzeug, nie mit der Maus ziehen. fenster: Programmname (z. B. Spotify, Chrome); leer = das vordere Fenster. bildschirm: haupt, zweit, links, mitte, rechts, hochformat oder eine Nummer (1 = ganz links). aktion: verschieben (Standard), maximieren (ganz groß), minimieren (in die Taskleiste), kleiner (Fenster verkleinern), groesser (Fenster vergrößern), normal (nicht mehr maximiert), vorne, schliessen. bereich (optional, mit oder ohne bildschirm): ganz, links, rechts, oben, unten, links-oben, rechts-oben, links-unten, rechts-unten – z. B. „schieb es nach oben“ = bereich oben; „kleiner und nach oben“ = aktion kleiner mit bereich oben. Das Ergebnis sagt dir, ob es WIRKLICH geklappt hat.",
     parameters: { type: "OBJECT", properties: { fenster: { type: "STRING" }, bildschirm: { type: "STRING" }, aktion: { type: "STRING" }, bereich: { type: "STRING" } } } },
-  { name: "pc_zeichnen", description: "Zeichnet mit gedrückter Maustaste, flüssig und in EINEM Zug (z. B. in Paint): mehrere Striche auf einmal. striche: Punkte als „x,y“ mit Leerzeichen getrennt, Striche mit Strichpunkt getrennt, Zahlen 0–1000 im letzten Bild. Beispiel Haus in der Fläche 300–700: „300,700 300,450 700,450 700,700 300,700; 300,450 500,280 700,450; 460,700 460,560 540,560 540,700“. Vorher mit pc_schauen die freie Zeichenfläche finden und nur dort zeichnen.",
+  { name: "pc_zeichnen", description: "Zeichnet mit gedrückter Maustaste, flüssig und in EINEM Zug (z. B. in Paint): beliebig viele Striche auf einmal. striche: jeder Strich ist eine Reihe von Punkten „x,y“ (mit Leerzeichen getrennt), die Striche sind mit Strichpunkt getrennt; Zahlen 0–1000 im letzten Bild. Nur das Format als Beispiel: „120,800 480,800 300,520 120,800; 600,300 640,340“ (ein Dreieck und ein kurzer Strich). Denk dir die Zeichnung JEDES MAL selbst neu aus, passend zu dem, was er will – mit eigenen Formen, Proportionen und Einzelheiten (Rundungen entstehen aus vielen kurzen Stücken). Nimm nie eine feste Vorlage. Zeichne nur in die freie Zeichenfläche, die du im Bild siehst (in Paint die weiße Fläche; ihre Lage steht meist auch in der Liste der Bedienelemente).",
     parameters: { type: "OBJECT", properties: { striche: { type: "STRING" } }, required: ["striche"] } },
+  { name: "pc_medien", description: "Musik und Ton sofort steuern, egal welches Programm spielt (Spotify, YouTube …): was = pause (Play/Pause umschalten), weiter (nächstes Lied), zurueck, lauter, leiser, stumm.",
+    parameters: { type: "OBJECT", properties: { was: { type: "STRING" } }, required: ["was"] } },
   { name: "pc_folge", description: "Führt MEHRERE Maus- und Tastatur-Schritte direkt hintereinander aus, ohne Pause dazwischen – so arbeitest du flüssig. Nimm das immer, wenn du die nächsten Schritte schon kennst (z. B. Feld anklicken, Text tippen, Enter). Jeder Schritt hat was: klick, doppelklick, rechtsklick, tippen, taste, ziehen, scrollen, zeichnen oder warten – und dazu die Felder wie beim einzelnen Werkzeug (x, y, text, enter, taste, nach_x, nach_y, richtung, menge, striche, sekunden). Höchstens 16 Schritte. Danach bekommst du EIN neues Bild.",
     parameters: { type: "OBJECT", properties: { schritte: { type: "ARRAY", items: { type: "OBJECT", properties: {
       was: { type: "STRING" }, ...HAND_XY, nach_x: { type: "NUMBER" }, nach_y: { type: "NUMBER" }, text: { type: "STRING" }, enter: { type: "BOOLEAN" },
@@ -117,8 +119,10 @@ const HAND_ANWEISUNG = "\n\nDEINE HÄNDE AM PC (schnell und direkt): Will er, da
   "EHRLICH BLEIBEN (das Wichtigste): Ruf ZUERST das Werkzeug auf und rede erst DANACH. Sag niemals „erledigt“, „ist jetzt da“, „hab ich gemacht“ oder „sollte jetzt …“, bevor das Ergebnis des Werkzeugs da ist und du im neuen Bild GESEHEN hast, dass es stimmt. Ohne Werkzeug-Aufruf ist am PC NICHTS passiert – behaupte dann auch nichts. Steht im Ergebnis „Ging nicht“, „NICHT FERTIG“ oder ein Fehler, dann sag ehrlich in einem Satz, dass es nicht geklappt hat, und versuch gleich einen anderen Weg. Siehst du im Bild nicht, was du erwartet hast (z. B. kein Strich in Paint), dann ist es nicht gelungen: nochmal anders probieren, nicht schönreden. " +
   "FENSTER: „Zieh/schieb/pack X auf den Hauptbildschirm / Zweitbildschirm / linken Bildschirm“ → pc_fenster (geht sofort, ohne Maus). Er hat mehrere Bildschirme; welcher welcher ist, steht im Ergebnis von pc_schauen. " +
   "So bist du am schnellsten: pc_url mit einer selbst gebauten Adresse (z. B. https://www.youtube.com/results?search_query=…), pc_oeffnen für Programme, Tastenkürzel mit pc_taste (ctrl+l Adresszeile, ctrl+t neuer Tab, alt+tab Fenster wechseln, win Startmenü), pc_tippen mit enter=true. Kennst du mehrere Schritte im Voraus, schick sie zusammen mit pc_folge – jeder einzelne Aufruf kostet Zeit. " +
-  "Klicken: Schau zuerst mit pc_schauen, wo etwas ist. x und y sind Zahlen von 0 bis 1000 im letzten Bild (0,0 oben links; 1000,1000 unten rechts) – ziele genau in die Mitte des Knopfs. Kennst du den Namen eines Knopfs, ist pc_element treffsicherer. " +
-  "ZEICHNEN (z. B. „zeichne ein Haus in Paint“): pc_oeffnen Paint, dann pc_schauen, dann EIN pc_zeichnen mit allen Strichen innerhalb der weißen Zeichenfläche (nicht in der Menüleiste oben, nicht am Rand). Zeichne groß und deutlich. Nova misst nach dem Zeichnen selbst nach, ob wirklich Striche auf dem Bildschirm sind: Steht im Ergebnis „NICHT FERTIG“, ist NICHTS gezeichnet, egal was du zu sehen glaubst – sag dann nie, das Haus sei da. " +
+  "SEHEN UND TREFFEN: Nach jedem Schritt bekommst du ein Bild und eine Liste der Bedienelemente. Das Bild zeigt meistens NUR das vordere Fenster, groß herangeholt – nicht den ganzen Bildschirm. x und y sind Zahlen von 0 bis 1000 in GENAU DIESEM Bild (0,0 oben links; 1000,1000 unten rechts). Steht das Gesuchte in der Liste der Bedienelemente, drück es mit pc_element (Name oder Nummer) – das trifft immer, auch in kleinen Fenstern. Nur wenn es dort nicht steht, klick mit pc_klick auf die Stelle im Bild, genau in die Mitte. Rate NIE Koordinaten: Hast du noch kein Bild von dem Fenster, ruf zuerst pc_schauen auf. Brauchst du etwas außerhalb des Fensters (Taskleiste, ein anderes Fenster), nimm pc_schauen mit ganz=true. " +
+  "SELBST DENKEN: Jede Aufgabe ist anders, auch wenn du sie noch nie gemacht hast. Überleg dir den Weg selbst aus dem, was du im Bild und in der Liste siehst: Suchfeld benutzen, Menüs öffnen, Reiter wechseln, scrollen. Beispiel „such Trackmania in meiner Steam-Bibliothek“: Steam öffnen, auf „Bibliothek“ drücken, ins Suchfeld klicken, den Namen tippen. Klappt ein Weg nicht, probier sofort einen anderen (bis zu drei Anläufe) – frag ihn NICHT „soll ich es nochmal versuchen?“. Melde dich erst, wenn es geschafft ist oder wirklich nicht geht, und sag dann genau, woran es hängt. " +
+  "Meldet ein Werkzeug, dass er gerade selbst die Maus bewegt, ist das KEIN Stopp: kurz warten (pc_warten) und denselben Schritt nochmal machen. " +
+  "ZEICHNEN (z. B. in Paint): pc_oeffnen Paint, dann pc_schauen, dann pc_zeichnen mit allen Strichen innerhalb der weißen Zeichenfläche (nicht in der Menüleiste oben, nicht am Rand). Sei kreativ wie ein Mensch, der gern zeichnet: Jede Zeichnung ist anders, mit eigenen Einzelheiten (ein Haus z. B. mal mit Schornstein, Fenstern, Zaun, Baum, Sonne – wie es dir gerade einfällt) und groß genug. AUSMALEN oder FARBE: erst das Werkzeug wählen (in Paint „Füllen“/Farbeimer oder einen Pinsel, über pc_element), dann die Farbe (über pc_element, z. B. „Rot“), dann mit pc_klick IN die Fläche klicken, die gefüllt werden soll. Für Nachbessern kannst du pc_zeichnen mehrmals aufrufen. Nova misst nach dem Zeichnen selbst nach, ob wirklich Striche auf dem Bildschirm sind: Steht im Ergebnis „NICHT FERTIG“, ist NICHTS gezeichnet, egal was du zu sehen glaubst – sag dann nie, das Haus sei da. " +
   "Nach JEDEM Schritt bekommst du sofort ein neues Bild und siehst, was passiert ist. Mach dann ohne Pause den nächsten Schritt und rede NICHT zwischen den Schritten. Am Ende ein kurzer, wahrer Satz, was jetzt zu sehen ist und auf WELCHEM Bildschirm und in welchem Fenster (er hat mehrere Bildschirme und schaut vielleicht auf einen anderen). Hat ein Klick nichts bewirkt, schau genau hin und nimm einen anderen Weg (pc_element, Tastatur), statt denselben Klick zu wiederholen. Lädt etwas noch, schau einfach nochmal. " +
   "Will er nur wissen, WO er klicken soll, oder sollst du ihm etwas zeigen oder erklären, markier die Stelle mit pc_zeigen (mit striche kannst du Pfeile und Kreise über seinen Bildschirm malen). " +
   "SICHERHEIT: Bevor du etwas abschickst (Nachricht, Mail, Post, Kommentar, Formular), löschst, kaufst oder bezahlst, installierst oder etwas an Konto und Sicherheit änderst: bereite alles vor, sag ihm in einem Satz, was gleich passiert, und mach den letzten Klick erst nach seinem „ja“. Passwörter und Schlüssel tippst du nie. " +
@@ -149,6 +153,7 @@ function handText(c) {
     case "pc_zeigen": return a.striche ? "malt es dir auf den Bildschirm" : "zeigt dir die Stelle";
     case "pc_fenster": return `${a.aktion && a.aktion !== "verschieben" ? String(a.aktion).slice(0, 14) : "verschiebt"} ${String(a.fenster || "das Fenster").slice(0, 30)}`;
     case "pc_zeichnen": return "zeichnet";
+    case "pc_medien": return "steuert die Musik";
     case "pc_folge": return `macht ${(a.schritte || []).length} Schritte am Stück`;
     default: return "klickt";
   }
@@ -160,6 +165,15 @@ async function liveHand(c) {
   liveStatus(`${handText(c)} …`);
   let r;
   live.handRufe = (live.handRufe || 0) + 1;
+  if (c.name === "pc_medien") {
+    const was = String((c.args && c.args.was) || "").toLowerCase();
+    const taste = /paus|play|stopp|anhalt|weiter\s*spiel|fortsetz/.test(was) ? "playpause" : /weiter|nächst|naechst|skip|next/.test(was) ? "weiter" : /zur(ü|ue)ck|vorher|prev/.test(was) ? "zurueck"
+      : /lauter/.test(was) ? "lauter" : /leiser/.test(was) ? "leiser" : /stumm|mute/.test(was) ? "stumm" : "";
+    live.handAm = Date.now();
+    if (!taste) return "Das kenne ich nicht. was = pause, weiter, zurueck, lauter, leiser oder stumm.";
+    try { await invoke("medientaste", { taste }); return taste === "playpause" ? "Die Play/Pause-Taste ist gedrückt (läuft Musik, ist sie jetzt angehalten; war sie angehalten, läuft sie wieder)." : "Gedrückt."; }
+    catch (e) { return `Ging nicht: ${String(e).slice(0, 200)}`; }
+  }
   try { r = await invoke("hand", { name: c.name, args: c.args || {} }); }
   catch (e) { r = { text: `Ging nicht – am PC ist dadurch NICHTS passiert: ${String(e).slice(0, 500)} Sag ihm das ehrlich oder nimm einen anderen Weg.` }; }
   live.handAm = Date.now();
@@ -316,6 +330,9 @@ function liveVerbinden() {
       }
       if (live.halten && !live.verwerfen && live.puffer.length && liveDarf() && !(!live.ergebnis && liveSchnellUebernehmen())) liveFreigeben();
       live.schnellZug = false;
+      // Die Antwort ist zu Ende: Der nächste Werkzeug-Aufruf gehört zu einem neuen Wunsch (die Abschrift seines Satzes
+      // kommt manchmal erst NACH dem Aufruf an – dann blieb ein alter Stopp hängen)
+      live.handNeu = true;
       if (!live.verwerfen && (live.du.trim() || live.nova.trim())) invoke("echtzeit_merken", { du: live.du.trim(), nova: live.nova.trim() }).catch(() => {});
       if (!live.verwerfen && live.nova.trim()) live.vorigeNova = live.nova.trim();
       if (live.nova.trim()) live.ergebnis = false;
@@ -378,8 +395,13 @@ function liveDarf() {
   const eigenes = jetzt < (live.erlaubtBis || 0) && !live.du.trim();
   // Ergebnis eines Auftrags, den er gegeben hat: IMMER sagen – auch wenn er inzwischen (z. B. im Stream) weiterredet
   const ergebnis = !!live.ergebnis && jetzt < (live.erlaubtBis || 0);
-  return liveMeintNova(live.du) || geweckt || gefragt || !!live.manuellWach || eigenes || ergebnis;
+  // Sie arbeiten gerade zusammen am PC (Nova hat in den letzten 45 s etwas bedient): Dann gilt seine nächste Ansage
+  // auch ohne „Nova“ („kleiner“, „weiter nach oben“, „nee, das andere“) – wie in einem Gespräch
+  const zusammen = er && liveAmPc() && !nurErwaehnt;
+  return liveMeintNova(live.du) || geweckt || gefragt || zusammen || !!live.manuellWach || eigenes || ergebnis;
 }
+// Hat Nova gerade eben an seinem PC gearbeitet (Hände oder Fenster verschoben)?
+function liveAmPc() { return Date.now() - Math.max(live.handAm || 0, window.novaPcAm || 0) < 45000; }
 // „Nova“ in der Abschrift – aber nur als ANREDE wie bei Alexa/Siri: am Satzanfang („Nova, mach …“, „Hey Nova …“)
 // oder ganz am Ende („… aus, Nova“). Redet er ÜBER Nova („dass Nova nicht reagiert“, „Nova hört immer noch …“,
 // z. B. beim Diktieren eines Prompts), zählt das nicht. Google schreibt den Namen oft anders (Nowa, Noah, Nuova …).
@@ -418,7 +440,7 @@ function liveNovaFragte(t) { return /\?/.test(String(t || "").trim().slice(-160)
 function liveSchnell(t) {
   const k = nurAuftrag(String(t || "").trim()).replace(/^(?:bitte|mal|und)\s+/i, "");
   // Fenster auf einen anderen Bildschirm: macht Nova sofort selbst über Windows (ohne Maus, ohne KI)
-  if (typeof fensterWunsch === "function" && fensterWunsch(k)) return true;
+  if (typeof fensterWunsch === "function" && (fensterWunsch(k) || fensterAktion(k))) return true;
   // Hintergrund-Aufträge („wenn ich weg bin, …“) merkt sich Nova sofort selbst – auch wenn der Satz lang ist
   if (typeof RX_AUFTRAG !== "undefined" && (RX_AUFTRAG.test(k) || RX_AUFTRAG_ZEIGEN.test(k))) return true;
   // Mit Händen macht das Live-Modell Mehrteiliges selbst („öffne Chrome und such nach …“) – das ist schneller
@@ -546,6 +568,8 @@ async function liveWerkzeugInnen(calls) {
     if (String(c.name).startsWith("pc_")) {
       // Gestoppt („Nova stopp“, Esc)? Dann keinen weiteren Schritt mehr anfangen
       if ((live.gestopptAm || 0) > beginn) break;
+      // Direkt nach „Stopp“ (Esc, Knopf, „Nova stopp“) fasst Nova nichts an, auch wenn das Modell weitermachen will
+      if (Date.now() - (live.gestopptAm || 0) < 6000) { antworten.push({ name: c.name, id: c.id, response: { result: "Gestoppt: Er hat Stopp gesagt oder gedrückt. Fass nichts mehr an und warte, bis er wieder etwas sagt." } }); continue; }
       antworten.push({ name: c.name, id: c.id, response: { result: await liveHand(c) } });
       continue;
     }
@@ -615,7 +639,7 @@ async function liveMicAn() {
         const anker = Math.max(live.weckAm || 0, live.antwortEnde || 0);
         if (jetzt < live.offenBis && ohr.vad > 0.5 && jetzt - anker < 20000) live.offenBis = Math.max(live.offenBis, jetzt + 4000);
         // Nur auf „Nova“: nach Novas Antwort bleibt das Ohr NUR offen, wenn Nova ihn selbst etwas gefragt hat
-        if (live.quellen.length) { live.antwortEnde = jetzt; if (!ruheAktiv() && liveNovaFragte(live.letzteNova || "")) live.offenBis = Math.max(live.offenBis, jetzt + 15000); }
+        if (live.quellen.length) { live.antwortEnde = jetzt; if (!ruheAktiv() && (liveNovaFragte(live.letzteNova || "") || liveAmPc())) live.offenBis = Math.max(live.offenBis, jetzt + 15000); }
         if (jetzt >= live.offenBis) {
           const k = new Int16Array(f.length);
           for (let i = 0; i < f.length; i++) { const v = Math.max(-1, Math.min(1, f[i])); k[i] = v < 0 ? v * 0x8000 : v * 0x7fff; }
