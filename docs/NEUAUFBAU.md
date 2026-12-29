@@ -90,6 +90,19 @@ Seit 0.62:
   Endgültiges (`hand::heikel`, Name per UI Automation `element_bei`) 2,5 s Einblendung, Esc bricht ab; dafür fragt das
   Modell bei klar befohlenem Senden/Löschen nicht mehr nach (Kaufen weiter nur nach „ja“). Protokoll: „Hand: … · ms“
   und am Ende „Hand: N Schritte – Nova am PC x s, Google hat dazwischen y s überlegt“ → zeigt, wo die Zeit bleibt.
+- 0.65 („Denkpause kürzen“, 29.12.): (1) Modell: `gemini-3.1-flash-live-preview` ist laut Google „legacy“. Neu zuerst
+  `gemini-4-live` (LIVE_NEU; Free Tier, Fast-Modus = `thinking_level` weglassen, laut Google >3x schnellere erste
+  Reaktion als 3.8 Live). `LIVE_VERSUCHE` = erst alle Einrichtungen MIT Händen, dann ohne. Probezeit: zweimal Abbruch
+  <20 s nach Verbinden, zweimal sicheres „Nova“ ohne Abschrift → `liveNeuAus` (24 h Pause); Smart Turn ohne Antwort →
+  nur dort auf Google-Pausenerkennung. Ablehnungsgrund steht im Protokoll („… nicht angenommen: …“). Umschalter:
+  Einstellungen → Stimme & Zuhören → Live-Modell (`nova-live-modell`). NICHT gegen das echte Modell getestet.
+  (2) Novas eigene Zeit: `Hand.gemerkt` hält die zuletzt gezeigte Elementliste; `element_druecken` klickt daraus direkt
+  die Mitte an (vorher prüft `element_bei`, ob dort noch dasselbe steht), sonst frisch lesen, zuletzt der alte
+  UIA-Weg. Liste und Foto entstehen gleichzeitig (Faden), feste Pausen gekürzt. Nicht gefundenes Element = normale
+  Antwort mit frischer Liste statt Fehler. (3) `pc_folge` kann `oeffnen`, `url`, `element` (wartet bis 1,5 s auf das
+  Element). (4) Gelernte Wege: `nova_core::wege` (wege.json), `weg_merken`/`wege_text`; echtzeit.js zeichnet glatte
+  Aufgaben auf (`wegSchritt`: nur Namen/Tasten, nie Koordinaten/Zeichnen; Schritt-Ergebnis liefert `gedrueckt`) und
+  hängt die Wege als „GELERNTE WEGE“ an die Anweisung.
 - Ehrlichkeit: Anweisung „erst Werkzeug, dann reden“; `liveNurBehauptet()` hakt einmal nach, wenn das Modell eine
   PC-Handlung nur behauptet, ohne ein Werkzeug zu rufen.
 

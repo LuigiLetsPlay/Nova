@@ -4271,7 +4271,7 @@ function showSecurity(st) {
 }
 async function loadSecurity() { try { showSecurity(await invoke("security_status")); } catch {} }
 // KI-Protokoll: welche KI, warum, welche Werkzeuge, was blockiert hat
-const PZ_ART = { frage: "Frage", ki: "KI", werkzeug: "Werkzeug", blockiert: "Blockiert", fehler: "Fehler" };
+const PZ_ART = { frage: "Frage", ki: "KI", werkzeug: "Werkzeug", blockiert: "Blockiert", fehler: "Fehler", gelernt: "Gelernt", info: "Info" };
 // ---- Credits & Verbrauch (nur echte Zahlen: selbst gezählt + FreeLLMAPI /v1/usage)
 const fmtZahl = (n) => Number(n || 0).toLocaleString("de-DE");
 const fmtTokens = (n) => { n = Number(n || 0); return n >= 1e6 ? `${(n / 1e6).toLocaleString("de-DE", { maximumFractionDigits: 1 })} Mio.` : n >= 1e3 ? `${Math.round(n / 1e3).toLocaleString("de-DE")} Tsd.` : String(n); };

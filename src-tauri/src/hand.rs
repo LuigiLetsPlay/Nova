@@ -60,6 +60,19 @@ pub struct Hand {
     arbeitet: AtomicBool,
     /// Fingerabdruck des zuletzt geschickten Bildes: Ein Zwischenbild geht nur raus, wenn sich etwas geändert hat
     letztes_bild: AtomicU64,
+    /// Die Bedienelemente, die das Modell zuletzt gezeigt bekam: Ein Klick darauf braucht kein neues Durchsuchen
+    gemerkt: Mutex<Option<Gemerkt>>,
+    /// Die Beschriftung des Elements, das dieser Schritt gedrückt hat (für „gelernte Wege“: Namen statt Koordinaten)
+    gedrueckt: Mutex<Option<String>>,
+}
+
+/// Die zuletzt gelesene Liste der Bedienelemente eines Fensters.
+struct Gemerkt {
+    fenster: isize,
+    rect: (i32, i32, i32, i32),
+    /// Der Bereich des Bildschirms, den das Modell dazu gesehen hat (x, y, Breite, Höhe)
+    bild: (i32, i32, u32, u32),
+    elemente: Vec<crate::hintergrund::Element>,
 }
 
 fn sperre<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
@@ -105,6 +118,8 @@ impl Hand {
             zeiger_nr: AtomicU64::new(0),
             arbeitet: AtomicBool::new(false),
             letztes_bild: AtomicU64::new(0),
+            gemerkt: Mutex::new(None),
+            gedrueckt: Mutex::new(None),
         })
     }
 
@@ -216,6 +231,153 @@ impl Hand {
         false
     }
 
+    /// Programm öffnen – oder, wenn es schon läuft, DIESES Fenster nach vorne holen (kein zweites Paint auf einem
+    /// anderen Bildschirm, in dem Nova dann zeichnet, während er auf das erste schaut).
+    fn oeffnen(&self, n: &str, apps: &std::collections::BTreeMap<String, String>) -> Result<String, String> {
+        if let Some(w) = desktop::schon_offen(n, self.control.nova_window()) {
+            desktop::imp::activate(w.id).map_err(|e| e.to_string())?;
+            std::thread::sleep(Duration::from_millis(250));
+            return Ok(format!("{} war schon offen und ist jetzt vorne (Bildschirm {}).", w.app, w.monitor));
+        }
+        let davor = self.vorne().map(|w| w.id);
+        let name = crate::schnell::oeffnen(apps, n)?;
+        // Nicht blind warten: weiter, sobald das neue Fenster vorne ist (höchstens 3 Sekunden)
+        Ok(if self.warte_auf_fenster(davor, 3000) {
+            format!("{name} ist offen.")
+        } else if let Ok(w) = desktop::fenster_suchen(n, self.control.nova_window()) {
+            // Lief schon und kam nicht von selbst nach vorne: Fenster holen
+            let _ = desktop::imp::activate(w.id);
+            std::thread::sleep(Duration::from_millis(200));
+            format!("{name} war schon offen und ist jetzt vorne.")
+        } else {
+            format!("{name} wurde gestartet, ist aber noch nicht vorne zu sehen (lädt vielleicht noch: schau nochmal).")
+        })
+    }
+
+    fn url_oeffnen(&self, u: &str) -> Result<String, String> {
+        let davor = self.vorne().map(|w| (w.id, w.title));
+        open::that_detached(u).map_err(|e| format!("Konnte die Seite nicht öffnen: {e}"))?;
+        // Der Browser ist oft schon vorne: Dann ändert sich nur der Titel
+        let start = Instant::now();
+        while start.elapsed() < Duration::from_millis(2500) {
+            std::thread::sleep(Duration::from_millis(80));
+            if self.vorne().map(|w| (w.id, w.title)) != davor && start.elapsed() > Duration::from_millis(250) {
+                break;
+            }
+        }
+        std::thread::sleep(Duration::from_millis(350));
+        Ok("Die Seite geht im Browser auf.".to_string())
+    }
+
+    fn liste_merken(&self, w: &desktop::WindowInfo, bild: Option<(i32, i32, u32, u32)>, elemente: Vec<crate::hintergrund::Element>) {
+        let (l, o, r, u) = w.rect;
+        let bild = bild.unwrap_or((l, o, (r - l).max(1) as u32, (u - o).max(1) as u32));
+        *sperre(&self.gemerkt) = Some(Gemerkt { fenster: w.id, rect: w.rect, bild, elemente });
+    }
+
+    /// Das gemeinte Element in der gemerkten Liste: (Mitte x, Mitte y, Name). Nur wenn die Liste noch zu diesem
+    /// Fenster an dieser Stelle gehört und das Element im gezeigten Bild lag (also sichtbar ist).
+    fn aus_liste(&self, w: &desktop::WindowInfo, ziel: &str, feld: bool) -> Option<(i32, i32, String)> {
+        let g = sperre(&self.gemerkt);
+        let g = g.as_ref().filter(|g| g.fenster == w.id && g.rect == w.rect)?;
+        let waehle = |nur_feld: bool| {
+            let namen: Vec<(usize, &str)> = g
+                .elemente
+                .iter()
+                .filter(|e| !nur_feld || matches!(e.art.as_str(), "Edit" | "ComboBox" | "Document"))
+                .map(|e| (e.nr, e.name.as_str()))
+                .collect();
+            hand::element_waehlen(ziel, &namen).map(|i| namen[i].0)
+        };
+        // Soll Text hinein, gewinnt ein Eingabefeld mit diesem Namen vor einem gleichnamigen Knopf
+        let nr = if feld { waehle(true).or_else(|| waehle(false)) } else { waehle(false) }?;
+        let e = g.elemente.iter().find(|e| e.nr == nr)?;
+        let (mx, my) = ((e.rect.0 + e.rect.2) / 2, (e.rect.1 + e.rect.3) / 2);
+        hand::echt_ins_raster(mx, my, g.bild)?;
+        Some((mx, my, if e.name.trim().is_empty() { format!("Nr. {}", e.nr) } else { e.name.clone() }))
+    }
+
+    /// Welches Element aus der gemerkten Liste liegt an diesem echten Bildschirm-Punkt? Nur wenn es einen kurzen,
+    /// in der Liste eindeutigen Namen hat – dann lässt sich der Klick später über den Namen wiederholen.
+    fn unter_punkt(&self, x: i32, y: i32) -> Option<String> {
+        let w = self.vorne()?;
+        let g = sperre(&self.gemerkt);
+        let g = g.as_ref().filter(|g| g.fenster == w.id && g.rect == w.rect)?;
+        let flaeche = |e: &crate::hintergrund::Element| (e.rect.2 - e.rect.0).max(0) as i64 * (e.rect.3 - e.rect.1).max(0) as i64;
+        let e = g
+            .elemente
+            .iter()
+            .filter(|e| x >= e.rect.0 && x < e.rect.2 && y >= e.rect.1 && y < e.rect.3 && flaeche(e) > 0)
+            .filter(|e| !e.name.trim().is_empty() && e.name.chars().count() <= 40 && e.art != "Text")
+            .min_by_key(|e| flaeche(e))?;
+        let name = e.name.trim().to_lowercase();
+        (g.elemente.iter().filter(|a| a.name.trim().to_lowercase() == name).count() == 1).then(|| e.name.trim().to_string())
+    }
+
+    /// Ein Bedienelement des vorderen Fensters drücken (und auf Wunsch Text hineinschreiben). Zuerst über die Liste,
+    /// die das Modell gerade gesehen hat: echter Mausklick auf die Mitte – schnell, sichtbar, ohne neues Durchsuchen.
+    /// Steht es dort nicht, wird die Liste frisch gelesen; `geduld_ms` lang wartet Nova, ob es noch auftaucht
+    /// (z. B. ein Menü, das gerade erst aufgeht). Zuletzt der alte Weg über UI Automation.
+    fn element_druecken(&self, element: &str, text: Option<&str>, geduld_ms: u64) -> Result<String, String> {
+        let start = Instant::now();
+        let mut frisch = false;
+        loop {
+            let w = self.vorne().ok_or("Vorne ist gerade kein Fenster, in dem ich etwas drücken könnte.")?;
+            // Die gemerkte Liste ist ein bis zwei Sekunden alt: Nur klicken, wenn an der Stelle wirklich noch dieses
+            // Element steht (eine Seite kann nachgeladen haben) – sonst erst frisch nachsehen.
+            let treffer = self
+                .aus_liste(&w, element, text.is_some())
+                .filter(|(mx, my, name)| frisch || hand::noch_dasselbe(&crate::hintergrund::element_bei(*mx, *my), name));
+            if let Some((mx, my, name)) = treffer {
+                self.control.execute("left_click", &json!({"real": [mx, my]}))?;
+                if !name.starts_with("Nr. ") {
+                    *sperre(&self.gedrueckt) = Some(name.clone());
+                }
+                return Ok(match text {
+                    Some(t) => {
+                        self.control.execute("key", &json!({"text": "ctrl+a"}))?;
+                        self.control.execute("type", &json!({"text": t}))?;
+                        format!("„{name}“ angeklickt und den Text getippt.")
+                    }
+                    None => format!("„{name}“ angeklickt."),
+                });
+            }
+            if self.control.stop.load(Ordering::SeqCst) {
+                return Err(GESTOPPT.into());
+            }
+            if frisch && start.elapsed() >= Duration::from_millis(geduld_ms) {
+                break;
+            }
+            if frisch {
+                std::thread::sleep(Duration::from_millis(150));
+            }
+            let liste = crate::hintergrund::elemente_mit_lage(w.id, 400);
+            self.liste_merken(&w, None, liste);
+            frisch = true;
+        }
+        // Der gründliche Weg: das ganze Fenster durchsuchen und „unsichtbar“ drücken (findet auch Weggescrolltes)
+        let w = self.vorne().ok_or("Vorne ist gerade kein Fenster, in dem ich etwas drücken könnte.")?;
+        crate::leerlauf::eigene_eingabe(true);
+        let r = crate::hintergrund::bedienen(&w.title, element, if text.is_some() { "text" } else { "klicken" }, text.unwrap_or(""));
+        crate::leerlauf::eigene_eingabe(false);
+        match r {
+            Ok(t) => Ok(t),
+            Err(e) => match crate::hintergrund::element_mitte(&w.title, element) {
+                Ok((mx, my)) => {
+                    self.control.execute("left_click", &json!({"real": [mx, my]}))?;
+                    if let Some(t) = text {
+                        self.control.execute("key", &json!({"text": "ctrl+a"}))?;
+                        self.control.execute("type", &json!({"text": t}))?;
+                        Ok(format!("„{element}“ mit der Maus angeklickt und den Text getippt."))
+                    } else {
+                        Ok(format!("„{element}“ mit der Maus angeklickt."))
+                    }
+                }
+                Err(_) => Err(e),
+            },
+        }
+    }
+
     fn beginnen(self: &Arc<Self>) -> Result<(), String> {
         self.zuletzt.store(self.jetzt(), Ordering::SeqCst);
         if self.sitzung.swap(true, Ordering::SeqCst) {
@@ -300,7 +462,10 @@ impl Hand {
                 let name = if element.trim().chars().all(|c| c.is_ascii_digit()) {
                     let nr: usize = element.trim().parse().ok()?;
                     let w = self.vorne()?;
-                    crate::hintergrund::elemente_mit_lage(w.id, 300).into_iter().find(|e| e.nr == nr)?.name
+                    match self.aus_liste(&w, element, false) {
+                        Some((_, _, name)) => name,
+                        None => crate::hintergrund::elemente_mit_lage(w.id, 300).into_iter().find(|e| e.nr == nr)?.name,
+                    }
                 } else {
                     element.clone()
                 };
@@ -356,10 +521,18 @@ impl Hand {
             self.warte_auf_ruhige_maus()?;
         }
         sperre(&self.budget).mehrere(greift, schritt.anzahl())?;
+        *sperre(&self.gedrueckt) = None;
         if greift {
             let mons = desktop::monitors();
             let nr = desktop::selected_index(&mons, self.control.monitor.load(Ordering::SeqCst));
             if let Some(schirm) = mons.get(nr).map(|m| (m.x, m.y, m.width, m.height)) {
+                if let Schritt::Treiber { aktion: "left_click", input } = &schritt {
+                    let punkt = input.get("coordinate").and_then(Value::as_array).and_then(|c| Some((c.first()?.as_f64()?, c.get(1)?.as_f64()?)));
+                    if let Some(p) = punkt {
+                        let (ex, ey) = hand::bild_auf_echt(p, b, h, gesehen.unwrap_or(schirm));
+                        *sperre(&self.gedrueckt) = self.unter_punkt(ex, ey);
+                    }
+                }
                 if let Some((was, knopf, wo)) = self.endgueltig(&schritt, (b, h), gesehen.unwrap_or(schirm), schirm) {
                     self.bedenkzeit(was, &knopf, wo)?;
                     self.warte_auf_ruhige_maus()?;
@@ -373,43 +546,8 @@ impl Hand {
         let hier = desktop::selected_index(&desktop::monitors(), self.control.monitor.load(Ordering::SeqCst)) + 1;
         let mut elemente = None;
         let ergebnis = match &schritt {
-            // Läuft das Programm schon, kommt DIESES Fenster nach vorne (kein zweites Paint auf einem anderen Bildschirm,
-            // in dem Nova dann zeichnet, während er auf das erste schaut)
-            Schritt::Oeffnen(n) if desktop::schon_offen(n, self.control.nova_window()).is_some() => {
-                let w = desktop::schon_offen(n, self.control.nova_window()).ok_or("Das Fenster ist gerade zugegangen.")?;
-                desktop::imp::activate(w.id).map_err(|e| e.to_string())?;
-                std::thread::sleep(Duration::from_millis(250));
-                format!("{} war schon offen und ist jetzt vorne (Bildschirm {}).", w.app, w.monitor)
-            }
-            Schritt::Oeffnen(n) => {
-                let davor = self.vorne().map(|w| w.id);
-                let name = crate::schnell::oeffnen(apps, n)?;
-                // Nicht blind warten: weiter, sobald das neue Fenster vorne ist (höchstens 3 Sekunden)
-                if self.warte_auf_fenster(davor, 3000) {
-                    format!("{name} ist offen.")
-                } else if let Ok(w) = desktop::fenster_suchen(n, self.control.nova_window()) {
-                    // Lief schon und kam nicht von selbst nach vorne: Fenster holen
-                    let _ = desktop::imp::activate(w.id);
-                    std::thread::sleep(Duration::from_millis(200));
-                    format!("{name} war schon offen und ist jetzt vorne.")
-                } else {
-                    format!("{name} wurde gestartet, ist aber noch nicht vorne zu sehen (lädt vielleicht noch: schau nochmal).")
-                }
-            }
-            Schritt::Url(u) => {
-                let davor = self.vorne().map(|w| (w.id, w.title));
-                open::that_detached(u).map_err(|e| format!("Konnte die Seite nicht öffnen: {e}"))?;
-                // Der Browser ist oft schon vorne: Dann ändert sich nur der Titel
-                let start = Instant::now();
-                while start.elapsed() < Duration::from_millis(2500) {
-                    std::thread::sleep(Duration::from_millis(80));
-                    if self.vorne().map(|w| (w.id, w.title)) != davor && start.elapsed() > Duration::from_millis(250) {
-                        break;
-                    }
-                }
-                std::thread::sleep(Duration::from_millis(350));
-                "Die Seite geht im Browser auf.".to_string()
-            }
+            Schritt::Oeffnen(n) => self.oeffnen(n, apps)?,
+            Schritt::Url(u) => self.url_oeffnen(u)?,
             Schritt::Schauen { .. } => format!("Hier ist Bildschirm {hier}. {}", hand::bildschirme_text(&schirme)),
             Schritt::Zeigen { x, y, text, striche } => {
                 // Die Markierung liegt über dem ganzen Bildschirm; das Modell meint Punkte in dem Bild, das es sah
@@ -439,7 +577,6 @@ impl Hand {
                 let mut fertig = 0;
                 let mut fehler = None;
                 for (i, s) in liste.iter().enumerate() {
-                    let Schritt::Treiber { aktion, input } = s else { continue };
                     // Zwischen den Schritten: Hat er gestoppt oder selbst zur Maus gegriffen?
                     if self.control.stop.load(Ordering::SeqCst) {
                         self.losgelassen.store(true, Ordering::SeqCst);
@@ -452,20 +589,37 @@ impl Hand {
                             break;
                         }
                     }
-                    match self.control.execute(aktion, input) {
-                        Err(e) => {
-                            fehler = Some(e);
-                            break;
-                        }
-                        Ok(ComputerOutput::Text(t)) if t == "NICHTS_ZU_SEHEN" => {
-                            fehler = Some(LEERES_BLATT.to_string());
-                            break;
-                        }
-                        Ok(_) => {}
+                    let (r, pause) = match s {
+                        Schritt::Treiber { aktion, input } => (
+                            match self.control.execute(aktion, input) {
+                                Err(e) => Err(e),
+                                Ok(ComputerOutput::Text(t)) if t == "NICHTS_ZU_SEHEN" => Err(LEERES_BLATT.to_string()),
+                                Ok(_) => Ok(()),
+                            },
+                            if *aktion == "type" || *aktion == "key" { 70 } else { 110 },
+                        ),
+                        // Über den Namen: Nova wartet bis zu 1,5 Sekunden, ob das Element noch auftaucht
+                        Schritt::Element { element, text } => (
+                            self.element_druecken(element, text.as_deref(), 1500).map(|_| ()).map_err(|e| {
+                                if e == GESTOPPT {
+                                    e
+                                } else {
+                                    format!("„{element}“ gibt es im vorderen Fenster nicht (oder noch nicht). Such es in der Liste der Bedienelemente unten und mach von dort weiter.")
+                                }
+                            }),
+                            150,
+                        ),
+                        Schritt::Oeffnen(n) => (self.oeffnen(n, apps).map(|_| ()), 0),
+                        Schritt::Url(u) => (self.url_oeffnen(u).map(|_| ()), 0),
+                        _ => (Ok(()), 0),
+                    };
+                    if let Err(e) = r {
+                        fehler = Some(format!("Schritt {} ging nicht: {e}", i + 1));
+                        break;
                     }
                     fertig += 1;
                     self.zuletzt.store(self.jetzt(), Ordering::SeqCst);
-                    std::thread::sleep(Duration::from_millis(if *aktion == "type" || *aktion == "key" { 90 } else { 140 }));
+                    std::thread::sleep(Duration::from_millis(pause));
                 }
                 match fehler {
                     None => format!("Alle {fertig} Schritte sind ausgeführt. Prüf im Bild, ob es so aussieht wie gewollt."),
@@ -473,34 +627,19 @@ impl Hand {
                 }
             }
             Schritt::Element { element, text } => {
-                let w = self.vorne().ok_or("Vorne ist gerade kein Fenster, in dem ich etwas drücken könnte.")?;
-                crate::leerlauf::eigene_eingabe(true);
-                let r = crate::hintergrund::bedienen(&w.title, element, if text.is_some() { "text" } else { "klicken" }, text.as_deref().unwrap_or(""));
-                crate::leerlauf::eigene_eingabe(false);
-                let r = match r {
+                let r = match self.element_druecken(element, text.as_deref(), 0) {
                     Ok(t) => t,
-                    // Lässt es sich nicht „unsichtbar“ drücken (viele Programme), klickt Nova es mit der echten Maus an
-                    Err(e) => match crate::hintergrund::element_mitte(&w.title, element) {
-                        Ok((mx, my)) => {
-                            self.control.execute("left_click", &json!({"real": [mx, my]}))?;
-                            if let Some(t) = text {
-                                self.control.execute("key", &json!({"text": "ctrl+a"}))?;
-                                self.control.execute("type", &json!({"text": t}))?;
-                                format!("„{element}“ mit der Maus angeklickt und den Text getippt.")
-                            } else {
-                                format!("„{element}“ mit der Maus angeklickt.")
-                            }
-                        }
-                        Err(_) => return Err(e),
-                    },
+                    Err(e) if e == GESTOPPT => return Err(e),
+                    // Nicht gefunden ist kein Abbruch: Das Modell bekommt gleich die frische Liste und das Bild dazu
+                    Err(e) => format!("NICHT GEMACHT – am PC ist dadurch nichts passiert: {e} Nimm einen Namen oder eine Nummer aus der Liste der Bedienelemente unten, oder klick mit pc_klick auf die Stelle im Bild."),
                 };
-                std::thread::sleep(Duration::from_millis(200));
+                std::thread::sleep(Duration::from_millis(110));
                 r
             }
             Schritt::Treiber { aktion, input } => {
                 let aus = self.control.execute(aktion, input)?;
                 // Der Oberfläche einen Moment geben (Menü klappt auf, Seite reagiert), bevor das Foto entsteht
-                std::thread::sleep(Duration::from_millis(if *aktion == "type" { 120 } else { 200 }));
+                std::thread::sleep(Duration::from_millis(if *aktion == "type" { 60 } else { 110 }));
                 match *aktion {
                     "draw" if matches!(&aus, ComputerOutput::Text(t) if t == "NICHTS_ZU_SEHEN") => format!("NICHT FERTIG: {LEERES_BLATT}"),
                     "draw" => "Gezeichnet, und Nova hat nachgemessen: An der Stelle sind jetzt neue Striche auf dem Bildschirm. Schau im Bild, ob es so aussieht wie gewollt.".to_string(),
@@ -510,7 +649,8 @@ impl Hand {
             }
         };
         // Nach dem Öffnen kann das neue Fenster auf einem anderen Bildschirm liegen: dorthin mitgehen
-        if matches!(schritt, Schritt::Oeffnen(_) | Schritt::Url(_)) {
+        let oeffnet = |s: &Schritt| matches!(s, Schritt::Oeffnen(_) | Schritt::Url(_));
+        if oeffnet(&schritt) || matches!(&schritt, Schritt::Folge(l) if l.iter().any(oeffnet)) {
             self.bildschirm(None);
         }
         let hier = desktop::selected_index(&desktop::monitors(), self.control.monitor.load(Ordering::SeqCst)) + 1;
@@ -535,13 +675,14 @@ impl Hand {
         let ausfuehrlich = matches!(schritt, Schritt::Schauen { elemente: true, .. });
         let ohne_liste = matches!(&schritt, Schritt::Zeigen { .. })
             || matches!(&schritt, Schritt::Treiber { aktion, .. } if matches!(*aktion, "type" | "wait" | "draw" | "scroll"));
-        if let (Some(w), Some(bild), false) = (&fenster, bild_rect, ohne_liste) {
-            let liste = crate::hintergrund::elemente_mit_lage(w.id, if ausfuehrlich { 1500 } else { 300 });
-            let zeilen = elemente_zeilen(&liste, bild, if ausfuehrlich { 110 } else { 55 }, if ausfuehrlich { 5000 } else { 2400 });
-            if !zeilen.is_empty() {
-                elemente = Some(zeilen);
+        // Das Durchsuchen dauert bis zu 0,3 s: Es läuft GLEICHZEITIG mit dem Foto, nicht davor (spart pro Schritt Zeit).
+        let liste_faden = match (&fenster, bild_rect, ohne_liste) {
+            (Some(w), Some(_), false) => {
+                let (id, grenze) = (w.id, if ausfuehrlich { 1500 } else { 300 });
+                Some(std::thread::spawn(move || crate::hintergrund::elemente_mit_lage(id, grenze)))
             }
-        }
+            _ => None,
+        };
         // Welches Fenster ist vorne, und wie hängt das Bild damit zusammen?
         let vorne = match (&fenster, region) {
             (Some(w), Some(_)) => format!(
@@ -559,13 +700,31 @@ impl Hand {
             }
             _ => self.vorne().map(|w| format!("{} ({}) auf Bildschirm {}", w.title.chars().take(70).collect::<String>(), w.app, w.monitor)).unwrap_or_default(),
         };
+        if liste_faden.is_some() {
+            // der Oberfläche noch einen Moment geben (Menü klappt auf, Seite reagiert), bevor das Foto entsteht
+            std::thread::sleep(Duration::from_millis(60));
+        }
         let (bild, (b, h)) = match self.control.execute("screenshot", &json!({})) {
             Ok(ComputerOutput::Image { data_b64, .. }) => (data_b64, self.bild_groesse()),
             _ => (String::new(), (b, h)),
         };
+        match (liste_faden, &fenster, bild_rect) {
+            (Some(faden), Some(w), Some(bild_rect)) => {
+                let liste = faden.join().unwrap_or_default();
+                let zeilen = elemente_zeilen(&liste, bild_rect, if ausfuehrlich { 110 } else { 55 }, if ausfuehrlich { 5000 } else { 2400 });
+                if !zeilen.is_empty() {
+                    elemente = Some(zeilen);
+                }
+                self.liste_merken(w, Some(bild_rect), liste);
+            }
+            // Nach Tippen, Scrollen, Zeichnen stimmt die gemerkte Liste nicht mehr (nur Zeigen ändert nichts)
+            _ if !matches!(&schritt, Schritt::Zeigen { .. }) => *sperre(&self.gemerkt) = None,
+            _ => {}
+        }
         let ergebnis = if schirme.len() > 1 && !matches!(schritt, Schritt::Schauen { .. }) { format!("{ergebnis} (Das ist auf Bildschirm {hier}.)") } else { ergebnis };
         Ok(json!({
             "text": hand::rueckmeldung(&ergebnis, &vorne, elemente.as_deref(), !bild.is_empty()),
+            "gedrueckt": sperre(&self.gedrueckt).take(),
             "bild": bild,
             "breite": b,
             "hoehe": h,
@@ -589,6 +748,36 @@ pub async fn hand(state: State<'_, AppState>, name: String, args: Value) -> Resu
         Err(e) => crate::schnell::protokoll("blockiert", &format!("Hand: {kurz} → {e}")),
     }
     r
+}
+
+/// Ein Weg hat geklappt: merken, damit Nova ihn beim nächsten Mal in einem Zug abfährt. true = gemerkt.
+#[tauri::command]
+pub fn weg_merken(state: State<'_, AppState>, wunsch: String, schritte: Vec<Value>) -> Result<bool, String> {
+    let geheim = state.settings().secret_values();
+    let jetzt = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs() as i64).unwrap_or(0);
+    let neu = nova_core::wege::merken(&state.data_dir, &wunsch, &schritte, &geheim, jetzt)?;
+    if neu {
+        crate::schnell::protokoll("gelernt", &format!("Weg gemerkt: „{}“ ({} Schritte) – beim nächsten Mal in einem Zug", wunsch.chars().take(80).collect::<String>(), schritte.len()));
+    }
+    Ok(neu)
+}
+
+/// Die gelernten Wege als Text für das Live-Modell (leer, wenn es noch keine gibt).
+#[tauri::command]
+pub fn wege_text(state: State<'_, AppState>) -> String {
+    nova_core::wege::als_text(&nova_core::wege::laden(&state.data_dir), 2600)
+}
+
+#[tauri::command]
+pub fn wege_anzahl(state: State<'_, AppState>) -> usize {
+    nova_core::wege::laden(&state.data_dir).len()
+}
+
+#[tauri::command]
+pub fn wege_vergessen(state: State<'_, AppState>) -> usize {
+    let n = nova_core::wege::vergessen(&state.data_dir);
+    crate::schnell::protokoll("gelernt", &format!("{n} gelernte Wege vergessen"));
+    n
 }
 
 /// Ein Zwischenbild, solange Nova mit ihm am PC arbeitet (höchstens eines pro Sekunde, nur wenn sich etwas geändert hat).

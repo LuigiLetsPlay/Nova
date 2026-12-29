@@ -29,6 +29,7 @@ pub mod welt;
 pub mod voiceprint;
 pub mod wache;
 pub mod wakeword;
+pub mod wege;
 
 pub use brain::Brain;
 pub use settings::Settings;

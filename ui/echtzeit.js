@@ -6,19 +6,65 @@
 // ---------------------------------------------------------------------------
 const LIVE_URL = "wss://generativelanguage.googleapis.com/ws/google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContent?key=";
 // Reihenfolge: das laut Google-Preisliste kostenlose Modell zuerst; klappt eine Einrichtung nicht, die nächste.
+// Googles neuestes Live-Modell (Dezember 2026): laut Google über dreimal schneller bei der ersten Reaktion als der
+// Vorgänger und im kostenlosen Kontingent nutzbar. Ob es bei ihm geht, zeigt sich beim Verbinden – sonst das bisherige.
+const LIVE_NEU = "gemini-4-live";
+const LIVE_ALT = "gemini-3.1-flash-live-preview";
 const LIVE_GRUND = [
   // Smart Turn: Nova selbst entscheidet (am Tonfall), wann er fertig ist → kein Abschneiden, keine lange Pause
-  { model: "gemini-3.1-flash-live-preview", stimme: true, suche: true, manuell: true },
-  { model: "gemini-3.1-flash-live-preview", stimme: true, suche: true, vad: true },
-  { model: "gemini-3.1-flash-live-preview", stimme: true, suche: true },
-  { model: "gemini-3.1-flash-live-preview", stimme: true, suche: false },
+  { model: LIVE_NEU, stimme: true, suche: true, manuell: true },
+  { model: LIVE_NEU, stimme: true, suche: true, vad: true },
+  { model: LIVE_NEU, stimme: true, suche: true },
+  { model: LIVE_NEU, stimme: true, suche: false, manuell: true },
+  { model: LIVE_NEU, stimme: true, suche: false },
+  { model: LIVE_ALT, stimme: true, suche: true, manuell: true },
+  { model: LIVE_ALT, stimme: true, suche: true, vad: true },
+  { model: LIVE_ALT, stimme: true, suche: true },
+  { model: LIVE_ALT, stimme: true, suche: false },
   { model: "gemini-3.8-live", stimme: true, suche: false },
   { model: "gemini-2.5-flash-native-audio-preview-12-2025", stimme: true, suche: false },
 ];
-// Jede Einrichtung zuerst MIT Händen (Live steuert den PC direkt: klicken, tippen, öffnen), direkt danach ohne –
-// lehnt Google die Hände ab, läuft das Gespräch wie bisher weiter.
-const LIVE_VERSUCHE = LIVE_GRUND.flatMap((v) => [{ ...v, haende: true }, v]);
-const LIVE_MERK = "nova-live-versuch-h"; // welche Einrichtung zuletzt geklappt hat
+// Erst ALLE Einrichtungen MIT Händen (Live steuert den PC direkt: klicken, tippen, öffnen), dann dieselben ohne –
+// so landet Nova nie beim neuen Modell ohne Hände, solange das bisherige sie noch kann.
+const LIVE_VERSUCHE = [...LIVE_GRUND.map((v) => ({ ...v, haende: true })), ...LIVE_GRUND];
+// Das neue Modell darf nur ran, wenn er es nicht abgewählt hat (Einstellungen → Stimme & Zuhören) und es sich
+// nicht gerade erst als unbrauchbar erwiesen hat (dann einen Tag Pause).
+const LIVE_NEU_WAHL = "nova-live-modell", LIVE_NEU_AUS = "nova-live-neu-aus", LIVE_NEU_MANUELL = "nova-live-neu-manuell";
+function liveNeuErlaubt() {
+  try {
+    if (localStorage.getItem(LIVE_NEU_WAHL) === "alt") return false;
+    const aus = +(localStorage.getItem(LIVE_NEU_AUS) || 0);
+    return !(aus && Date.now() - aus < 24 * 3600 * 1000);
+  } catch { return true; }
+}
+const liveNeuManuell = () => { try { return localStorage.getItem(LIVE_NEU_MANUELL) !== "0"; } catch { return true; } };
+// Diese Einrichtung überspringen?
+function liveUeberspringen(v) {
+  if (v.manuell && !liveManuellMoeglich()) return true;
+  if (v.model === LIVE_NEU && (!liveNeuErlaubt() || (v.manuell && !liveNeuManuell()))) return true;
+  return false;
+}
+// Das neue Modell hat sich im Betrieb nicht bewährt → für einen Tag zurück zum bisherigen
+function liveNeuAus(grund) {
+  try { localStorage.setItem(LIVE_NEU_AUS, String(Date.now())); } catch {}
+  invoke("log_ereignis", { text: `Live: ${LIVE_NEU} ${grund} → zurück zum bisherigen Modell (neuer Versuch in 24 Stunden)` }).catch(() => {});
+  live.neuTaub = 0; live.neuKurz = 0; live.handle = null; live.versuch = 0;
+  liveNeu();
+}
+// Er hat in den Einstellungen umgestellt → sofort neu verbinden
+window.liveModellWahl = (wert) => {
+  try { if (wert === "alt") localStorage.setItem(LIVE_NEU_WAHL, "alt"); else { localStorage.removeItem(LIVE_NEU_WAHL); localStorage.removeItem(LIVE_NEU_AUS); localStorage.removeItem(LIVE_NEU_MANUELL); } } catch {}
+  try { localStorage.removeItem(LIVE_MERK); } catch {}
+  if (live.an) { live.versuch = 0; live.handle = null; liveNeu(); }
+};
+window.liveModellStand = () => ({ wahl: (() => { try { return localStorage.getItem(LIVE_NEU_WAHL) === "alt" ? "alt" : "auto"; } catch { return "auto"; } })(), modell: live.verbunden ? live.modell || "" : "", neu: LIVE_NEU, pause: !liveNeuErlaubt() && (() => { try { return localStorage.getItem(LIVE_NEU_WAHL) !== "alt"; } catch { return false; } })() });
+const LIVE_MERK = "nova-live-versuch-4"; // welche Einrichtung zuletzt geklappt hat („Nummer:Zeit“)
+function liveMerkLesen() {
+  try {
+    const [i, t] = String(localStorage.getItem(LIVE_MERK) || "").split(":").map(Number);
+    return Number.isFinite(i) && t && Date.now() - t < 12 * 3600 * 1000 ? Math.max(0, Math.min(i, LIVE_VERSUCHE.length - 1)) : 0;
+  } catch { return 0; }
+}
 let LIVE_STIMME = "Charon"; // wird beim Start auf seine eingestellte Google-Stimme gesetzt
 const LIVE_STILL_MS = 180000; // nur wenn er Live NICHT als Standard will: 3 Minuten still → aus
 // Live ist Standard: Nova hört immer direkt mit und antwortet sofort (abschaltbar mit dem Live-Knopf / „Echtzeit aus“)
@@ -106,9 +152,9 @@ const HAND_WERKZEUGE = [
     parameters: { type: "OBJECT", properties: { striche: { type: "STRING" } }, required: ["striche"] } },
   { name: "pc_medien", description: "Musik und Ton sofort steuern, egal welches Programm spielt (Spotify, YouTube …): was = pause (Play/Pause umschalten), weiter (nächstes Lied), zurueck, lauter, leiser, stumm.",
     parameters: { type: "OBJECT", properties: { was: { type: "STRING" } }, required: ["was"] } },
-  { name: "pc_folge", description: "Führt MEHRERE Maus- und Tastatur-Schritte direkt hintereinander aus, ohne Pause dazwischen – so arbeitest du flüssig. Nimm das immer, wenn du die nächsten Schritte schon kennst (z. B. Feld anklicken, Text tippen, Enter). Jeder Schritt hat was: klick, doppelklick, rechtsklick, tippen, taste, ziehen, scrollen, zeichnen oder warten – und dazu die Felder wie beim einzelnen Werkzeug (x, y, text, enter, taste, nach_x, nach_y, richtung, menge, striche, sekunden). Höchstens 16 Schritte. Danach bekommst du EIN neues Bild.",
+  { name: "pc_folge", description: "Führt MEHRERE Schritte direkt hintereinander aus, ohne dass du dazwischen neu überlegen musst – das ist der SCHNELLSTE Weg und so arbeitest du flüssig. Nimm das immer, wenn du den Weg schon kennst oder dir denken kannst. Jeder Schritt hat was: oeffnen (name = Programm), url (url), element (name = Beschriftung eines Knopfes, Reiters oder Feldes, dazu optional text zum Hineinschreiben – Nova sucht es erst, wenn der Schritt dran ist, und wartet kurz, bis es auftaucht), klick, doppelklick, rechtsklick, tippen, taste, ziehen, scrollen, zeichnen oder warten – und dazu die Felder wie beim einzelnen Werkzeug (x, y, text, enter, taste, nach_x, nach_y, richtung, menge, striche, sekunden). Beispiel für „such Trackmania in Steam“: [{was:\"oeffnen\",name:\"Steam\"},{was:\"element\",name:\"Bibliothek\"},{was:\"element\",name:\"Suche\",text:\"Trackmania\"}]. Klappt ein Schritt nicht, hört Nova dort auf und zeigt dir Bild und Liste – dann machst du von da weiter. Höchstens 16 Schritte. Danach bekommst du EIN neues Bild.",
     parameters: { type: "OBJECT", properties: { schritte: { type: "ARRAY", items: { type: "OBJECT", properties: {
-      was: { type: "STRING" }, ...HAND_XY, nach_x: { type: "NUMBER" }, nach_y: { type: "NUMBER" }, text: { type: "STRING" }, enter: { type: "BOOLEAN" },
+      was: { type: "STRING" }, name: { type: "STRING" }, url: { type: "STRING" }, ...HAND_XY, nach_x: { type: "NUMBER" }, nach_y: { type: "NUMBER" }, text: { type: "STRING" }, enter: { type: "BOOLEAN" },
       taste: { type: "STRING" }, richtung: { type: "STRING" }, menge: { type: "INTEGER" }, striche: { type: "STRING" }, sekunden: { type: "NUMBER" } }, required: ["was"] } } }, required: ["schritte"] } },
 ];
 // Dieser Satz der Grund-Anweisung gilt mit Händen nicht mehr (dann sieht Nova den Bildschirm selbst)
@@ -118,7 +164,7 @@ const HAND_ANWEISUNG = "\n\nDEINE HÄNDE AM PC (schnell und direkt): Will er, da
   "ER BEFIEHLT, DU MACHST: Sagt er dir, du sollst etwas am PC tun, dann tust du es sofort – auch wenn er gerade spielt, streamt oder etwas im Vollbild läuft. Frag NICHT, ob du die Maus haben darfst, und sag nie „du zockst gerade“. Er kann dich jederzeit mit Esc oder einer eigenen Mausbewegung stoppen. " +
   "EHRLICH BLEIBEN (das Wichtigste): Ruf ZUERST das Werkzeug auf und rede erst DANACH. Sag niemals „erledigt“, „ist jetzt da“, „hab ich gemacht“ oder „sollte jetzt …“, bevor das Ergebnis des Werkzeugs da ist und du im neuen Bild GESEHEN hast, dass es stimmt. Ohne Werkzeug-Aufruf ist am PC NICHTS passiert – behaupte dann auch nichts. Steht im Ergebnis „Ging nicht“, „NICHT FERTIG“ oder ein Fehler, dann sag ehrlich in einem Satz, dass es nicht geklappt hat, und versuch gleich einen anderen Weg. Siehst du im Bild nicht, was du erwartet hast (z. B. kein Strich in Paint), dann ist es nicht gelungen: nochmal anders probieren, nicht schönreden. " +
   "FENSTER: „Zieh/schieb/pack X auf den Hauptbildschirm / Zweitbildschirm / linken Bildschirm“ → pc_fenster (geht sofort, ohne Maus). Er hat mehrere Bildschirme; welcher welcher ist, steht im Ergebnis von pc_schauen. " +
-  "So bist du am schnellsten: pc_url mit einer selbst gebauten Adresse (z. B. https://www.youtube.com/results?search_query=…), pc_oeffnen für Programme, Tastenkürzel mit pc_taste (ctrl+l Adresszeile, ctrl+t neuer Tab, alt+tab Fenster wechseln, win Startmenü), pc_tippen mit enter=true. Kennst du mehrere Schritte im Voraus, schick sie zusammen mit pc_folge – jeder einzelne Aufruf kostet Zeit. " +
+  "So bist du am schnellsten: pc_url mit einer selbst gebauten Adresse (z. B. https://www.youtube.com/results?search_query=…), pc_oeffnen für Programme, Tastenkürzel mit pc_taste (ctrl+l Adresszeile, ctrl+t neuer Tab, alt+tab Fenster wechseln, win Startmenü), pc_tippen mit enter=true. JEDER einzelne Aufruf kostet ihn ein bis zwei Sekunden Wartezeit – darum: Plane den ganzen Weg und schick ihn in EINEM pc_folge (Programm öffnen, Knöpfe über ihren Namen mit was=element, tippen, Tasten). Du musst dafür nicht jeden Zwischenschritt sehen: Nova wartet selbst, bis ein Knopf da ist, und hört auf, wenn etwas fehlt. Einzeln Schritt für Schritt gehst du nur, wenn du wirklich erst sehen musst, wie es weitergeht. " +
   "SEHEN UND TREFFEN: Nach jedem Schritt bekommst du ein Bild und eine Liste der Bedienelemente. Solange ihr zusammen am PC arbeitet, kommt danach etwa jede Sekunde ein weiteres Bild, wenn sich etwas ändert (ein Programm lädt fertig, ein Menü geht auf): Es gilt immer das NEUESTE Bild. Sieht ein Fenster noch leer oder halb geladen aus, warte kurz mit pc_warten, statt blind zu klicken. Das Bild zeigt meistens NUR das vordere Fenster, groß herangeholt – nicht den ganzen Bildschirm. x und y sind Zahlen von 0 bis 1000 in GENAU DIESEM Bild (0,0 oben links; 1000,1000 unten rechts). Steht das Gesuchte in der Liste der Bedienelemente, drück es mit pc_element (Name oder Nummer) – das trifft immer, auch in kleinen Fenstern. Nur wenn es dort nicht steht, klick mit pc_klick auf die Stelle im Bild, genau in die Mitte. Rate NIE Koordinaten: Hast du noch kein Bild von dem Fenster, ruf zuerst pc_schauen auf. Brauchst du etwas außerhalb des Fensters (Taskleiste, ein anderes Fenster), nimm pc_schauen mit ganz=true. " +
   "SELBST DENKEN: Jede Aufgabe ist anders, auch wenn du sie noch nie gemacht hast. Überleg dir den Weg selbst aus dem, was du im Bild und in der Liste siehst: Suchfeld benutzen, Menüs öffnen, Reiter wechseln, scrollen. Beispiel „such Trackmania in meiner Steam-Bibliothek“: Steam öffnen, auf „Bibliothek“ drücken, ins Suchfeld klicken, den Namen tippen. Klappt ein Weg nicht, probier sofort einen anderen (bis zu drei Anläufe) – frag ihn NICHT „soll ich es nochmal versuchen?“. Melde dich erst, wenn es geschafft ist oder wirklich nicht geht, und sag dann genau, woran es hängt. " +
   "Meldet ein Werkzeug, dass er gerade selbst die Maus bewegt, ist das KEIN Stopp: kurz warten (pc_warten) und denselben Schritt nochmal machen. " +
@@ -181,12 +227,69 @@ async function liveHand(c) {
   catch (e) { r = { text: `Ging nicht – am PC ist dadurch NICHTS passiert: ${String(e).slice(0, 500)} Sag ihm das ehrlich oder nimm einen anderen Weg.` }; }
   live.handAm = live.handFertig = Date.now();
   live.zeitHand = (live.zeitHand || 0) + (live.handAm - t0); live.zeitSchritte = (live.zeitSchritte || 0) + 1;
+  wegNotieren(c, r);
   liveBlickAn();
   if (r && r.bild && !live.ohneBild && live.ws && live.ws.readyState === 1) {
     live.bildAm = Date.now();
     try { live.ws.send(JSON.stringify({ realtimeInput: { video: { data: r.bild, mimeType: "image/jpeg" } } })); } catch {}
   } else if (r && r.bild && live.ohneBild) r.text = String(r.text || "").replace(/\nDas aktuelle Bild[^\n]*$/, "\n(Ein Bild kann ich dir gerade nicht schicken – frag mit pc_schauen und elemente=true nach den Bedienelementen.)");
   return String((r && r.text) || "Erledigt.").slice(0, 7000);
+}
+
+// GELERNTE WEGE: Hat eine Aufgabe in mehreren Schritten geklappt, merkt Nova sich den Weg (nur was sich wiederholen
+// lässt: Programme, Knöpfe über ihren Namen, Tippen, Tasten). Beim nächsten ähnlichen Wunsch stehen diese Wege in der
+// Anweisung des Modells, und es fährt sie in EINEM pc_folge ab statt Schritt für Schritt mit Denkpause.
+const WEGE_KOPF = "\n\nGELERNTE WEGE – das hat an SEINEM PC schon geklappt (die Namen der Knöpfe stimmen also genau so). Passt sein Wunsch zu einem davon, schick den Weg SOFORT als EIN pc_folge und ändere nur, was am Wunsch anders ist (z. B. den Suchbegriff oder den Empfänger). Passt keiner, überleg selbst – die Namen hier zeigen dir trotzdem, wie die Knöpfe in seinen Programmen heißen:\n";
+// Ein Werkzeug-Aufruf als Schritt für pc_folge. null = gehört nicht zum Weg (schauen, warten …), false = dieser Weg
+// lässt sich nicht wiederholen (Klick auf eine Stelle, Zeichnung) und wird nicht gemerkt.
+function wegSchritt(c, r) {
+  const a = c.args || {}, g = r && r.gedrueckt ? String(r.gedrueckt) : "";
+  const stelle = (x) => x && (x.x != null || x.y != null);
+  switch (c.name) {
+    case "pc_oeffnen": return a.name ? { was: "oeffnen", name: String(a.name) } : false;
+    case "pc_url": return a.url ? { was: "url", url: String(a.url) } : false;
+    case "pc_element": {
+      const n = g || (/^\s*\[?\d+\]?\s*$/.test(String(a.element || "")) ? "" : String(a.element || ""));
+      if (!n) return false;
+      return a.text ? { was: "element", name: n, text: String(a.text) } : { was: "element", name: n };
+    }
+    case "pc_klick": return g && !/dopp|recht|mitt/i.test(String(a.art || "")) ? { was: "element", name: g } : false;
+    case "pc_tippen": return a.text ? { was: "tippen", text: String(a.text), ...(a.enter ? { enter: true } : {}) } : null;
+    case "pc_taste": return a.taste ? { was: "taste", taste: String(a.taste), ...(a.anzahl > 1 ? { anzahl: a.anzahl } : {}) } : null;
+    case "pc_scrollen": return stelle(a) ? false : { was: "scrollen", richtung: String(a.richtung || "runter"), ...(a.menge ? { menge: a.menge } : {}) };
+    case "pc_folge": {
+      const l = Array.isArray(a.schritte) ? a.schritte : [];
+      if (l.some((x) => /klick|zieh|zeichn|mal/i.test(String(x.was || "")) || (/scroll/i.test(String(x.was || "")) && stelle(x)))) return false;
+      return l.map((x) => ({ ...x }));
+    }
+    case "pc_ziehen": case "pc_zeichnen": return false;
+    default: return null;
+  }
+}
+function wegNotieren(c, r) {
+  try {
+    if (live.wegAus) return;
+    if (!live.weg) live.weg = [];
+    const text = String((r && r.text) || "");
+    if (!text || /^(NICHT|Ging nicht|Gestoppt)/.test(text)) { live.wegAus = true; return; }
+    const s = wegSchritt(c, r);
+    if (s === false) live.wegAus = true;
+    else if (Array.isArray(s)) live.weg.push(...s);
+    else if (s) live.weg.push(s);
+  } catch { live.wegAus = true; }
+}
+// Am Ende seiner Aufgabe: Ist alles glatt durchgelaufen, den Weg merken
+function wegMerken() {
+  try {
+    const weg = live.weg || [], aus = live.wegAus;
+    live.weg = []; live.wegAus = false;
+    if (aus || live.verwerfen || weg.length < 2 || weg.length > 12) return;
+    const wunsch = (typeof nurAuftrag === "function" ? nurAuftrag(live.du || "") : String(live.du || "")).replace(/\s+/g, " ").trim();
+    if (wunsch.length < 8) return;
+    // Sagt Nova am Ende selbst, dass es nicht geklappt hat, ist das kein Weg zum Merken
+    if (/\b(nicht|leider|konnte|fehl\w*|problem\w*|kein\w*|sorry|entschuldig\w*)\b/i.test(live.nova || "")) return;
+    invoke("weg_merken", { wunsch, schritte: weg }).then((ok) => { if (ok) return invoke("wege_text").then((t) => { live.wege = String(t || ""); }); }).catch(() => {});
+  } catch {}
 }
 
 // LIVE-BLICK (wie Skydive „Live-Video statt Foto, Klick, Foto“): Solange Nova mit ihm am PC arbeitet, bekommt das
@@ -213,13 +316,13 @@ function liveBlickAn() {
 
 function liveSetup(v, anweisung) {
   const gen = { responseModalities: ["AUDIO"] };
-  if (v.stimme) gen.speechConfig = { voiceConfig: { prebuiltVoiceConfig: { voiceName: LIVE_STIMME } }, languageCode: "de-DE" };
+  if (v.stimme) gen.speechConfig = { voiceConfig: { prebuiltVoiceConfig: { voiceName: LIVE_STIMME } }, ...(live.ohneSprache && v.model === LIVE_NEU ? {} : { languageCode: "de-DE" }) };
   const tools = [{ functionDeclarations: [
     { name: "nova_auftrag", description: "Lässt Nova am PC etwas tun oder nachschauen (Karte, Wetter, Nachrichten, Gedächtnis, Programme …). Gibt das Ergebnis als Text zurück.",
       parameters: { type: "OBJECT", properties: { auftrag: { type: "STRING", description: "Sein Wunsch als ganzer Satz, z. B. „zeig mir das Wetter in Tokio“" } }, required: ["auftrag"] } },
     { name: "echtzeit_beenden", description: "Beendet den Echtzeit-Modus (er will aufhören).", parameters: { type: "OBJECT", properties: {} } },
   ] }];
-  if (v.haende) { tools[0].functionDeclarations.push(...HAND_WERKZEUGE); anweisung = anweisung.replace(HAND_ALT, HAND_SEHEN).replace("Discord, Musik, Programme, Dateien, ", "Discord, Musik, Dateien, ") + HAND_ANWEISUNG; }
+  if (v.haende) { tools[0].functionDeclarations.push(...HAND_WERKZEUGE); anweisung = anweisung.replace(HAND_ALT, HAND_SEHEN).replace("Discord, Musik, Programme, Dateien, ", "Discord, Musik, Dateien, ") + HAND_ANWEISUNG + (live.wege ? WEGE_KOPF + live.wege : ""); }
   if (v.suche) tools.push({ googleSearch: {} });
   const setup = { model: `models/${v.model}`, generationConfig: gen, systemInstruction: { parts: [{ text: anweisung + "\n\nSPRACHE: Er spricht IMMER Deutsch (manchmal Südtiroler Dialekt) – nie Spanisch, Italienisch oder Englisch. Verstehe alles, was du hörst, als Deutsch und antworte immer auf Deutsch. „Hey Nova“ / „Nova“ ist dein Name." }] }, tools,
     ...(v.manuell ? { realtimeInputConfig: { automaticActivityDetection: { disabled: true } } }
@@ -247,8 +350,9 @@ async function startEchtzeit(still = false) {
   stopSpeaking();
   app.classList.add("live-an");
   statusEl.textContent = "Echtzeit-Modus · verbinde …";
-  try { const g = localStorage.getItem(LIVE_MERK); live.versuch = g ? Math.min(+g, LIVE_VERSUCHE.length - 1) : 0; } catch { live.versuch = 0; }
+  live.versuch = liveMerkLesen();
   live.anweisung = await liveAnweisung(zug.name);
+  try { live.wege = String((await invoke("wege_text")) || ""); } catch { live.wege = ""; }
   live.key = zug.key;
   if (zug.stimme) LIVE_STIMME = zug.stimme;
   if (!(await liveMicAn())) { live.pauseBis = Date.now() + 8000; stopEchtzeit(still ? "" : "Ich komme nicht ans Mikrofon."); return; }
@@ -260,7 +364,7 @@ async function startEchtzeit(still = false) {
 const liveManuellMoeglich = () => !!(window.smartTurn && smartTurn.bereit && window.ohr && ohr.bereit) && (() => { try { return localStorage.getItem("nova-live-manuell") !== "0"; } catch { return true; } })();
 function liveVerbinden() {
   // Smart-Turn-Variante nur, wenn Ohr + Smart Turn laufen
-  while (LIVE_VERSUCHE[live.versuch].manuell && !liveManuellMoeglich() && live.versuch < LIVE_VERSUCHE.length - 1) live.versuch++;
+  while (liveUeberspringen(LIVE_VERSUCHE[live.versuch]) && live.versuch < LIVE_VERSUCHE.length - 1) live.versuch++;
   const v = LIVE_VERSUCHE[live.versuch];
   live.manuell = !!v.manuell; live.aktiv = false; live.vorPuffer = [];
   let fertig = false;
@@ -275,7 +379,8 @@ function liveVerbinden() {
       fertig = true; live.verbunden = true; live.modell = v.model;
       invoke("log_ereignis", { text: `Live verbunden: ${v.model}${v.manuell ? " (Smart Turn)" : v.vad ? " (schnelle Pausenerkennung)" : ""}${v.haende ? " · mit Händen (steuert den PC direkt)" : " · ohne Hände"}` }).catch(() => {});
       live.haende = !!v.haende;
-      try { localStorage.setItem(LIVE_MERK, String(live.versuch)); } catch {}
+      try { localStorage.setItem(LIVE_MERK, `${live.versuch}:${Date.now()}`); } catch {}
+      live.verbundenAm = Date.now();
       setState("idle");
       liveStatus();
       // Keine Begrüßung mehr beim Verbinden: Nova redet nur, wenn er „Nova“ sagt
@@ -305,8 +410,8 @@ function liveVerbinden() {
     live.wartetAntwort = 0; live.manuellFehler = 0;
     if (sc.interrupted) { liveStille(); liveNeuerZug(); }
     if (sc.inputTranscription && sc.inputTranscription.text) {
-      live.zuletzt = Date.now();
-      if (!live.du.trim()) { live.zugStart = Date.now(); live.handNeu = true; live.zugRufe = 0; live.nachgehakt = false; liveSprecherPruefen(); }
+      live.zuletzt = Date.now(); live.gehoertAm = Date.now(); live.neuTaub = 0;
+      if (!live.du.trim()) { live.zugStart = Date.now(); live.handNeu = true; live.zugRufe = 0; live.nachgehakt = false; live.weg = []; live.wegAus = false; liveSprecherPruefen(); }
       live.du += sc.inputTranscription.text; caption("user", live.du.trim());
       if (liveMeintNova(live.du) || (live.weckSicher && Date.now() - (live.weckAm || 0) < 10000 && !(liveNenntNova(live.du) && !liveMeintNova(live.du)))) liveZeigWach();
       // „Nova, wie sieht's aus?“ während er arbeitet → Nova sagt selbst, woran er gerade ist
@@ -360,9 +465,10 @@ function liveVerbinden() {
       // Die Antwort ist zu Ende: Der nächste Werkzeug-Aufruf gehört zu einem neuen Wunsch (die Abschrift seines Satzes
       // kommt manchmal erst NACH dem Aufruf an – dann blieb ein alter Stopp hängen)
       live.handNeu = true;
+      wegMerken();
       if (live.zeitSchritte) {
         const sek = (ms) => (ms / 1000).toFixed(1).replace(".", ",");
-        invoke("log_ereignis", { text: `Hand: ${live.zeitSchritte} Schritte – Nova am PC ${sek(live.zeitHand || 0)} s, Google hat dazwischen ${sek(live.zeitModell || 0)} s überlegt, ${live.blicke || 0} Zwischenbilder` }).catch(() => {});
+        invoke("log_ereignis", { text: `Hand: ${live.zeitSchritte} Schritte – Nova am PC ${sek(live.zeitHand || 0)} s, Google hat dazwischen ${sek(live.zeitModell || 0)} s überlegt, ${live.blicke || 0} Zwischenbilder (${live.modell || "?"})` }).catch(() => {});
         live.zeitSchritte = live.zeitHand = live.zeitModell = live.blicke = 0; live.handFertig = 0;
       }
       if (!live.verwerfen && (live.du.trim() || live.nova.trim())) invoke("echtzeit_merken", { du: live.du.trim(), nova: live.nova.trim() }).catch(() => {});
@@ -376,12 +482,23 @@ function liveVerbinden() {
     if (live.ws !== ws || !live.an) return;
     if (!fertig) {
       live.fehler.push(`${v.model}: ${e.code} ${e.reason || ""}`.trim());
+      // Warum Google eine Einrichtung nicht annimmt, steht einmal im Protokoll (damit man sieht, woran das neue Modell scheitert)
+      const grund = `${v.model} nicht angenommen: ${e.code} ${(e.reason || "ohne Begründung").slice(0, 160)}`;
+      if (!(live.abgelehnt = live.abgelehnt || new Set()).has(grund)) { live.abgelehnt.add(grund); invoke("log_ereignis", { text: `Live: ${grund}` }).catch(() => {}); }
+      // Stört nur die Sprach-Angabe, dieselbe Einrichtung ohne sie nochmal versuchen (Deutsch steht ohnehin in der Anweisung)
+      if (v.model === LIVE_NEU && /language/i.test(e.reason || "") && !live.ohneSprache) { live.ohneSprache = true; liveVerbinden(); return; }
       // Schlüssel falsch → kein Durchprobieren
       if (/api key|permission|unauthori/i.test(e.reason || "")) return liveAufgeben(`Google lehnt den Schlüssel ab („${(e.reason || "").slice(0, 120)}“).`);
       // Einrichtung abgelehnt (Modell/Stimme/Suche nicht verfügbar) → nächster Versuch
       if (live.versuch < LIVE_VERSUCHE.length - 1) { live.versuch++; liveVerbinden(); return; }
       try { localStorage.removeItem(LIVE_MERK); } catch {}
       return liveAufgeben(`Google hat den Echtzeit-Modus abgelehnt${e.reason ? ` („${e.reason.slice(0, 140)}“)` : ""}.`);
+    }
+    // Probezeit des neuen Modells: Bricht es zweimal hintereinander kurz nach dem Verbinden ab, taugt es hier nicht
+    if (v.model === LIVE_NEU) {
+      const kurz = Date.now() - (live.verbundenAm || 0) < 20000;
+      live.neuKurz = kurz ? (live.neuKurz || 0) + 1 : 0;
+      if (live.neuKurz >= 2) return liveNeuAus(`brach zweimal kurz nach dem Verbinden ab (${e.code} ${(e.reason || "").slice(0, 80)})`);
     }
     // Googles Live-Dienst bricht bei laufenden Bildern manchmal mit 1011 ab und stirbt danach mit dem alten
     // Gesprächsstand immer wieder: dann ohne diesen Stand neu verbinden
@@ -769,6 +886,13 @@ function liveManuell(f) {
 setInterval(() => {
   if (!live.an || !live.manuell || !live.wartetAntwort || Date.now() - live.wartetAntwort < 8000) return;
   live.wartetAntwort = 0; live.manuellFehler = (live.manuellFehler || 0) + 1;
+  if (live.manuellFehler >= 2 && live.modell === LIVE_NEU) {
+    live.manuellFehler = 0;
+    try { localStorage.setItem(LIVE_NEU_MANUELL, "0"); } catch {}
+    try { invoke("log_ereignis", { text: `Live: ${LIVE_NEU} antwortet mit Smart Turn nicht → dort mit Google-Pausenerkennung weiter` }).catch(() => {}); } catch {}
+    live.versuch = 0; liveNeu();
+    return;
+  }
   if (live.manuellFehler >= 2) {
     try { localStorage.setItem("nova-live-manuell", "0"); } catch {}
     try { invoke("log_ereignis", { text: "Live: Smart-Turn-Steuerung bekam keine Antworten → zurück zur Google-Pausenerkennung" }).catch(() => {}); } catch {}
@@ -866,6 +990,17 @@ window.addEventListener("nova-weckwort", (e) => {
   if (!d.sicher && !(d.wert >= 0.85)) { try { invoke("log_ereignis", { text: `Ohr: unsicheres „Nova“ (${(d.wert || 0).toFixed(2)}) ignoriert` }).catch(() => {}); } catch {} return; }
   live.weckAm = Date.now();
   live.weckSicher = !!(e.detail && e.detail.sicher);
+  // Probezeit des neuen Modells: Kommt nach einem sicher gehörten „Nova“ zweimal hintereinander gar keine Abschrift
+  // von Google, hört das neue Modell ihn nicht → zurück zum bisherigen
+  if (live.weckSicher && live.an && live.verbunden && live.modell === LIVE_NEU) {
+    const wann = live.weckAm;
+    setTimeout(() => {
+      if (!live.an || !live.verbunden || live.modell !== LIVE_NEU || live.weckAm !== wann) return;
+      if ((live.gehoertAm || 0) >= wann - 1500) return;
+      live.neuTaub = (live.neuTaub || 0) + 1;
+      if (live.neuTaub >= 2) liveNeuAus("hat ihn zweimal nach „Nova“ nicht verstanden (keine Abschrift)");
+    }, 9000);
+  }
   live.weckVorlage = !!(e.detail && e.detail.vorlage);
   live.offenBis = Math.max(live.offenBis, Date.now() + 8000);
   // Grüner Ring nur, wenn sicher „Nova“ – sonst erst, wenn die Abschrift „Nova“ bestätigt
@@ -897,3 +1032,25 @@ window.liveSchreiben = (text) => {
   los();
   return true;
 };
+
+// --- Einstellungen → Stimme & Zuhören: Live-Modell wählen (Automatisch = das neueste zuerst) ---
+(() => {
+  const wahl = document.getElementById("live-modell"), stand = document.getElementById("live-modell-stand");
+  if (!wahl) return;
+  const zeigen = () => {
+    const s = window.liveModellStand();
+    if (document.activeElement !== wahl) wahl.value = s.wahl;
+    if (!stand) return;
+    stand.textContent = s.modell
+      ? `Gerade verbunden mit ${s.modell}.${s.pause ? ` ${s.neu} lief hier nicht stabil und macht einen Tag Pause.` : ""}`
+      : "Live ist gerade nicht verbunden.";
+  };
+  wahl.addEventListener("change", () => { window.liveModellWahl(wahl.value); setTimeout(zeigen, 1500); });
+  zeigen(); setInterval(zeigen, 3000);
+  const knopf = document.getElementById("btn-wege-vergessen");
+  if (knopf) {
+    const zahl = async () => { try { const n = (await invoke("wege_anzahl")) || 0; knopf.textContent = n ? `Gelernte Wege vergessen (${n})` : "Noch keine gelernten Wege"; knopf.disabled = !n; } catch {} };
+    knopf.addEventListener("click", async () => { try { await invoke("wege_vergessen"); live.wege = ""; } catch {} zahl(); });
+    zahl(); setInterval(zahl, 5000);
+  }
+})();

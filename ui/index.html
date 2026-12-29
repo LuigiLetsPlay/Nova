@@ -254,6 +254,18 @@
           </label>
           <label>Weckwort <input name="wake_word"></label>
         </div>
+        <div class="row">
+          <label>Live-Modell (Gespräch und PC-Steuern)
+            <select id="live-modell">
+              <option value="auto">Automatisch: das schnellste zuerst (Gemini 4 Live)</option>
+              <option value="alt">Bisheriges Modell (Gemini 3.1 Live)</option>
+            </select>
+          </label>
+        </div>
+        <p class="hint" id="live-modell-stand"></p>
+        <div class="row">
+          <button type="button" class="ghost" id="btn-wege-vergessen" title="Nova merkt sich Wege am PC, die geklappt haben (Programm öffnen, Knöpfe, Tippen), und fährt sie beim nächsten Mal in einem Zug ab">Noch keine gelernten Wege</button>
+        </div>
         <div class="row mikro-row">
           <label>Mikrofon <select id="mikro-wahl"></select></label>
           <button type="button" class="ghost" id="btn-mikro-test" title="Du sprichst 6 Sekunden, Nova prüft alle Mikrofone und zeigt, wo es hängt">Hör-Test</button>
