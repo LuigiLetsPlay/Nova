@@ -157,6 +157,22 @@ pub fn gleitweg(von: (i32, i32), nach: (i32, i32), tempo: u8) -> (Vec<(i32, i32)
     (punkte, TAKT)
 }
 
+/// Bildschirm-Punkt → Wert 0–65535 für eine absolute Mausbewegung über ALLE Bildschirme (Windows `SendInput` mit
+/// `MOUSEEVENTF_VIRTUALDESK`). `null`/`breite`: linker (oberer) Rand und Breite (Höhe) des gesamten Schreibtischs.
+/// Links vom Hauptbildschirm sind die Punkte negativ – genau das ging mit der alten Rechnung (nur Hauptbildschirm) schief.
+pub fn maus_norm(v: i32, null: i32, breite: i32) -> i32 {
+    let b = (breite as i64 - 1).max(1);
+    let rel = (v as i64 - null as i64).clamp(0, b);
+    ((rel * 65535 + b / 2) / b) as i32
+}
+
+/// Sind nach dem Zeichnen genug Bildpunkte anders als vorher? `geaendert`: Zahl der veränderten Punkte im Bereich der
+/// Striche, `laenge`: Gesamtlänge der Striche in Bildpunkten. Ein dünner Stift ändert mindestens etwa einen Punkt je
+/// Punkt Länge; weniger als ein Viertel davon heißt: Es ist nichts (oder fast nichts) aufs Blatt gekommen.
+pub fn gezeichnet_sichtbar(geaendert: u64, laenge: f64) -> bool {
+    geaendert as f64 >= (laenge / 4.0).max(20.0)
+}
+
 /// Tempo-Wort aus den Einstellungen in die Stufe für `gleitweg` (Standard: schnell).
 pub fn tempo_stufe(wort: &str) -> u8 {
     match wort.trim().to_lowercase().as_str() {
@@ -685,6 +701,31 @@ mod tests {
         assert_eq!(gleitweg((5, 5), (900, 900), 0), (vec![(900, 900)], 0), "Gehirn-Steuerung springt wie bisher");
         assert_eq!(gleitweg((5, 5), (6, 5), 3).0, vec![(6, 5)]);
         assert_eq!((tempo_stufe("langsam"), tempo_stufe("Normal"), tempo_stufe("schnell"), tempo_stufe("")), (1, 2, 3, 3));
+    }
+
+    #[test]
+    fn maus_trifft_auch_bildschirme_links_vom_hauptbildschirm() {
+        // Schreibtisch: links Hochformat (-1080…-1), Mitte 0…2559, rechts 2560…3839 → beginnt bei -1080, 4920 breit
+        let (null, breite) = (-1080, 4920);
+        assert_eq!(maus_norm(-1080, null, breite), 0);
+        assert_eq!(maus_norm(3839, null, breite), 65535);
+        // Zurückgerechnet landet jeder Punkt wieder genau auf sich selbst
+        for x in [-1080, -540, -1, 0, 1, 1279, 2559, 2560, 3000, 3839] {
+            let n = maus_norm(x, null, breite) as i64;
+            let zurueck = (n * (breite as i64 - 1) + 32767) / 65535 + null as i64;
+            assert!((zurueck - x as i64).abs() <= 1, "{x} → {n} → {zurueck}");
+        }
+        assert_eq!(maus_norm(-5000, null, breite), 0, "außerhalb wird auf den Rand begrenzt");
+        assert_eq!(maus_norm(0, 0, 1), 0);
+    }
+
+    #[test]
+    fn leeres_blatt_wird_erkannt() {
+        assert!(!gezeichnet_sichtbar(0, 1500.0), "nichts verändert");
+        assert!(!gezeichnet_sichtbar(40, 1500.0), "nur ein paar Punkte (z. B. ein blinkender Cursor)");
+        assert!(gezeichnet_sichtbar(1500, 1500.0), "dünner Stift");
+        assert!(gezeichnet_sichtbar(9000, 1500.0), "dicker Pinsel");
+        assert!(gezeichnet_sichtbar(25, 10.0), "ein Tupfer");
     }
 
     #[test]

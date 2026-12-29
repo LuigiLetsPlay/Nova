@@ -64,6 +64,12 @@ Seit 0.62:
 - `pc_zeichnen` (Treiber-Aktion `draw`: mehrere Striche in einem Zug), `pc_folge` (bis 16 Schritte ohne KI-Runde
   dazwischen), `pc_zeigen` mit `striche` (malt nur über den Bildschirm, `ui/zeiger.js`).
 - Zeiger gleitet (`hand::gleitweg`, Einstellung `hand_tempo`: langsam | normal | schnell). Das Gehirn springt weiter.
+- 0.62.1: Absolute Mausbewegung nicht mehr über enigo (rechnet nur für den Hauptbildschirm um, ohne
+  `MOUSEEVENTF_VIRTUALDESK`: Auf Nebenbildschirmen kam der Zeiger nie an), sondern `computer::imp::maus_setzen`
+  (`hand::maus_norm` über den ganzen Schreibtisch) + `maus_genau` (liest die Zeiger-Lage zurück, sonst Fehler).
+  `draw` vergleicht ein Foto vorher/nachher im Bereich der Striche (`hand::gezeichnet_sichtbar`) und meldet
+  „NICHT FERTIG“, wenn nichts aufs Blatt kam. `pc_oeffnen` holt ein schon offenes Programm nach vorne
+  (`desktop::schon_offen`), statt ein zweites zu starten.
 - Ehrlichkeit: Anweisung „erst Werkzeug, dann reden“; `liveNurBehauptet()` hakt einmal nach, wenn das Modell eine
   PC-Handlung nur behauptet, ohne ein Werkzeug zu rufen.
 

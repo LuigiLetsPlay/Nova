@@ -21,6 +21,9 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use tauri::State;
 
+/// Nova hat vor und nach dem Zeichnen ein Foto verglichen: An der Stelle hat sich nichts geändert.
+const LEERES_BLATT: &str = "Die Maus ist die Striche gefahren, aber auf dem Bildschirm hat sich dort NICHTS verändert – es ist nichts gezeichnet.     Sag ihm das ehrlich und behaupte nicht, es sei etwas zu sehen. Mögliche Gründe: Die Stelle liegt nicht in der Zeichenfläche,     es ist kein Stift oder Pinsel gewählt, oder das Malprogramm ist nicht vorne. Schau mit pc_schauen genau hin und versuch es anders.";
+
 /// Ohne neuen Schritt endet die Steuerung nach dieser Zeit von selbst (Leiste weg).
 const RUHE: Duration = Duration::from_secs(12);
 /// So weit darf der Mauszeiger von der Stelle abweichen, an der Nova ihn gelassen hat (in Bild-Punkten).
@@ -231,6 +234,14 @@ impl Hand {
         let hier = desktop::selected_index(&desktop::monitors(), self.control.monitor.load(Ordering::SeqCst)) + 1;
         let mut elemente = None;
         let ergebnis = match &schritt {
+            // Läuft das Programm schon, kommt DIESES Fenster nach vorne (kein zweites Paint auf einem anderen Bildschirm,
+            // in dem Nova dann zeichnet, während er auf das erste schaut)
+            Schritt::Oeffnen(n) if desktop::schon_offen(n, self.control.nova_window()).is_some() => {
+                let w = desktop::schon_offen(n, self.control.nova_window()).ok_or("Das Fenster ist gerade zugegangen.")?;
+                desktop::imp::activate(w.id).map_err(|e| e.to_string())?;
+                std::thread::sleep(Duration::from_millis(250));
+                format!("{} war schon offen und ist jetzt vorne (Bildschirm {}).", w.app, w.monitor)
+            }
             Schritt::Oeffnen(n) => {
                 let davor = self.vorne().map(|w| w.id);
                 let name = crate::schnell::oeffnen(apps, n)?;
@@ -300,9 +311,16 @@ impl Hand {
                         fehler = Some("Er hat selbst zur Maus gegriffen, also hast du losgelassen.".to_string());
                         break;
                     }
-                    if let Err(e) = self.control.execute(aktion, input) {
-                        fehler = Some(e);
-                        break;
+                    match self.control.execute(aktion, input) {
+                        Err(e) => {
+                            fehler = Some(e);
+                            break;
+                        }
+                        Ok(ComputerOutput::Text(t)) if t == "NICHTS_ZU_SEHEN" => {
+                            fehler = Some(LEERES_BLATT.to_string());
+                            break;
+                        }
+                        Ok(_) => {}
                     }
                     fertig += 1;
                     *sperre(&self.maus) = self.zeiger();
@@ -323,11 +341,12 @@ impl Hand {
                 r?
             }
             Schritt::Treiber { aktion, input } => {
-                self.control.execute(aktion, input)?;
+                let aus = self.control.execute(aktion, input)?;
                 // Der Oberfläche einen Moment geben (Menü klappt auf, Seite reagiert), bevor das Foto entsteht
                 std::thread::sleep(Duration::from_millis(if *aktion == "type" { 120 } else { 200 }));
                 match *aktion {
-                    "draw" => "Gezeichnet. Prüf im Bild, ob die Striche wirklich zu sehen sind (wenn nicht: War das richtige Werkzeug gewählt und lag es in der Zeichenfläche?).".to_string(),
+                    "draw" if matches!(&aus, ComputerOutput::Text(t) if t == "NICHTS_ZU_SEHEN") => format!("NICHT FERTIG: {LEERES_BLATT}"),
+                    "draw" => "Gezeichnet, und Nova hat nachgemessen: An der Stelle sind jetzt neue Striche auf dem Bildschirm. Schau im Bild, ob es so aussieht wie gewollt.".to_string(),
                     "wait" => "Gewartet.".to_string(),
                     _ => "Ausgeführt. Prüf im Bild, ob es gewirkt hat.".to_string(),
                 }

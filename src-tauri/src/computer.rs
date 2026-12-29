@@ -138,7 +138,7 @@ impl ComputerDriver for Control {
 mod imp {
     use super::Control;
     use base64::Engine;
-    use enigo::{Axis, Button, Coordinate, Direction, Enigo, Keyboard, Mouse};
+    use enigo::{Axis, Button, Direction, Enigo, Keyboard, Mouse};
     use nova_core::computer::{coordinate, fit, parse_combo, ComputerOutput, Key, ScreenMap, SHOT_MAX_H, SHOT_MAX_W};
     use serde_json::Value;
     use std::sync::atomic::{AtomicBool, Ordering};
@@ -293,6 +293,88 @@ mod imp {
         std::thread::sleep(Duration::from_millis(ms));
     }
 
+    fn zeiger_jetzt() -> Option<(i32, i32)> {
+        use windows_sys::Win32::Foundation::POINT;
+        use windows_sys::Win32::UI::WindowsAndMessaging::GetCursorPos;
+        let mut p = POINT { x: 0, y: 0 };
+        (unsafe { GetCursorPos(&mut p) } != 0).then_some((p.x, p.y))
+    }
+
+    /// Bewegt den Mauszeiger auf einen Punkt des gesamten Schreibtischs (alle Bildschirme, auch links vom
+    /// Hauptbildschirm). Als echte Maus-Eingabe, damit Programme Ziehen und Zeichnen mitbekommen.
+    /// (enigo rechnet absolute Punkte nur für den Hauptbildschirm um: Auf den anderen kam der Zeiger nie an.)
+    fn maus_setzen(x: i32, y: i32) {
+        use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
+            SendInput, INPUT, INPUT_0, INPUT_MOUSE, MOUSEEVENTF_ABSOLUTE, MOUSEEVENTF_MOVE, MOUSEEVENTF_VIRTUALDESK, MOUSEINPUT,
+        };
+        use windows_sys::Win32::UI::WindowsAndMessaging::{
+            GetSystemMetrics, SM_CXVIRTUALSCREEN, SM_CYVIRTUALSCREEN, SM_XVIRTUALSCREEN, SM_YVIRTUALSCREEN,
+        };
+        unsafe {
+            let (vx, vy) = (GetSystemMetrics(SM_XVIRTUALSCREEN), GetSystemMetrics(SM_YVIRTUALSCREEN));
+            let (vb, vh) = (GetSystemMetrics(SM_CXVIRTUALSCREEN), GetSystemMetrics(SM_CYVIRTUALSCREEN));
+            let eingabe = INPUT {
+                r#type: INPUT_MOUSE,
+                Anonymous: INPUT_0 {
+                    mi: MOUSEINPUT {
+                        dx: nova_core::hand::maus_norm(x, vx, vb),
+                        dy: nova_core::hand::maus_norm(y, vy, vh),
+                        mouseData: 0,
+                        dwFlags: MOUSEEVENTF_MOVE | MOUSEEVENTF_ABSOLUTE | MOUSEEVENTF_VIRTUALDESK,
+                        time: 0,
+                        dwExtraInfo: 0,
+                    },
+                },
+            };
+            SendInput(1, &eingabe, std::mem::size_of::<INPUT>() as i32);
+        }
+    }
+
+    /// Wie `maus_setzen`, prüft aber, ob der Zeiger wirklich dort steht, und hilft sonst nach. Fehler, wenn Windows
+    /// ihn nicht dorthin lässt – dann wäre jeder Klick danach an der falschen Stelle.
+    fn maus_genau(x: i32, y: i32) -> Result<(), String> {
+        use windows_sys::Win32::UI::WindowsAndMessaging::SetCursorPos;
+        let da = || {
+            for _ in 0..4 {
+                if zeiger_jetzt().is_some_and(|(ix, iy)| (ix - x).abs() <= 3 && (iy - y).abs() <= 3) {
+                    return true;
+                }
+                pause(4);
+            }
+            false
+        };
+        maus_setzen(x, y);
+        if da() {
+            return Ok(());
+        }
+        unsafe { SetCursorPos(x, y) };
+        maus_setzen(x, y);
+        if da() {
+            return Ok(());
+        }
+        let ist = zeiger_jetzt().map(|(a, b)| format!("{a}, {b}")).unwrap_or_else(|| "unbekannt".into());
+        Err(format!("Der Mauszeiger kommt nicht an der Stelle an (soll {x}, {y}; ist {ist}). Bewegt er gerade selbst die Maus, oder sperrt ein Programm den Zeiger?"))
+    }
+
+    /// Zählt im Bereich `(x0, y0, x1, y1)` die Bildpunkte, die sich zwischen zwei Fotos deutlich unterscheiden.
+    fn unterschied(a: &RgbaImage, b: &RgbaImage, (x0, y0, x1, y1): (u32, u32, u32, u32)) -> u64 {
+        if a.dimensions() != b.dimensions() {
+            return u64::MAX;
+        }
+        let (x1, y1) = (x1.min(a.width()), y1.min(a.height()));
+        let mut n = 0u64;
+        for y in y0..y1 {
+            for x in x0..x1 {
+                let (p, q) = (a.get_pixel(x, y).0, b.get_pixel(x, y).0);
+                let d = (p[0] as i32 - q[0] as i32).abs() + (p[1] as i32 - q[1] as i32).abs() + (p[2] as i32 - q[2] as i32).abs();
+                if d > 60 {
+                    n += 1;
+                }
+            }
+        }
+        n
+    }
+
     fn secs(input: &Value, max: f64) -> Duration {
         Duration::from_secs_f64(input.get("duration").and_then(Value::as_f64).unwrap_or(1.0).clamp(0.0, max))
     }
@@ -345,12 +427,13 @@ mod imp {
                 if c.stop.load(Ordering::SeqCst) {
                     return Err("Vom Nutzer gestoppt.".into());
                 }
-                enigo.move_mouse(px, py, Coordinate::Abs).map_err(err)?;
+                maus_setzen(px, py);
                 if takt > 0 {
                     pause(takt);
                 }
             }
-            Ok(())
+            // Am Ziel nachsehen, ob der Zeiger wirklich dort steht (sonst ginge der Klick daneben)
+            maus_genau(tx, ty)
         };
         let move_to = |enigo: &mut Enigo, key: &str| -> Result<(), String> {
             if let Some((x, y)) = coordinate(input, key) {
@@ -401,7 +484,7 @@ mod imp {
                             let f = i as f64 / 12.0;
                             let px = sx + ((tx - sx) as f64 * f) as i32;
                             let py = sy + ((ty - sy) as f64 * f) as i32;
-                            e.move_mouse(px, py, Coordinate::Abs).map_err(err)?;
+                            maus_setzen(px, py);
                             pause(15);
                         }
                         e.button(Button::Left, Direction::Release).map_err(err)
@@ -416,14 +499,23 @@ mod imp {
                     2 => 5,
                     _ => 3,
                 };
-                for strich in striche {
-                    let punkte: Vec<(i32, i32)> = strich
-                        .as_array()
-                        .map(|l| l.iter().filter_map(|p| Some(map.to_real(p.get(0)?.as_f64()?, p.get(1)?.as_f64()?))).collect())
-                        .unwrap_or_default();
-                    if punkte.len() < 2 {
-                        continue;
-                    }
+                let alle: Vec<Vec<(i32, i32)>> = striche
+                    .iter()
+                    .map(|strich| {
+                        strich
+                            .as_array()
+                            .map(|l| l.iter().filter_map(|p| Some(map.to_real(p.get(0)?.as_f64()?, p.get(1)?.as_f64()?))).collect())
+                            .unwrap_or_default()
+                    })
+                    .filter(|p: &Vec<(i32, i32)>| p.len() >= 2)
+                    .collect();
+                if alle.is_empty() {
+                    return Err("Keine Striche zum Zeichnen.".into());
+                }
+                // Foto vorher: Damit lässt sich danach ehrlich sagen, ob wirklich etwas aufs Blatt gekommen ist
+                let vorher = capture(c).ok();
+                let mut laenge = 0.0;
+                for punkte in &alle {
                     glide(&mut enigo, punkte[0].0, punkte[0].1, tempo.max(1))?;
                     pause(30);
                     enigo.button(Button::Left, Direction::Press).map_err(err)?;
@@ -438,9 +530,10 @@ mod imp {
                                     return Err("Vom Nutzer gestoppt.".into());
                                 }
                                 let f = i as f64 / n as f64;
-                                enigo.move_mouse(ax + ((bx - ax) as f64 * f).round() as i32, ay + ((by - ay) as f64 * f).round() as i32, Coordinate::Abs).map_err(err)?;
+                                maus_setzen(ax + ((bx - ax) as f64 * f).round() as i32, ay + ((by - ay) as f64 * f).round() as i32);
                                 pause(takt);
                             }
+                            laenge += weit;
                             pause(12); // an der Ecke kurz halten, sonst rundet das Malprogramm sie ab
                         }
                         Ok(())
@@ -448,6 +541,19 @@ mod imp {
                     let _ = enigo.button(Button::Left, Direction::Release);
                     r?;
                     pause(40);
+                }
+                // Zeiger aus dem Bild nehmen ist nicht nötig (Fotos enthalten ihn nicht). Kurz warten, dann vergleichen.
+                pause(220);
+                if let (Some((davor, karte)), Ok((danach, _))) = (vorher, capture(c)) {
+                    let xs = alle.iter().flatten().map(|p| p.0 - karte.real_x);
+                    let ys = alle.iter().flatten().map(|p| p.1 - karte.real_y);
+                    let (x0, x1) = (xs.clone().min().unwrap_or(0) - 8, xs.max().unwrap_or(0) + 8);
+                    let (y0, y1) = (ys.clone().min().unwrap_or(0) - 8, ys.max().unwrap_or(0) + 8);
+                    let bereich = (x0.max(0) as u32, y0.max(0) as u32, x1.max(0) as u32, y1.max(0) as u32);
+                    let n = unterschied(&davor, &danach, bereich);
+                    if !nova_core::hand::gezeichnet_sichtbar(n, laenge) {
+                        return Ok(ComputerOutput::Text("NICHTS_ZU_SEHEN".into()));
+                    }
                 }
             }
             "mouse_move" => move_to(&mut enigo, "coordinate")?,

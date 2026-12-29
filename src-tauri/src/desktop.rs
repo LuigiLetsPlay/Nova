@@ -281,6 +281,24 @@ pub fn fenster_suchen(name: &str, nova: isize) -> Result<WindowInfo, String> {
     })
 }
 
+/// Passt ein offenes Fenster zu dem Programm, das er öffnen will? Streng: Programmname enthält den Wunsch, oder der
+/// Fenstertitel IST der Wunsch bzw. endet darauf („Unbenannt - Paint“). Ein Wort mitten im Titel (ein Browser-Tab
+/// „Word lernen“) zählt nicht.
+pub fn passt_zum_programm(app: &str, titel: &str, wunsch: &str) -> bool {
+    let n = wunsch.trim().to_lowercase();
+    if n.chars().count() < 3 {
+        return false;
+    }
+    let (app, titel) = (app.to_lowercase(), titel.trim().to_lowercase());
+    let dicht = n.replace([' ', '-'], "");
+    app.contains(&n) || app.contains(&dicht) || titel == n || titel.ends_with(&format!(" {n}")) || titel.ends_with(&format!("-{n}"))
+}
+
+/// Ist das Programm schon offen? Dann dieses Fenster (das vorderste davon), statt ein zweites zu starten.
+pub fn schon_offen(wunsch: &str, nova: isize) -> Option<WindowInfo> {
+    imp::windows(&monitors()).into_iter().find(|w| w.id != nova && passt_zum_programm(&w.app, &w.title, wunsch))
+}
+
 /// Bewegt ein Fenster direkt über Windows, ohne Maus: auf einen Bildschirm legen, groß/klein machen, nach vorne
 /// holen, schließen. `bildschirm`: „haupt“, „zweit“, „links“, „mitte“, „rechts“, „hochformat“ oder Nummer.
 /// Prüft danach, ob es wirklich dort liegt, und gibt (Satz, Bildschirm-Nummer) zurück.
@@ -600,6 +618,18 @@ mod tests {
         assert_eq!(selected_index(&list, 0), 1); // Hauptbildschirm
         assert_eq!(selected_index(&list, 3), 2);
         assert_eq!(selected_index(&list, 7), 1);
+    }
+
+    #[test]
+    fn offenes_programm_wird_erkannt() {
+        assert!(passt_zum_programm("mspaint", "Unbenannt - Paint", "Paint"));
+        assert!(passt_zum_programm("ApplicationFrameHost", "Rechner", "rechner"));
+        assert!(passt_zum_programm("chrome", "YouTube - Google Chrome", "Google Chrome"));
+        assert!(passt_zum_programm("Spotify", "Drake - One Dance", "spotify"));
+        assert!(passt_zum_programm("obs64", "OBS 31.0 - Profil: Stream", "OBS"));
+        assert!(!passt_zum_programm("chrome", "Word lernen in 10 Minuten - YouTube - Google Chrome", "Word"));
+        assert!(!passt_zum_programm("explorer", "Downloads", "Paint"));
+        assert!(!passt_zum_programm("chrome", "x", "ch"), "zu kurz");
     }
 
     #[test]
