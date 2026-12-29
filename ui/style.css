@@ -736,3 +736,10 @@ button.ok { background: #6bffb0 !important; color: #04130b !important; border-co
 /* Live ist fest eingebaut: kein eigener Knopf */
 #btn-live { display: none !important; }
 #twitch-stand { display: block; white-space: pre-wrap; margin-top: 6px; }
+
+/* Mikrofon: Pegelanzeige und Hör-Bericht (Einstellungen → Stimme & Zuhören) */
+.mikro-row select { min-width: 220px; max-width: 100%; }
+.mikro-pegel { height: 8px; border-radius: 4px; background: var(--surface); border: 1px solid var(--line); overflow: hidden; }
+.mikro-pegel > div { height: 100%; width: 0; background: #7fe8ff; transition: width 0.1s linear; }
+.hoer-bericht { white-space: pre-wrap; font: 12px/1.45 ui-monospace, Consolas, monospace; background: var(--surface); border: 1px solid var(--line);
+  border-radius: 10px; padding: 10px 12px; margin: 6px 0; max-height: 260px; overflow: auto; user-select: text; }

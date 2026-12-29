@@ -32,6 +32,7 @@ das Cockpit läuft in Nova).
 | Twitch | `tools/chatwache.rs` (Logik), `tools/twitch.rs` (Netz) | `stream.rs` |
 | Finanz-Cockpit | `cockpit.rs`, `tools/finanzen.rs` | `finanz.rs` |
 | Hände: Live steuert den PC direkt (0.61) | `hand.rs` (Schritte, Grenzen) | `hand.rs`, `computer.rs` (leicht_beginnen), `mikro.rs`; UI: `echtzeit.js` (HAND_*), `zeiger.html` |
+| Mikrofon: Freigabe, Auswahl, Hör-Test (0.61.1) | – | `mikro.rs` (WebView2-Freigabe); Oberfläche `ui/mikro.js` (Gerät wählen, Pegel, Hör-Test mit Bericht) |
 | Stimme | `voice.rs` (Fish Audio), `voiceprint.rs` (Fingerabdruck) | `main.rs` (voice_check, voice_enroll) |
 
 Jede Datenquelle hat eine reine `parse_…`-Funktion mit Test. Grundsatz überall: Kommt nichts an oder fehlt ein Recht,

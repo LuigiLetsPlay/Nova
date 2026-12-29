@@ -75,6 +75,23 @@ async function ohrMikroHolen() {
     }
   } finally { ohrHolt = false; }
 }
+// Anderes Mikrofon gewählt: das alte loslassen und das neue holen
+window.ohrMikroNeu = () => {
+  if (!ohr.geladen) return;
+  ohr.bereit = false;
+  try { ohr.ctx && ohr.ctx.close(); } catch {}
+  try { for (const t of ohr.stream ? ohr.stream.getTracks() : []) { t.removeEventListener("ended", ohrMikroWeg); t.stop(); } } catch {}
+  ohr.mikroFehler = ""; ohr.fehler = "";
+  ohrMikroHolen();
+};
+// Kommt 40 Sekunden lang überhaupt kein Signal (nicht einmal Rauschen), ist das Mikrofon tot oder stumm: einmal sagen
+setInterval(() => {
+  if (!ohr.bereit || ohr.stilleGesagt || !ohr.seit || Date.now() - ohr.seit < 40000 || ohr.tonAm) return;
+  ohr.stilleGesagt = true;
+  const t = `Vom Mikrofon „${ohr.geraet || "?"}“ kommt gar kein Ton bei mir an. Ist es stumm? Sonst: Einstellungen → Stimme & Zuhören → Mikrofon wählen oder „Hör-Test“ drücken.`;
+  try { invoke("log_ereignis", { text: `Ohr: ${t}` }).catch(() => {}); } catch {}
+  if (typeof toast === "function") toast(t, 15000);
+}, 5000);
 // Mikrofon aus- und wieder eingesteckt: neu holen
 function ohrMikroWeg() {
   if (!ohr.bereit) return;
@@ -89,7 +106,8 @@ function ohrMikroWeg() {
 
 // --- Mikrofon: 16 kHz mono, in 1280er-Schritten (80 ms) ---
 async function ohrMikro() {
-  const stream = await navigator.mediaDevices.getUserMedia({ audio: { channelCount: 1, echoCancellation: true, noiseSuppression: true, autoGainControl: true } });
+  const wunsch = { channelCount: 1, echoCancellation: true, noiseSuppression: true, autoGainControl: true };
+  const stream = window.mikroHolen ? await mikroHolen(wunsch) : await navigator.mediaDevices.getUserMedia({ audio: wunsch });
   const ctx = new AudioContext({ sampleRate: 16000 });
   const src = ctx.createMediaStreamSource(stream);
   const proc = ctx.createScriptProcessor(1024, 1, 1);
@@ -97,6 +115,11 @@ async function ohrMikro() {
   const warte = [];
   proc.onaudioprocess = (ev) => {
     const f = ev.inputBuffer.getChannelData(0);
+    // Kommt überhaupt Ton an? (für die Pegelanzeige und den Hör-Test)
+    { let q = 0; for (let i = 0; i < f.length; i++) q += f[i] * f[i]; const p = Math.sqrt(q / f.length);
+      ohr.pegel = p > (ohr.pegel || 0) ? p : (ohr.pegel || 0) * 0.85 + p * 0.15;
+      if (p > (ohr.testSpitze || 0)) ohr.testSpitze = p;
+      if (p > 0.00002) ohr.tonAm = Date.now(); }
     for (const h of ohr.hoerer) { try { h(f); } catch {} }
     const all = new Float32Array(rest.length + f.length); all.set(rest); all.set(f, rest.length);
     let i = 0;
@@ -113,7 +136,10 @@ async function ohrMikro() {
   }
   const stumm = ctx.createGain(); stumm.gain.value = 0;
   src.connect(proc); proc.connect(stumm); stumm.connect(ctx.destination);
-  Object.assign(ohr, { stream, ctx });
+  const spur = stream.getAudioTracks()[0];
+  Object.assign(ohr, { stream, ctx, geraet: spur ? spur.label : "", stumm: !!(spur && spur.muted), seit: Date.now(), tonAm: 0, pegel: 0, stilleGesagt: false });
+  if (spur) { spur.addEventListener("mute", () => { ohr.stumm = true; }); spur.addEventListener("unmute", () => { ohr.stumm = false; }); }
+  try { invoke("log_ereignis", { text: `Ohr hört auf: ${ohr.geraet || "unbekanntes Mikrofon"}${ohr.stumm ? " (stumm gemeldet)" : ""}` }).catch(() => {}); } catch {}
   for (const t of stream.getAudioTracks()) t.addEventListener("ended", ohrMikroWeg, { once: true });
   // Läuft die Tonverarbeitung nicht von selbst an, beim ersten Klick/Tastendruck starten
   if (ctx.state !== "running") {

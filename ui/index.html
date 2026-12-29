@@ -254,6 +254,14 @@
           </label>
           <label>Weckwort <input name="wake_word"></label>
         </div>
+        <div class="row mikro-row">
+          <label>Mikrofon <select id="mikro-wahl"></select></label>
+          <button type="button" class="ghost" id="btn-mikro-test" title="Du sprichst 6 Sekunden, Nova prüft alle Mikrofone und zeigt, wo es hängt">Hör-Test</button>
+        </div>
+        <div class="mikro-pegel" title="So laut hört Nova dich gerade"><div id="mikro-balken"></div></div>
+        <p class="hint" id="mikro-stand">Mikrofon wird geholt …</p>
+        <pre class="hoer-bericht" id="hoer-bericht" hidden></pre>
+        <button type="button" class="ghost" id="btn-bericht-kopieren" hidden>Bericht kopieren</button>
         <div class="row ohr-row">
           <button type="button" class="ghost" id="btn-weckwort-lernen" title="Du sagst 5× „Nova“, danach erkennt Nova dich noch sicherer (alles lokal)">Weckwort lernen</button>
           <span class="hint" id="ohr-stand">Ohr: lädt …</span>
@@ -388,6 +396,7 @@ spotify = spotify:"></textarea>
   <script src="world.js"></script>
   <script src="app.js"></script>
   <script src="buehne.js"></script>
+  <script src="mikro.js"></script>
   <script src="vendor/ort/ort.wasm.min.js"></script>
   <script src="ohr.js"></script>
   <script src="sprecher.js"></script>

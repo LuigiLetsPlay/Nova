@@ -3243,9 +3243,8 @@ let noiseFloor = 0.01;
 async function initMic() {
   if (micStream) return true;
   try {
-    micStream = await navigator.mediaDevices.getUserMedia({
-      audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true },
-    });
+    const wunsch = { echoCancellation: true, noiseSuppression: true, autoGainControl: true };
+    micStream = window.mikroHolen ? await window.mikroHolen(wunsch) : await navigator.mediaDevices.getUserMedia({ audio: wunsch });
   } catch (e) {
     toast(window.mikroGrund ? window.mikroGrund(e) : "Kein Zugriff aufs Mikrofon. Prüf die Windows-Datenschutzeinstellungen.", 8000);
     return false;
@@ -3307,6 +3306,7 @@ async function whoSpeaks(blob) {
 let snapFreq = null, snapArmed = true, lastSnapT = 0;
 // Merkmale eines Fingerschnippens: kurzer, lauter, sehr breitbandiger Knall (viel Höhen) – anders als Sprache.
 function snapFeatures() {
+  if (!micAnalyser) return { peak: 0, hf: 0 }; // Mikrofon wird gerade gewechselt
   micAnalyser.getByteTimeDomainData(micBuf);
   let peak = 0;
   for (const v of micBuf) { const a = Math.abs((v - 128) / 128); if (a > peak) peak = a; }
@@ -3334,6 +3334,7 @@ function snapHeard() {
 
 let micFreq = null;
 function micLevel() {
+  if (!micAnalyser) return 0; // Mikrofon wird gerade gewechselt
   if (!micFreq) micFreq = new Uint8Array(micAnalyser.frequencyBinCount);
   if (state === "listening" || hearing) { micAnalyser.getByteFrequencyData(micFreq); spectrum = micFreq; }
   micAnalyser.getByteTimeDomainData(micBuf);
@@ -3360,6 +3361,7 @@ async function recordUtterance({ waitForSpeech = 6000, maxMs = 90000, silenceMs 
     await sleep(snap ? 20 : 40);
   }
   const mime = MediaRecorder.isTypeSupported("audio/webm;codecs=opus") ? "audio/webm;codecs=opus" : "audio/webm";
+  if (!micStream) return null; // Mikrofon wurde inzwischen gewechselt: die Schleife holt es neu
   setPhase("hoert");
   const rec = new MediaRecorder(micStream, { mimeType: mime });
   const chunks = [];

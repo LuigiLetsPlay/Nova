@@ -558,7 +558,8 @@ async function liveWerkzeugInnen(calls) {
 // --- Mikrofon: 16 kHz, 16 Bit, mono, in kleinen Stücken direkt zum Modell ---
 async function liveMicAn() {
   try {
-    live.mic = await navigator.mediaDevices.getUserMedia({ audio: { channelCount: 1, echoCancellation: true, noiseSuppression: true, autoGainControl: true } });
+    const wunsch = { channelCount: 1, echoCancellation: true, noiseSuppression: true, autoGainControl: true };
+    live.mic = window.mikroHolen ? await mikroHolen(wunsch) : await navigator.mediaDevices.getUserMedia({ audio: wunsch });
     live.micCtx = new AudioContext({ sampleRate: 16000 });
     const src = live.micCtx.createMediaStreamSource(live.mic);
     live.proc = live.micCtx.createScriptProcessor(2048, 1, 1);
@@ -616,6 +617,16 @@ async function liveMicAn() {
     return false;
   }
 }
+
+// Anderes Mikrofon gewählt: im laufenden Gespräch sofort umstellen
+window.liveMikroNeu = async () => {
+  if (!live.an) return;
+  try { live.proc && live.proc.disconnect(); } catch {}
+  try { live.mic && live.mic.getTracks().forEach((t) => t.stop()); } catch {}
+  try { live.micCtx && live.micCtx.close(); } catch {}
+  live.mic = live.micCtx = live.proc = null;
+  if (!(await liveMicAn())) { live.pauseBis = Date.now() + 8000; stopEchtzeit(""); }
+};
 
 // --- Smart Turn im Live-Modus: Nova sagt Google selbst, wann er anfängt und wann er FERTIG ist ---
 function livePcm(f) { const o = new Int16Array(f.length); for (let i = 0; i < f.length; i++) { const v = Math.max(-1, Math.min(1, f[i])); o[i] = v < 0 ? v * 0x8000 : v * 0x7fff; } return o; }
