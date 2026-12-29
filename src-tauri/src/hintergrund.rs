@@ -153,6 +153,11 @@ pub fn element_mitte(fenster: &str, element: &str) -> Result<(i32, i32), String>
     std::thread::spawn(move || imp::element_centre(&w, &e)).join().map_err(|_| "UI Automation ist abgestürzt".to_string())?
 }
 
+/// Die Beschriftung des Bedienelements an einem echten Bildschirm-Punkt (leer, wenn dort nichts Lesbares ist).
+pub fn element_bei(x: i32, y: i32) -> String {
+    std::thread::spawn(move || imp::element_at(x, y)).join().unwrap_or_default()
+}
+
 /// Kurzer deutscher Name für die Art eines Elements.
 pub fn art_kurz(art: &str) -> &str {
     match art {
@@ -346,6 +351,11 @@ mod imp {
         Ok(((l + r) / 2, (o + u) / 2))
     }
 
+    pub fn element_at(x: i32, y: i32) -> String {
+        let Ok(auto) = UIAutomation::new() else { return String::new() };
+        auto.element_from_point(uiautomation::types::Point::new(x, y)).and_then(|e| e.get_name()).unwrap_or_default()
+    }
+
     fn window_root(auto: &UIAutomation, w: &desktop::WindowInfo) -> Result<UIElement, String> {
         auto.element_from_handle(Handle::from(w.id)).map_err(|e| format!("Fenster nicht lesbar: {e}"))
     }
@@ -490,6 +500,9 @@ mod imp {
     }
     pub fn element_centre(_: &str, _: &str) -> Result<(i32, i32), String> {
         Err("Nur unter Windows.".into())
+    }
+    pub fn element_at(_: i32, _: i32) -> String {
+        String::new()
     }
     pub fn post_keys(_: &str, _: &str, _: &str) -> Result<String, String> {
         Err("Geht nur unter Windows.".into())

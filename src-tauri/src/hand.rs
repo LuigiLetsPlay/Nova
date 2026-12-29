@@ -29,6 +29,19 @@ const GESTOPPT: &str = "Gestoppt: Er hat Esc oder Stopp gedrückt. Fass nichts m
 
 /// Ohne neuen Schritt endet die Steuerung nach dieser Zeit von selbst (Leiste weg).
 const RUHE: Duration = Duration::from_secs(12);
+/// So lange zeigt Nova vor einem endgültigen Klick an, was gleich passiert
+const BEDENKZEIT: Duration = Duration::from_millis(2500);
+
+/// Billiger Fingerabdruck eines Bildes (Länge + Stichproben), um „hat sich nichts geändert“ zu erkennen.
+fn fingerabdruck(b64: &str) -> u64 {
+    let b = b64.as_bytes();
+    let mut h: u64 = 0xcbf2_9ce4_8422_2325 ^ b.len() as u64;
+    let schritt = (b.len() / 4096).max(1);
+    for i in (0..b.len()).step_by(schritt) {
+        h = (h ^ b[i] as u64).wrapping_mul(0x0100_0000_01b3);
+    }
+    h
+}
 pub struct Hand {
     pub control: Arc<Control>,
     start: Instant,
@@ -43,6 +56,10 @@ pub struct Hand {
     budget: Mutex<Budget>,
     /// Zählt die Markierungen (die neueste bestimmt, wann das Zeige-Fenster wieder verschwindet)
     zeiger_nr: AtomicU64,
+    /// Gerade läuft ein Schritt (dann kein Zwischenbild)
+    arbeitet: AtomicBool,
+    /// Fingerabdruck des zuletzt geschickten Bildes: Ein Zwischenbild geht nur raus, wenn sich etwas geändert hat
+    letztes_bild: AtomicU64,
 }
 
 fn sperre<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
@@ -86,6 +103,8 @@ impl Hand {
             gestoppt_am: AtomicU64::new(0),
             budget: Mutex::new(Budget::default()),
             zeiger_nr: AtomicU64::new(0),
+            arbeitet: AtomicBool::new(false),
+            letztes_bild: AtomicU64::new(0),
         })
     }
 
@@ -227,6 +246,84 @@ impl Hand {
 
     /// Ein Schritt. Gibt `{text, bild, breite, hoehe}` zurück (bild = JPEG base64 oder leer).
     pub fn schritt(self: &Arc<Self>, name: &str, args: &Value, apps: &std::collections::BTreeMap<String, String>, geheim: &[String]) -> Result<Value, String> {
+        self.arbeitet.store(true, Ordering::SeqCst);
+        let r = self.schritt_innen(name, args, apps, geheim);
+        if let Ok(v) = &r {
+            self.letztes_bild.store(fingerabdruck(v["bild"].as_str().unwrap_or("")), Ordering::SeqCst);
+        }
+        self.arbeitet.store(false, Ordering::SeqCst);
+        r
+    }
+
+    /// Ein Zwischenbild für das Live-Gespräch: derselbe Ausschnitt wie beim letzten Schritt, damit die Koordinaten
+    /// weiter stimmen. Leer, wenn gerade ein Schritt läuft oder sich seit dem letzten Bild nichts geändert hat.
+    pub fn blick(&self) -> String {
+        if self.arbeitet.load(Ordering::SeqCst) || self.control.stop.load(Ordering::SeqCst) || nova_core::wache::wache().is_lockdown() {
+            return String::new();
+        }
+        let Ok(ComputerOutput::Image { data_b64, .. }) = self.control.execute("screenshot", &json!({})) else { return String::new() };
+        let f = fingerabdruck(&data_b64);
+        if self.arbeitet.load(Ordering::SeqCst) || self.letztes_bild.swap(f, Ordering::SeqCst) == f {
+            return String::new();
+        }
+        data_b64
+    }
+
+    /// Vor einem endgültigen Klick (löschen, kaufen, abschicken) kurz innehalten und ihm einblenden, was gleich
+    /// passiert. Esc oder Stopp in dieser Zeit bricht ab.
+    fn bedenkzeit(self: &Arc<Self>, was: &str, name: &str, wo: Option<(f64, f64)>) -> Result<(), String> {
+        let (x, y) = wo.unwrap_or((500.0, 110.0));
+        let kurz: String = name.chars().take(28).collect();
+        self.zeigen(x, y, &format!("Nova {was} gleich: „{kurz}“ – Esc bricht ab"), &[]);
+        crate::schnell::protokoll("werkzeug", &format!("Hand: hält kurz inne vor „{kurz}“ ({was})"));
+        let start = Instant::now();
+        while start.elapsed() < BEDENKZEIT {
+            std::thread::sleep(Duration::from_millis(50));
+            if self.control.stop.load(Ordering::SeqCst) {
+                self.losgelassen.store(true, Ordering::SeqCst);
+                return Err(GESTOPPT.into());
+            }
+        }
+        if let Some(w) = {
+            use tauri::Manager;
+            self.control.app.get_webview_window("zeiger")
+        } {
+            let _ = w.hide();
+        }
+        Ok(())
+    }
+
+    /// Tut dieser Schritt etwas Endgültiges? → (Tätigkeit, Beschriftung, Stelle 0–1000 auf dem Bildschirm)
+    fn endgueltig(&self, s: &Schritt, bild: (u32, u32), bereich: (i32, i32, u32, u32), schirm: (i32, i32, u32, u32)) -> Option<(&'static str, String, Option<(f64, f64)>)> {
+        match s {
+            Schritt::Element { element, .. } => {
+                let name = if element.trim().chars().all(|c| c.is_ascii_digit()) {
+                    let nr: usize = element.trim().parse().ok()?;
+                    let w = self.vorne()?;
+                    crate::hintergrund::elemente_mit_lage(w.id, 300).into_iter().find(|e| e.nr == nr)?.name
+                } else {
+                    element.clone()
+                };
+                hand::heikel(&name).map(|was| (was, name, None))
+            }
+            Schritt::Treiber { aktion, input } if matches!(*aktion, "left_click" | "double_click") => {
+                let c = input.get("coordinate")?.as_array()?;
+                let (px, py) = (c.first()?.as_f64()?, c.get(1)?.as_f64()?);
+                let (ex, ey) = hand::bild_auf_echt((px, py), bild.0, bild.1, bereich);
+                let name = crate::hintergrund::element_bei(ex, ey);
+                let wo = ((ex - schirm.0) as f64 / schirm.2.max(1) as f64 * 1000.0, (ey - schirm.1) as f64 / schirm.3.max(1) as f64 * 1000.0);
+                hand::heikel(&name).map(|was| (was, name, Some(wo)))
+            }
+            Schritt::Treiber { aktion: "key", input } => {
+                let t = input.get("text")?.as_str()?;
+                hand::heikle_taste(t).then(|| ("löscht", format!("Taste {t}"), None))
+            }
+            Schritt::Folge(liste) => liste.iter().find_map(|s| self.endgueltig(s, bild, bereich, schirm)),
+            _ => None,
+        }
+    }
+
+    fn schritt_innen(self: &Arc<Self>, name: &str, args: &Value, apps: &std::collections::BTreeMap<String, String>, geheim: &[String]) -> Result<Value, String> {
         if nova_core::wache::wache().is_lockdown() {
             return Err("Nova ist gerade gesperrt (Sicherheit). Erst entsperren.".into());
         }
@@ -259,6 +356,16 @@ impl Hand {
             self.warte_auf_ruhige_maus()?;
         }
         sperre(&self.budget).mehrere(greift, schritt.anzahl())?;
+        if greift {
+            let mons = desktop::monitors();
+            let nr = desktop::selected_index(&mons, self.control.monitor.load(Ordering::SeqCst));
+            if let Some(schirm) = mons.get(nr).map(|m| (m.x, m.y, m.width, m.height)) {
+                if let Some((was, knopf, wo)) = self.endgueltig(&schritt, (b, h), gesehen.unwrap_or(schirm), schirm) {
+                    self.bedenkzeit(was, &knopf, wo)?;
+                    self.warte_auf_ruhige_maus()?;
+                }
+            }
+        }
         if greift {
             self.beginnen()?;
         }
@@ -474,12 +581,21 @@ pub async fn hand(state: State<'_, AppState>, name: String, args: Value) -> Resu
     let (apps, geheim) = (s.apps.clone(), s.secret_values());
     h.control.tempo.store(hand::tempo_stufe(&s.hand_tempo), Ordering::SeqCst);
     let kurz = format!("{name} {}", args.to_string().chars().take(120).collect::<String>());
+    let start = Instant::now();
     let r = tokio::task::spawn_blocking(move || h.schritt(&name, &args, &apps, &geheim)).await.map_err(|e| e.to_string())?;
+    let ms = start.elapsed().as_millis();
     match &r {
-        Ok(_) => crate::schnell::protokoll("werkzeug", &format!("Hand: {kurz}")),
+        Ok(_) => crate::schnell::protokoll("werkzeug", &format!("Hand: {kurz} · {ms} ms")),
         Err(e) => crate::schnell::protokoll("blockiert", &format!("Hand: {kurz} → {e}")),
     }
     r
+}
+
+/// Ein Zwischenbild, solange Nova mit ihm am PC arbeitet (höchstens eines pro Sekunde, nur wenn sich etwas geändert hat).
+#[tauri::command]
+pub async fn hand_blick(state: State<'_, AppState>) -> Result<String, String> {
+    let h = state.hand.clone();
+    tokio::task::spawn_blocking(move || h.blick()).await.map_err(|e| e.to_string())
 }
 
 /// Ein Fenster ohne Maus bewegen, direkt aus einem gesprochenen Satz („zieh Spotify auf den Hauptbildschirm“).
@@ -511,6 +627,16 @@ pub fn hand_neu(state: State<'_, AppState>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn gleiche_bilder_haben_denselben_fingerabdruck() {
+        let a = "QUJD".repeat(5000);
+        let mut b = a.clone();
+        b.replace_range(8192..8196, "WFla");
+        assert_eq!(fingerabdruck(&a), fingerabdruck(&a.clone()));
+        assert_ne!(fingerabdruck(&a), fingerabdruck(&b));
+        assert_ne!(fingerabdruck(&a), fingerabdruck(""));
+    }
 
     #[test]
     fn treiber_antworten_lesen() {

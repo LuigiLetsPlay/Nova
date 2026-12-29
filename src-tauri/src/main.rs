@@ -1245,6 +1245,7 @@ fn main() {
         .invoke_handler(tauri::generate_handler![
             hand::hand,
             hand::hand_neu,
+            hand::hand_blick,
             hand::fenster_setzen,
             claude_status,
             claude_einrichten,

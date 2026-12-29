@@ -575,6 +575,45 @@ pub fn rueckmeldung(ergebnis: &str, vorne: &str, elemente: Option<&str>, bild: b
     s
 }
 
+/// Ist das die Beschriftung eines Knopfes, der etwas Endgültiges tut (löschen, kaufen, abschicken)? Dann blendet Nova
+/// vorher ein paar Sekunden ein, was gleich passiert – wie Skydive vor dem Senden und Löschen kurz innehält.
+/// Gibt das Tätigkeitswort zurück („löscht“, „kauft“, „schickt ab“).
+pub fn heikel(name: &str) -> Option<&'static str> {
+    let n = name.trim().to_lowercase();
+    if n.is_empty() || n.chars().count() > 40 {
+        return None;
+    }
+    for (stueck, was) in [("zahlungspflichtig", "kauft"), ("jetzt kaufen", "kauft"), ("papierkorb leeren", "löscht"), ("in den warenkorb", "kauft")] {
+        if n.contains(stueck) {
+            return Some(was);
+        }
+    }
+    for wort in n.split(|c: char| !c.is_alphanumeric()).filter(|w| !w.is_empty()) {
+        let was = match wort {
+            "löschen" | "loeschen" | "delete" | "entfernen" | "remove" | "deinstallieren" | "uninstall" | "formatieren" | "verwerfen" | "discard" => "löscht",
+            "kaufen" | "buy" | "purchase" | "bezahlen" | "pay" | "bestellen" | "checkout" | "abonnieren" => "kauft",
+            "senden" | "send" | "abschicken" | "absenden" | "veröffentlichen" | "veroeffentlichen" | "publish" | "posten" | "tweet" => "schickt ab",
+            _ => continue,
+        };
+        return Some(was);
+    }
+    None
+}
+
+/// Eine Taste, die etwas löscht (Entf, Umschalt+Entf)?
+pub fn heikle_taste(taste: &str) -> bool {
+    taste.to_lowercase().split('+').map(str::trim).any(|t| matches!(t, "delete" | "del" | "entf" | "entfernen"))
+}
+
+/// Ein Punkt im Bild (Pixel, Bild `b`x`h`) als echter Bildschirm-Punkt, wenn das Bild `bereich` (x, y, breite, höhe) zeigt.
+pub fn bild_auf_echt(p: (f64, f64), b: u32, h: u32, bereich: (i32, i32, u32, u32)) -> (i32, i32) {
+    let (x, y, bb, hh) = bereich;
+    (
+        x + (p.0 / b.max(1) as f64 * bb as f64).round() as i32,
+        y + (p.1 / h.max(1) as f64 * hh as f64).round() as i32,
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -816,5 +855,22 @@ mod tests {
         assert!(b.naechster(true).is_err());
         b.neu();
         assert_eq!(b.naechster(true), Ok(1));
+    }
+
+    #[test]
+    fn endgueltige_knoepfe_werden_erkannt() {
+        assert_eq!(heikel("Löschen"), Some("löscht"));
+        assert_eq!(heikel("Endgültig löschen"), Some("löscht"));
+        assert_eq!(heikel("Jetzt kaufen"), Some("kauft"));
+        assert_eq!(heikel("Senden"), Some("schickt ab"));
+        assert_eq!(heikel("Send message"), Some("schickt ab"));
+        assert_eq!(heikel("Suchen"), None);
+        assert_eq!(heikel("Sendungen"), None, "nur ganze Wörter");
+        assert_eq!(heikel("Bibliothek"), None);
+        assert_eq!(heikel(&"löschen ".repeat(20)), None, "lange Texte sind keine Knöpfe");
+        assert!(heikle_taste("shift+delete"));
+        assert!(heikle_taste("Entf"));
+        assert!(!heikle_taste("enter"));
+        assert_eq!(bild_auf_echt((512.0, 320.0), 1024, 640, (-1080, 100, 800, 500)), (-680, 350));
     }
 }

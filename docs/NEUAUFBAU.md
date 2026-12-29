@@ -82,6 +82,14 @@ Seit 0.62:
   (4) `pc_fenster` kleiner/groesser/normal (+ bereich als Seite), `pc_medien`, lokale Sätze „mach Spotify kleiner“
   (`fensterAktion`). (5) Nachfragen ohne „Nova“ gelten 45 s nach PC-Arbeit (`liveAmPc`). (6) Kein festes Beispielhaus
   mehr in `pc_zeichnen` (das Modell hat es jedes Mal kopiert).
+- 0.64: Skydives Seite gelesen (29.12.): Tempo kommt vom LIVE-VIDEO statt Foto-Klick-Foto; GPT-6.1 Terra per API wäre
+  das alte, langsame Verfahren. Google Live nimmt höchstens 1 Bild/Sekunde (Doku) und hat einen bekannten 1011-Abbruch
+  bei Ton+Bild. Darum: `liveBlickAn` (echtzeit.js) schickt 20 s nach jedem Hand-Schritt jede Sekunde ein Zwischenbild
+  (`hand_blick`, nur wenn sich der Fingerabdruck ändert, gleicher Ausschnitt). Bricht die Verbindung dabei ab →
+  `live.ohneBlick`, bei 1011 wird der Gesprächsstand verworfen. Bedenkzeit: vor Klick/`pc_element`/Entf auf etwas
+  Endgültiges (`hand::heikel`, Name per UI Automation `element_bei`) 2,5 s Einblendung, Esc bricht ab; dafür fragt das
+  Modell bei klar befohlenem Senden/Löschen nicht mehr nach (Kaufen weiter nur nach „ja“). Protokoll: „Hand: … · ms“
+  und am Ende „Hand: N Schritte – Nova am PC x s, Google hat dazwischen y s überlegt“ → zeigt, wo die Zeit bleibt.
 - Ehrlichkeit: Anweisung „erst Werkzeug, dann reden“; `liveNurBehauptet()` hakt einmal nach, wenn das Modell eine
   PC-Handlung nur behauptet, ohne ein Werkzeug zu rufen.
 
