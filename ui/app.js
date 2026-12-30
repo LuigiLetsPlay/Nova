@@ -4004,6 +4004,7 @@ $("#settings-form").addEventListener("submit", async (e) => {
     ...(f.notizbuch_ordner ? { notizbuch_ordner: f.notizbuch_ordner.value.trim() } : {}),
     ...(f.herzschlag_minuten && f.herzschlag_minuten.value.trim() !== "" ? { herzschlag_minuten: num("herzschlag_minuten") } : {}),
     ...(f.openclaw_url ? { openclaw_url: f.openclaw_url.value.trim() } : {}),
+    ...(f.brille_web_url ? { brille_web_url: f.brille_web_url.value.trim() } : {}),
     ...(f.openclaw_token ? { openclaw_token: f.openclaw_token.value.trim() } : {}),
     model: f.model.value.trim() || "claude-opus-5-5",
     effort: f.effort.value,

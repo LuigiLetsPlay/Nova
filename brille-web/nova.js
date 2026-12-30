@@ -4,8 +4,8 @@
 import { schluessel, seal, open } from "./krypto.js";
 
 const $ = (id) => document.getElementById(id);
-const augen = $("augen"), status = $("status"), frageEl = $("frage"), antwortEl = $("antwort"), seiteEl = $("seite");
-const eingabe = $("eingabe"), form = $("form");
+const augen = $("augen"), status = $("status"), frageEl = $("frage"), antwortEl = $("antwort");
+const eingabe = $("eingabe"), form = $("form"), weiterBtn = $("weiter"), vorlesenBtn = $("vorlesen");
 
 const params = new URLSearchParams(location.hash.slice(1));
 let token = params.get("k") || "";
@@ -32,16 +32,30 @@ function zeigeAntwort(text) {
   seitenAnzeige();
 }
 
-function seitenAnzeige() {
-  const h = antwortEl.clientHeight || 1;
-  const n = Math.max(1, Math.ceil(antwortEl.scrollHeight / h - 0.05));
-  const i = Math.min(n, Math.floor(antwortEl.scrollTop / h + 0.05) + 1);
-  seiteEl.textContent = n > 1 ? `Seite ${i}/${n} ▼` : "";
+// Lange Antworten: „Weiter“ blättert seitenweise (nur ganze Zeilen), am Ende wieder an den Anfang
+let seitenHoehe = 0;
+function zeilenEinpassen() {
+  antwortEl.style.height = "";
+  antwortEl.style.flex = "";
+  const lh = parseFloat(getComputedStyle(antwortEl).lineHeight) || 36;
+  seitenHoehe = Math.max(lh, Math.floor(antwortEl.clientHeight / lh) * lh);
+  antwortEl.style.flex = "none";
+  antwortEl.style.height = `${seitenHoehe}px`;
+  antwortEl.style.marginBottom = "auto";
 }
 
-function blaettern(richtung) {
-  const schritt = antwortEl.clientHeight - 40;
-  antwortEl.scrollTop = Math.max(0, antwortEl.scrollTop + richtung * schritt);
+function seitenAnzeige() {
+  const h = seitenHoehe || antwortEl.clientHeight || 1;
+  const n = Math.max(1, Math.ceil((antwortEl.scrollHeight - 2) / h));
+  const i = Math.min(n, Math.round(antwortEl.scrollTop / h) + 1);
+  weiterBtn.disabled = n < 2;
+  weiterBtn.textContent = n > 1 ? `Weiter (${i}/${n})` : "Weiter";
+}
+
+function blaettern() {
+  const h = seitenHoehe || antwortEl.clientHeight;
+  const ende = antwortEl.scrollTop + h >= antwortEl.scrollHeight - 2;
+  antwortEl.scrollTop = ende ? 0 : antwortEl.scrollTop + h;
   seitenAnzeige();
 }
 
@@ -163,25 +177,23 @@ async function hallo() {
   offen.set(id, e);
 }
 
-// Steuerung: Neural Band / Bügel-Touchpad schicken Pfeiltasten und Enter
-document.addEventListener("keydown", (ev) => {
-  if (document.activeElement === eingabe) return;
-  if (ev.key === "Enter") { ev.preventDefault(); eingabe.focus(); }
-  else if (ev.key === "ArrowDown") { ev.preventDefault(); blaettern(1); }
-  else if (ev.key === "ArrowUp") { ev.preventDefault(); blaettern(-1); }
-  else if (ev.key === "ArrowRight" || ev.key === "ArrowLeft") {
-    vorlesen = !vorlesen;
-    try { localStorage.setItem("nova-vorlesen", vorlesen ? "1" : "0"); } catch {}
-    if (!vorlesen) try { speechSynthesis.cancel(); } catch {}
-    status.textContent = vorlesen ? "Vorlesen an" : "Vorlesen aus";
-  }
+// Steuerung: Neural Band / Touchpad bewegen den Fokus, Kneifen = Klick. Eingabefeld öffnet Metas Diktat.
+function vorlesenZeigen() {
+  vorlesenBtn.textContent = vorlesen ? "Vorlesen: an" : "Vorlesen: aus";
+  vorlesenBtn.setAttribute("aria-pressed", String(vorlesen));
+}
+vorlesenBtn.addEventListener("click", () => {
+  vorlesen = !vorlesen;
+  try { localStorage.setItem("nova-vorlesen", vorlesen ? "1" : "0"); } catch {}
+  if (!vorlesen) try { speechSynthesis.cancel(); } catch {}
+  vorlesenZeigen();
 });
-document.getElementById("app").addEventListener("click", (ev) => { if (ev.target !== eingabe) eingabe.focus(); });
+weiterBtn.addEventListener("click", blaettern);
+vorlesenZeigen();
 
 function abschicken() {
   const t = eingabe.value;
   eingabe.value = "";
-  eingabe.blur();
   fragen(t);
 }
 form.addEventListener("submit", (ev) => { ev.preventDefault(); abschicken(); });
@@ -192,15 +204,22 @@ function werkzeugAnmelden() {
   const mc = document.modelContext || navigator.modelContext;
   if (!mc?.registerTool) return;
   try {
-    mc.registerTool({
+    Promise.resolve(mc.registerTool({
       name: "nova_fragen",
       description: "Frag Nova, den persönlichen Assistenten auf dem PC des Nutzers. Nova kann den PC bedienen, kennt seinen Kalender, seine Notizen und Erinnerungen. Gib die Bitte wörtlich auf Deutsch weiter.",
       inputSchema: { type: "object", properties: { frage: { type: "string", description: "Was Nova tun oder beantworten soll" } }, required: ["frage"] },
-      async execute(args) {
-        const text = await fragen(String(args?.frage || ""));
-        return { content: [{ type: "text", text: text || "" }] };
+      async execute(args, opts) {
+        const text = String(args?.frage || "").trim();
+        if (!text) return JSON.stringify({ error: true, message: "Keine Frage.", suggestion: "Frag, was Nova tun soll." });
+        // Meta AI wartet höchstens 10 s: länger dauert es → Antwort kommt ins Display
+        const fertig = fragen(text);
+        const zeit = new Promise((r) => setTimeout(() => r(null), 8000));
+        const a = await Promise.race([fertig, zeit]);
+        return JSON.stringify(a == null
+          ? { summary: "Nova arbeitet daran. Die Antwort erscheint gleich im Display." }
+          : { summary: a });
       },
-    });
+    })).catch(() => {});
   } catch {}
 }
 
@@ -218,7 +237,9 @@ function werkzeugAnmelden() {
   k = await schluessel(token);
   abonnieren();
   werkzeugAnmelden();
-  antwortEl.addEventListener("scroll", seitenAnzeige);
+  zeilenEinpassen();
+  addEventListener("resize", () => { zeilenEinpassen(); seitenAnzeige(); });
+  eingabe.focus();
   document.addEventListener("visibilitychange", () => document.visibilityState === "visible" && hallo());
   window.__nova = { fragen, zustand: () => ({ pcDa, status: status.textContent, antwort: antwortEl.textContent }) };
 })();

@@ -278,10 +278,10 @@ impl Link {
 
     /// Der Link, den er in der Meta-AI-App als Web-App einträgt.
     pub fn brille_web_link(&self, neu: bool) -> std::io::Result<String> {
-        Ok(format!(
-            "{BRILLE_WEB_URL}#k={}",
-            self.brille_web_schluessel(neu)?
-        ))
+        // Eigene Adresse möglich (Einstellung `brille_web_url`, z. B. bei Netlify), sonst GitHub Pages
+        let eigene = self.settings().extra_text("brille_web_url");
+        let base = if eigene.starts_with("https://") { eigene } else { BRILLE_WEB_URL.to_string() };
+        Ok(format!("{}/#k={}", base.trim_end_matches('/'), self.brille_web_schluessel(neu)?))
     }
 
     /// Eine Frage von der Brille (Brillen-App auf demselben PC, siehe `brille/`). Antwort kurz fürs Display.
