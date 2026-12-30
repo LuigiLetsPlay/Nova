@@ -344,7 +344,8 @@ impl AboRunner for ClaudeCli {
             .arg("--mcp-config")
             .arg(&cfg_path)
             .arg("--strict-mcp-config")
-            .args(["--allowedTools", if owner { "mcp__nova,Read,Glob,Grep" } else { "mcp__nova" }])
+            // Beide Schreibweisen: je nach Claude-Code-Version greift nur die eine (sonst „Freigabe nicht verfügbar“)
+            .args(["--allowedTools", if owner { "mcp__nova,mcp__nova__*,Read,Glob,Grep" } else { "mcp__nova,mcp__nova__*" }])
             .args([
                 "--disallowedTools",
                 if owner {
@@ -494,11 +495,20 @@ impl AboRunner for CodexCli {
             .arg("mcp_servers.nova.bearer_token_env_var=NOVA_MCP_TOKEN")
             .arg("-c")
             .arg("approval_policy=never")
+            // approval_policy gilt nur für Befehle, nicht für MCP-Werkzeuge: Ohne das bricht `codex exec` jeden Aufruf
+            // von Novas Werkzeugen sofort ab („braucht eine Freigabe, die hier nicht verfügbar ist“). Die Wache prüft
+            // Novas Werkzeuge ohnehin selbst.
+            .arg("-c")
+            .arg("mcp_servers.nova.default_tools_approval_mode=approve")
             .arg("-o")
             .arg(&last)
             .arg("-");
         let out = run_child(c, prompt, &stop).await?;
         let text = tokio::fs::read_to_string(&last).await.unwrap_or_default().trim().to_string();
+        let log = String::from_utf8_lossy(&out.stderr).to_lowercase();
+        if log.contains("mcp") && (log.contains("cancelled") || log.contains("canceled")) {
+            return Err(AboError::Sonst("Codex hat Novas Werkzeuge abgebrochen (Freigabe)".into()));
+        }
         if out.status.success() && !text.is_empty() {
             return Ok(text);
         }
@@ -514,6 +524,13 @@ pub fn parse_output(stdout: &str, stderr: &str) -> Result<String, AboError> {
     match v {
         Some(v) => {
             let text = v["result"].as_str().unwrap_or("").trim().to_string();
+            // Claude Code durfte Novas Werkzeuge nicht benutzen: kein „ich darf nicht“ vorlesen, sondern als Fehler melden
+            let verweigert = v["permission_denials"]
+                .as_array()
+                .is_some_and(|a| a.iter().any(|d| d["tool_name"].as_str().is_some_and(|n| n.starts_with("mcp__nova"))));
+            if verweigert {
+                return Err(AboError::Sonst("Claude Code hat Novas Werkzeuge nicht freigegeben".into()));
+            }
             if v["is_error"] == true || v["subtype"].as_str().is_some_and(|s| s != "success") {
                 if v["subtype"] == "error_max_turns" {
                     return Err(AboError::Sonst("zu viele Schritte".into()));
@@ -549,6 +566,14 @@ fn classify(t: &str) -> AboError {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn verweigerte_werkzeuge_sind_ein_fehler() {
+        let out = r#"{"type":"result","subtype":"success","is_error":false,"result":"Ich komme nicht an Spotify ran, die PC-Werkzeuge brauchen eine Freigabe.","permission_denials":[{"tool_name":"mcp__nova__programm_starten","tool_use_id":"x","tool_input":{}}]}"#;
+        assert!(matches!(parse_output(out, ""), Err(AboError::Sonst(_))));
+        let ok = r#"{"type":"result","subtype":"success","is_error":false,"result":"Spotify läuft.","permission_denials":[]}"#;
+        assert_eq!(parse_output(ok, "").unwrap(), "Spotify läuft.");
+    }
 
     struct Tools;
 
