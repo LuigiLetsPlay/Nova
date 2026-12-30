@@ -324,6 +324,34 @@ impl Link {
         Ok(host.ask(&framed).await)
     }
 
+    /// Gesprochene Frage von der Brille (WAV, base64) → Text, mit Novas ganzer Spracherkennungs-Kette.
+    pub async fn brille_hoeren(&self, wav_b64: &str) -> Result<String, String> {
+        use base64::Engine;
+        let wav = base64::engine::general_purpose::STANDARD.decode(wav_b64.trim()).map_err(|_| "Aufnahme kaputt".to_string())?;
+        if wav.len() < 1000 {
+            return Err("Aufnahme zu kurz".into());
+        }
+        let pcm: Vec<i16> = wav.get(44..).unwrap_or(&[]).chunks_exact(2).map(|b| i16::from_le_bytes([b[0], b[1]])).collect();
+        let t = crate::voice::transcribe_any(&self.settings(), wav, "audio/wav", Some(pcm)).await.map_err(|e| e.to_string())?;
+        Ok(t.trim().to_string())
+    }
+
+    /// Foto von der Brillen-Kamera (JPEG, base64) + Frage → kurze Antwort einer freien KI, die sehen kann.
+    pub async fn brille_sehen(&self, jpeg_b64: &str, frage: &str) -> Result<String, String> {
+        if crate::wache::wache().is_lockdown() {
+            return Err("Sicherheitssperre am PC ist an. Aufheben nur am PC.".into());
+        }
+        let frage = if frage.trim().is_empty() { "Was siehst du?" } else { frage.trim() };
+        let frage: String = frage.chars().take(500).collect();
+        let s = self.settings();
+        let bitte = format!(
+            "Das Foto kommt von der Kamera an der Brille von {}, er schaut gerade darauf. Antworte auf Deutsch, sehr kurz \
+             (höchstens 2 Sätze, ohne Aufzählungen) – das steht im kleinen Brillen-Display und wird vorgelesen.\n{frage}",
+            s.user_name
+        );
+        crate::freellm::frage_mit_bildern(&s, &bitte, &[jpeg_b64.trim().to_string()]).await
+    }
+
     pub fn paired(&self) -> bool {
         !self.settings().handy_token.is_empty()
     }

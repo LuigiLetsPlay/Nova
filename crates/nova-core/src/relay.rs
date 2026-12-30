@@ -256,14 +256,30 @@ impl Relay {
             }
             _ => {
                 // Sofort Bescheid geben, dass der PC die Frage hat – die Brille zeigt dann „denkt …“
-                let _ = self
-                    .send_to_glasses(token, &json!({"typ": "angekommen", "id": id}))
-                    .await;
-                match self
-                    .link
-                    .brille_frage(host.as_ref(), req["text"].as_str().unwrap_or(""))
-                    .await
-                {
+                let _ = self.send_to_glasses(token, &json!({"typ": "angekommen", "id": id})).await;
+                let mut text = req["text"].as_str().unwrap_or("").to_string();
+                // Gesprochen (Brillen-Mikrofon): erst verstehen, dann zeigen, was Nova gehört hat
+                if let Some(wav) = req["wav"].as_str().filter(|w| !w.is_empty()) {
+                    match self.link.brille_hoeren(wav).await {
+                        Ok(t) if !t.is_empty() => {
+                            text = t;
+                            let _ = self.send_to_glasses(token, &json!({"typ": "gehoert", "id": id, "text": text})).await;
+                        }
+                        Ok(_) => text.clear(),
+                        Err(e) => log::warn!("Brille hören: {e}"),
+                    }
+                    if text.is_empty() {
+                        let nicht = json!({"typ": "fehler", "id": id, "fehler": "Ich habe dich nicht verstanden. Nochmal?"});
+                        let _ = self.send_to_glasses(token, &nicht).await;
+                        return;
+                    }
+                }
+                // Mit Foto (Brillen-Kamera): eine freie KI, die sehen kann; sonst Nova selbst
+                let ergebnis = match req["bild"].as_str().filter(|b| !b.is_empty()) {
+                    Some(bild) => self.link.brille_sehen(bild, &text).await,
+                    None => self.link.brille_frage(host.as_ref(), &text).await,
+                };
+                match ergebnis {
                     Ok(a) => {
                         let mut a: String = a.trim().to_string();
                         if a.chars().count() > BRILLE_MAX_ANTWORT {
