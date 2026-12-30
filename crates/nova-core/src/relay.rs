@@ -43,6 +43,26 @@ pub fn keys(token: &str) -> Keys {
     }
 }
 
+/// Briefkästen und Schlüssel der Brillen-Web-App (genauso in `brille-web/nova.js`).
+/// `pc_topic` = Fragen von der Brille, `handy_topic` = Antworten an die Brille.
+pub fn brille_keys(token: &str) -> Keys {
+    let h = |p: &str| Sha256::digest(format!("{p}{token}").as_bytes());
+    Keys {
+        pc_topic: format!("novab{}", &hex(&h("nova-brille-pc:"))[..24]),
+        handy_topic: format!("novab{}", &hex(&h("nova-brille-antwort:"))[..24]),
+        key: h("nova-brille-key:").into(),
+    }
+}
+
+/// Längere Antworten passen nicht ins Brillen-Display (und ntfy macht ab 4 KB einen Anhang daraus).
+const BRILLE_MAX_ANTWORT: usize = 1500;
+
+#[derive(Clone, Copy, PartialEq)]
+enum Kanal {
+    Handy,
+    Brille,
+}
+
 pub fn seal(key: &[u8; 32], plain: &[u8]) -> String {
     let cipher = Aes256Gcm::new_from_slice(key).expect("Schlüssellänge");
     let mut nonce = [0u8; 12];
@@ -174,16 +194,119 @@ impl Relay {
         }
     }
 
-    /// Hört dauerhaft auf den PC-Briefkasten (verbindet sich bei Abbrüchen neu).
+    /// Schickt etwas verschlüsselt an die Brille.
+    async fn send_to_glasses(&self, token: &str, value: &Value) -> Result<(), String> {
+        let k = brille_keys(token);
+        let body = seal(&k.key, value.to_string().as_bytes());
+        let resp = self
+            .client
+            .post(format!("{}/{}", self.base, k.handy_topic))
+            .timeout(Duration::from_secs(20))
+            .body(body)
+            .send()
+            .await
+            .map_err(|e| e.to_string())?;
+        if !resp.status().is_success() {
+            return Err(format!("Briefkasten: {}", resp.status()));
+        }
+        Ok(())
+    }
+
+    fn brille_token(&self) -> String {
+        self.link.brille_web_schluessel(false).unwrap_or_default()
+    }
+
+    /// Eine Nachricht der Brillen-Web-App: `{id, zeit, art: "hallo" | "frage", text}`.
+    async fn on_glasses(self: &Arc<Self>, host: &Arc<dyn LinkHost>, token: &str, sealed: &str) {
+        use crate::wache::{wache, Stufe};
+        // Link inzwischen erneuert? Dann gilt der alte Schlüssel nicht mehr.
+        if self.brille_token() != token {
+            return;
+        }
+        let key = brille_keys(token).key;
+        let Some(plain) = open(&key, sealed) else {
+            wache().melden(Stufe::Mittel, "fremde_nachricht", "Brille (ntfy.sh, Absender unbekannt)", "Im geheimen Brillen-Briefkasten lag eine Nachricht mit falschem Schlüssel (ignoriert).");
+            return;
+        };
+        let Ok(req) = serde_json::from_slice::<Value>(&plain) else {
+            return;
+        };
+        let id = req["id"]
+            .as_str()
+            .unwrap_or("")
+            .chars()
+            .take(64)
+            .collect::<String>();
+        let age = chrono::Utc::now().timestamp() - req["zeit"].as_i64().unwrap_or(0);
+        if id.is_empty() || age.abs() > MAX_AGE_SECS {
+            return;
+        }
+        if !self.first_time(&format!("b:{id}")) {
+            wache().melden(
+                Stufe::Mittel,
+                "wiederholte_anfrage",
+                "Brille (ntfy.sh)",
+                "Eine mitgeschnittene Brillen-Anfrage wurde nochmal eingeworfen (ignoriert).",
+            );
+            return;
+        }
+        let answer = match req["art"].as_str().unwrap_or("frage") {
+            "hallo" => {
+                json!({"typ": "da", "id": id, "pc": std::env::var("COMPUTERNAME").unwrap_or_default()})
+            }
+            _ => {
+                // Sofort Bescheid geben, dass der PC die Frage hat – die Brille zeigt dann „denkt …“
+                let _ = self
+                    .send_to_glasses(token, &json!({"typ": "angekommen", "id": id}))
+                    .await;
+                match self
+                    .link
+                    .brille_frage(host.as_ref(), req["text"].as_str().unwrap_or(""))
+                    .await
+                {
+                    Ok(a) => {
+                        let mut a: String = a.trim().to_string();
+                        if a.chars().count() > BRILLE_MAX_ANTWORT {
+                            a = a.chars().take(BRILLE_MAX_ANTWORT).collect::<String>() + " …";
+                        }
+                        json!({"typ": "antwort", "id": id, "antwort": a})
+                    }
+                    Err(e) => json!({"typ": "fehler", "id": id, "fehler": e}),
+                }
+            }
+        };
+        if let Err(e) = self.send_to_glasses(token, &answer).await {
+            log::warn!("Brille Antwort: {e}");
+        }
+    }
+
+    /// Hört dauerhaft auf den PC-Briefkasten des Handys (verbindet sich bei Abbrüchen neu).
     pub async fn run(self: Arc<Self>, host: Arc<dyn LinkHost>) {
+        self.listen(host, Kanal::Handy).await
+    }
+
+    /// Hört dauerhaft auf den Briefkasten der Brillen-Web-App (Meta Ray-Ban Display).
+    pub async fn run_brille(self: Arc<Self>, host: Arc<dyn LinkHost>) {
+        self.listen(host, Kanal::Brille).await
+    }
+
+    async fn listen(self: Arc<Self>, host: Arc<dyn LinkHost>, kanal: Kanal) {
         let mut since = chrono::Utc::now().timestamp().to_string();
         loop {
-            let token = self.token();
+            let token = if kanal == Kanal::Handy {
+                self.token()
+            } else {
+                self.brille_token()
+            };
             if token.is_empty() {
                 tokio::time::sleep(Duration::from_secs(10)).await;
                 continue;
             }
-            let k = keys(&token);
+            let k = if kanal == Kanal::Handy {
+                keys(&token)
+            } else {
+                brille_keys(&token)
+            };
             let url = format!("{}/{}/json?since={since}", self.base, k.pc_topic);
             let resp = match self.client.get(&url).send().await {
                 Ok(r) if r.status().is_success() => r,
@@ -198,31 +321,53 @@ impl Relay {
                     continue;
                 }
             };
-            self.connected.store(true, Ordering::SeqCst);
+            if kanal == Kanal::Handy {
+                self.connected.store(true, Ordering::SeqCst);
+            }
             let mut resp = resp;
             let mut buf: Vec<u8> = vec![];
             loop {
                 // ntfy schickt spätestens alle ~55 s ein „keepalive“; bleibt alles still, ist die Leitung tot
-                let chunk = match tokio::time::timeout(Duration::from_secs(120), resp.chunk()).await {
+                let chunk = match tokio::time::timeout(Duration::from_secs(120), resp.chunk()).await
+                {
                     Ok(Ok(Some(c))) => c,
                     _ => break,
                 };
                 buf.extend_from_slice(&chunk);
                 while let Some(pos) = buf.iter().position(|b| *b == b'\n') {
                     let line: Vec<u8> = buf.drain(..=pos).collect();
-                    let Ok(msg) = serde_json::from_slice::<Value>(&line) else { continue };
+                    let Ok(msg) = serde_json::from_slice::<Value>(&line) else {
+                        continue;
+                    };
                     if msg["event"] != "message" {
                         continue;
                     }
                     if let Some(id) = msg["id"].as_str() {
                         since = id.to_string();
                     }
-                    let Some(text) = self.message_text(&msg).await else { continue };
+                    let Some(text) = self.message_text(&msg).await else {
+                        continue;
+                    };
                     let (me, host, key, token) = (self.clone(), host.clone(), k.key, token.clone());
-                    tokio::spawn(async move { me.on_request(&host, &key, &token, &text).await });
+                    match kanal {
+                        Kanal::Handy => {
+                            tokio::spawn(
+                                async move { me.on_request(&host, &key, &token, &text).await },
+                            )
+                        }
+                        Kanal::Brille => {
+                            tokio::spawn(async move { me.on_glasses(&host, &token, &text).await })
+                        }
+                    };
+                }
+                // Brillen-Link erneuert: sofort auf den neuen Briefkasten wechseln
+                if kanal == Kanal::Brille && self.brille_token() != token {
+                    break;
                 }
             }
-            self.connected.store(false, Ordering::SeqCst);
+            if kanal == Kanal::Handy {
+                self.connected.store(false, Ordering::SeqCst);
+            }
             tokio::time::sleep(Duration::from_secs(3)).await;
         }
     }
@@ -386,6 +531,208 @@ mod tests {
         assert_eq!((ev["typ"].as_str(), ev["ort"].as_str()), (Some("ereignis"), Some("handy")));
     }
 
+    /// So macht es die Brillen-Web-App: Antworten abonnieren, Frage verschlüsselt einwerfen.
+    #[tokio::test]
+    async fn brille_roundtrip() {
+        let _serial = crate::link::tests::SERIAL.lock().await;
+        use crate::db::Db;
+        use crate::handy::Device;
+        use crate::memory::Memory;
+        use crate::settings::Settings;
+        use async_trait::async_trait;
+        use std::sync::RwLock;
+        struct Host;
+        #[async_trait]
+        impl LinkHost for Host {
+            fn location(&self) -> Device {
+                Device::Pc
+            }
+            fn since(&self) -> i64 {
+                0
+            }
+            async fn switch(&self, _: Device) -> String {
+                String::new()
+            }
+            async fn ask(&self, t: &str) -> String {
+                format!("ECHO {}", t.lines().last().unwrap_or(""))
+            }
+            fn tool_definitions(&self) -> Vec<Value> {
+                vec![]
+            }
+            async fn tool(&self, _: &str, _: &Value) -> (String, bool) {
+                (String::new(), false)
+            }
+            fn calendar(&self, _: i64) -> Value {
+                json!([])
+            }
+        }
+        let base = fake_ntfy().await;
+        let dir = tempfile::tempdir().unwrap();
+        let link = Arc::new(Link::new(
+            Arc::new(RwLock::new(Settings::default())),
+            dir.path().join("s.json"),
+            Memory::new(Db::in_memory().unwrap()),
+        ));
+        let url = link.brille_web_link(false).unwrap();
+        let token = url.split("#k=").nth(1).unwrap().to_string();
+        assert_eq!(token.len(), 48);
+        assert_eq!(
+            link.brille_web_link(false).unwrap(),
+            url,
+            "Link bleibt gleich"
+        );
+        let relay = Relay::new(&base, link.clone());
+        tokio::spawn(relay.clone().run_brille(Arc::new(Host)));
+        let k = brille_keys(&token);
+        let client = reqwest::Client::new();
+        let mut sub = client
+            .get(format!("{base}/{}/json", k.handy_topic))
+            .send()
+            .await
+            .unwrap();
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        let send = |req: Value| {
+            let c = client.clone();
+            let (b, t, key) = (base.clone(), k.pc_topic.clone(), k.key);
+            async move {
+                c.post(format!("{b}/{t}"))
+                    .body(seal(&key, req.to_string().as_bytes()))
+                    .send()
+                    .await
+                    .unwrap()
+            }
+        };
+        let now = chrono::Utc::now().timestamp();
+        send(json!({"id": "h1", "zeit": now, "art": "hallo"})).await;
+        let mut buf = vec![];
+        async fn next(sub: &mut reqwest::Response, buf: &mut Vec<u8>, key: &[u8; 32]) -> Value {
+            loop {
+                if let Some(pos) = buf.iter().position(|b| *b == b'\n') {
+                    let line: Vec<u8> = buf.drain(..=pos).collect();
+                    let m: Value = serde_json::from_slice(&line).unwrap();
+                    if m["event"] == "message" {
+                        return serde_json::from_slice::<Value>(
+                            &open(key, m["message"].as_str().unwrap()).unwrap(),
+                        )
+                        .unwrap();
+                    }
+                    continue;
+                }
+                let chunk = tokio::time::timeout(Duration::from_secs(5), sub.chunk())
+                    .await
+                    .unwrap()
+                    .unwrap()
+                    .unwrap();
+                buf.extend_from_slice(&chunk);
+            }
+        }
+        assert_eq!(next(&mut sub, &mut buf, &k.key).await["typ"], "da");
+        send(json!({"id": "f1", "zeit": now, "art": "frage", "text": "Wie spät ist es?"})).await;
+        assert_eq!(next(&mut sub, &mut buf, &k.key).await["typ"], "angekommen");
+        let a = next(&mut sub, &mut buf, &k.key).await;
+        assert_eq!(
+            (a["typ"].as_str(), a["id"].as_str()),
+            (Some("antwort"), Some("f1"))
+        );
+        assert_eq!(a["antwort"], "ECHO Wie spät ist es?");
+        // Zu alt oder doppelt: keine Antwort. Danach kommt nur die nächste echte Frage durch.
+        send(json!({"id": "f1", "zeit": now, "art": "frage", "text": "nochmal"})).await;
+        send(json!({"id": "alt", "zeit": now - 600, "art": "frage", "text": "alt"})).await;
+        // Mit dem Handy-Schlüssel (oder einem alten Brillen-Link) kommt nichts durch
+        client
+            .post(format!("{base}/{}", k.pc_topic))
+            .body(seal(&keys(&token).key, b"{}"))
+            .send()
+            .await
+            .unwrap();
+        send(json!({"id": "f2", "zeit": now, "art": "frage", "text": "zwei"})).await;
+        assert_eq!(next(&mut sub, &mut buf, &k.key).await["typ"], "angekommen");
+        assert_eq!(
+            next(&mut sub, &mut buf, &k.key).await["antwort"],
+            "ECHO zwei"
+        );
+        // Neuer Link: der alte Schlüssel gilt sofort nicht mehr
+        let neu = link.brille_web_link(true).unwrap();
+        assert_ne!(neu, url);
+    }
+
+    /// Für den Browser-Test der Web-App: `NOVA_BRILLE_NTFY=http://127.0.0.1:8099 NOVA_BRILLE_DATA=/tmp/x cargo test -p nova-core brille_live -- --ignored`
+    /// Läuft 90 s, antwortet mit „ECHO …“ und schreibt den Brillen-Link nach $NOVA_BRILLE_DATA/link.txt.
+    #[tokio::test]
+    #[ignore]
+    async fn brille_live() {
+        use crate::db::Db;
+        use crate::handy::Device;
+        use crate::memory::Memory;
+        use crate::settings::Settings;
+        use async_trait::async_trait;
+        use std::sync::RwLock;
+        struct Host;
+        #[async_trait]
+        impl LinkHost for Host {
+            fn location(&self) -> Device {
+                Device::Pc
+            }
+            fn since(&self) -> i64 {
+                0
+            }
+            async fn switch(&self, _: Device) -> String {
+                String::new()
+            }
+            async fn ask(&self, t: &str) -> String {
+                tokio::time::sleep(Duration::from_millis(800)).await;
+                format!("ECHO {}", t.lines().last().unwrap_or(""))
+            }
+            fn tool_definitions(&self) -> Vec<Value> {
+                vec![]
+            }
+            async fn tool(&self, _: &str, _: &Value) -> (String, bool) {
+                (String::new(), false)
+            }
+            fn calendar(&self, _: i64) -> Value {
+                json!([])
+            }
+        }
+        let (Ok(base), Ok(dir)) = (
+            std::env::var("NOVA_BRILLE_NTFY"),
+            std::env::var("NOVA_BRILLE_DATA"),
+        ) else {
+            return;
+        };
+        let dir = std::path::PathBuf::from(dir);
+        let link = Arc::new(Link::new(
+            Arc::new(RwLock::new(Settings::default())),
+            dir.join("s.json"),
+            Memory::new(Db::in_memory().unwrap()),
+        ));
+        std::fs::write(dir.join("link.txt"), link.brille_web_link(false).unwrap()).unwrap();
+        let relay = Relay::new(&base, link);
+        let _ =
+            tokio::time::timeout(Duration::from_secs(90), relay.run_brille(Arc::new(Host))).await;
+    }
+
+    /// Feste Werte für den Test der Brillen-Web-App (`brille-web/test.mjs`).
+    #[test]
+    fn brille_same_as_web() {
+        let k = brille_keys("0123456789abcdef");
+        assert_eq!(k.pc_topic, KNOWN_BRILLE_PC_TOPIC);
+        assert_eq!(k.handy_topic, KNOWN_BRILLE_ANTWORT_TOPIC);
+        assert_eq!(hex(&k.key), KNOWN_BRILLE_KEY);
+        // Fest versiegelt bzw. von der Web-App (krypto.js) versiegelt
+        assert_eq!(
+            open(&k.key, "AAECAwQFBgcICQoLFy8gyv7ryANMV5ztKWo0ahCHNzs=").unwrap(),
+            b"Nova"
+        );
+        assert_eq!(
+            open(&k.key, "25WenHReKeNp7b6ksCAt+reVbvAL6aok8iQPurNQYS8=").unwrap(),
+            b"Nova"
+        );
+    }
+
+    const KNOWN_BRILLE_PC_TOPIC: &str = "novab8f81187bf69dc605f19714f9";
+    const KNOWN_BRILLE_ANTWORT_TOPIC: &str = "novab74b063c0fb08120c1b465b37";
+    const KNOWN_BRILLE_KEY: &str =
+        "62fec3caf22635bce8ece1118337ddbe6a82b8ab7d831269d982a6d6a2fad8a3";
     const KNOWN_PC_TOPIC: &str = "nova9f265837a048598bf40cfc6f";
     const KNOWN_SEALED: &str = "AAECAwQFBgcICQoLXK5lz/XhU4X8BPsYEjlc6C2Xz1U=";
 }

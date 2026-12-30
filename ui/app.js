@@ -4588,6 +4588,21 @@ function knopfOk(b, text) {
   };
 }
 
+// Brillen-Link (Meta Ray-Ban Display): Web-App-Adresse mit eigenem Schlüssel hinter #
+{
+  const copy = async (neu) => {
+    try {
+      const link = await invoke("brille_web_link", { neu });
+      await navigator.clipboard.writeText(link);
+      toast(neu ? "Neuer Brillen-Link kopiert. Den alten in der Meta-AI-App ersetzen." : "Brillen-Link kopiert – in der Meta-AI-App als Web-App einfügen", 7000);
+    } catch (e) { toast(`Brillen-Link: ${e}`, 6000); }
+  };
+  const a = document.getElementById("brille-web-link");
+  if (a) a.onclick = () => copy(false);
+  const b = document.getElementById("brille-web-neu");
+  if (b) b.onclick = () => { if (confirm("Neuen Brillen-Link machen? Der alte geht dann nicht mehr.")) copy(true); };
+}
+
 // Brillen-Schlüssel (MentraOS-Brücke) in die Zwischenablage – als Zeile für die .env der Brillen-App
 {
   const b = document.getElementById("brille-schluessel");
