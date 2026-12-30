@@ -214,7 +214,7 @@ pub fn brille_web_schluessel(data_dir: &std::path::Path, neu: bool) -> std::io::
 }
 
 /// Adresse der Brillen-Web-App (GitHub Pages); der Schlüssel steht hinter `#`, das geht nie an einen Server.
-pub const BRILLE_WEB_URL: &str = "https://luigiletsplay.github.io/nova-brille/";
+pub const BRILLE_WEB_URL: &str = "https://varoroyale187-prog.github.io/nova-brille/";
 
 pub(crate) fn same(a: &str, b: &str) -> bool {
     a.len() == b.len() && a.bytes().zip(b.bytes()).fold(0u8, |acc, (x, y)| acc | (x ^ y)) == 0
