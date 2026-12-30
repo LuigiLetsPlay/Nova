@@ -83,6 +83,13 @@ pub fn brille_zugang(state: State<'_, AppState>) -> Result<String, String> {
     state.link.brille_schluessel().map_err(|e| format!("Brillen-Schlüssel nicht anlegbar: {e}"))
 }
 
+/// Link für die Brillen-Web-App (Meta Ray-Ban Display) mit eigenem Schlüssel hinter `#`.
+/// `neu` = neuer Schlüssel, der alte Link geht sofort nicht mehr.
+#[tauri::command]
+pub fn brille_web_link(state: State<'_, AppState>, neu: Option<bool>) -> Result<String, String> {
+    state.link.brille_web_link(neu.unwrap_or(false)).map_err(|e| format!("Brillen-Link nicht anlegbar: {e}"))
+}
+
 #[tauri::command]
 pub async fn freellm_starten(state: State<'_, AppState>) -> Result<String, String> {
     let s = state.settings();

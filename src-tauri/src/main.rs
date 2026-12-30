@@ -1203,7 +1203,10 @@ fn main() {
                 let relay = nova_core::relay::Relay::new(&relay_url, link.clone());
                 let _ = link.relay.set(relay.clone());
                 let host = phone_host.clone();
+                let (relay_b, host_b) = (relay.clone(), phone_host.clone());
                 tauri::async_runtime::spawn(async move { relay.run(host).await });
+                // Brillen-Web-App (Meta Ray-Ban Display) fragt über ihren eigenen Briefkasten
+                tauri::async_runtime::spawn(async move { relay_b.run_brille(host_b).await });
             }
             tauri::async_runtime::spawn(async move {
                 if let Err(e) = link::serve(link, phone_host).await {
@@ -1338,6 +1341,7 @@ fn main() {
             finanz::cockpit_oeffnen,
             finanz::bruecke_einrichten,
             finanz::brille_zugang,
+            finanz::brille_web_link,
             notizbuch_oeffnen,
             finanz::freellm_starten,
             stream::twitch_verbinden,

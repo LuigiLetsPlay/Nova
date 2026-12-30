@@ -194,6 +194,28 @@ pub fn brille_schluessel(data_dir: &std::path::Path) -> std::io::Result<String> 
     Ok(k)
 }
 
+/// Schlüssel der Brillen-Web-App (Meta Ray-Ban Display), `brille-web.schluessel` im Datenordner.
+/// Eigener Schlüssel, damit ein weitergegebener Brillen-Link nichts anderes öffnet (Handy, Finanz-Cockpit).
+/// `neu` = alten Schlüssel wegwerfen (alter Link geht sofort nicht mehr).
+pub fn brille_web_schluessel(data_dir: &std::path::Path, neu: bool) -> std::io::Result<String> {
+    let p = data_dir.join("brille-web.schluessel");
+    if !neu {
+        if let Ok(k) = std::fs::read_to_string(&p) {
+            let k = k.trim().to_string();
+            if k.len() >= 32 && k.bytes().all(|b| b.is_ascii_hexdigit()) {
+                return Ok(k);
+            }
+        }
+    }
+    let k = random_token();
+    std::fs::create_dir_all(data_dir)?;
+    std::fs::write(&p, &k)?;
+    Ok(k)
+}
+
+/// Adresse der Brillen-Web-App (GitHub Pages); der Schlüssel steht hinter `#`, das geht nie an einen Server.
+pub const BRILLE_WEB_URL: &str = "https://varoroyale187-prog.github.io/nova-brille/";
+
 pub(crate) fn same(a: &str, b: &str) -> bool {
     a.len() == b.len() && a.bytes().zip(b.bytes()).fold(0u8, |acc, (x, y)| acc | (x ^ y)) == 0
 }
@@ -244,6 +266,24 @@ impl Link {
         brille_schluessel(&dir)
     }
 
+    /// Schlüssel der Brillen-Web-App (Meta Ray-Ban Display); `neu` macht den alten Link ungültig.
+    pub fn brille_web_schluessel(&self, neu: bool) -> std::io::Result<String> {
+        let dir = self
+            .settings_path
+            .parent()
+            .map(std::path::Path::to_path_buf)
+            .unwrap_or_default();
+        brille_web_schluessel(&dir, neu)
+    }
+
+    /// Der Link, den er in der Meta-AI-App als Web-App einträgt.
+    pub fn brille_web_link(&self, neu: bool) -> std::io::Result<String> {
+        // Eigene Adresse möglich (Einstellung `brille_web_url`, z. B. bei Netlify), sonst GitHub Pages
+        let eigene = self.settings().extra_text("brille_web_url");
+        let base = if eigene.starts_with("https://") { eigene } else { BRILLE_WEB_URL.to_string() };
+        Ok(format!("{}/#k={}", base.trim_end_matches('/'), self.brille_web_schluessel(neu)?))
+    }
+
     /// Eine Frage von der Brille (Brillen-App auf demselben PC, siehe `brille/`). Antwort kurz fürs Display.
     pub async fn brille(&self, host: &dyn LinkHost, auth: Option<&str>, body: &Value) -> Response {
         let Ok(key) = self.brille_schluessel() else {
@@ -251,11 +291,28 @@ impl Link {
         };
         let given = auth.unwrap_or("").trim_start_matches("Bearer ").trim();
         if given.is_empty() || !same(given, &key) {
-            return fail(401, "Falscher Brillen-Schlüssel (in Nova: Einstellungen → Brille → Schlüssel kopieren)");
+            return fail(
+                401,
+                "Falscher Brillen-Schlüssel (in Nova: Einstellungen → Brille → Schlüssel kopieren)",
+            );
         }
-        let text = body["text"].as_str().unwrap_or("").trim();
+        match self
+            .brille_frage(host, body["text"].as_str().unwrap_or(""))
+            .await
+        {
+            Ok(antwort) => ok(json!({"antwort": antwort})),
+            Err(e) => fail(400, &e),
+        }
+    }
+
+    /// Frage von einer Brille an Nova (MentraOS-Brücke oder Ray-Ban-Display-Web-App). Antwort kurz fürs Display.
+    pub async fn brille_frage(&self, host: &dyn LinkHost, text: &str) -> Result<String, String> {
+        if crate::wache::wache().is_lockdown() {
+            return Err("Sicherheitssperre am PC ist an. Aufheben nur am PC.".into());
+        }
+        let text = text.trim();
         if text.is_empty() {
-            return fail(400, "text fehlt");
+            return Err("text fehlt".into());
         }
         let text: String = text.chars().take(2000).collect();
         let name = self.settings().user_name;
@@ -264,8 +321,35 @@ impl Link {
              selbstständig und antworte sehr kurz (höchstens 2 Sätze, ohne Aufzählungen) – das steht im kleinen \
              Brillen-Display und wird vorgelesen.]\n{text}"
         );
-        let antwort = host.ask(&framed).await;
-        ok(json!({"antwort": antwort}))
+        Ok(host.ask(&framed).await)
+    }
+
+    /// Gesprochene Frage von der Brille (WAV, base64) → Text, mit Novas ganzer Spracherkennungs-Kette.
+    pub async fn brille_hoeren(&self, wav_b64: &str) -> Result<String, String> {
+        use base64::Engine;
+        let wav = base64::engine::general_purpose::STANDARD.decode(wav_b64.trim()).map_err(|_| "Aufnahme kaputt".to_string())?;
+        if wav.len() < 1000 {
+            return Err("Aufnahme zu kurz".into());
+        }
+        let pcm: Vec<i16> = wav.get(44..).unwrap_or(&[]).chunks_exact(2).map(|b| i16::from_le_bytes([b[0], b[1]])).collect();
+        let t = crate::voice::transcribe_any(&self.settings(), wav, "audio/wav", Some(pcm)).await.map_err(|e| e.to_string())?;
+        Ok(t.trim().to_string())
+    }
+
+    /// Foto von der Brillen-Kamera (JPEG, base64) + Frage → kurze Antwort einer freien KI, die sehen kann.
+    pub async fn brille_sehen(&self, jpeg_b64: &str, frage: &str) -> Result<String, String> {
+        if crate::wache::wache().is_lockdown() {
+            return Err("Sicherheitssperre am PC ist an. Aufheben nur am PC.".into());
+        }
+        let frage = if frage.trim().is_empty() { "Was siehst du?" } else { frage.trim() };
+        let frage: String = frage.chars().take(500).collect();
+        let s = self.settings();
+        let bitte = format!(
+            "Das Foto kommt von der Kamera an der Brille von {}, er schaut gerade darauf. Antworte auf Deutsch, sehr kurz \
+             (höchstens 2 Sätze, ohne Aufzählungen) – das steht im kleinen Brillen-Display und wird vorgelesen.\n{frage}",
+            s.user_name
+        );
+        crate::freellm::frage_mit_bildern(&s, &bitte, &[jpeg_b64.trim().to_string()]).await
     }
 
     pub fn paired(&self) -> bool {

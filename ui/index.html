@@ -167,6 +167,13 @@
         <label>Google-Maps-Schlüssel <small>(optional: echtes 3D, Street View und Wege direkt in Nova. Google Cloud → Maps Platform → Schlüssel. Google will dafür ein Zahlungskonto, die Gratis-Menge reicht für dich; stell trotzdem ein Budget-Limit ein.)</small>
           <input name="google_maps_key" type="password" autocomplete="off"></label>
 
+        <h3>Brille (Meta Ray-Ban Display)</h3>
+        <p class="hint">Nova als eigene App auf deiner Meta-Brille. Link kopieren und in der Meta-AI-App unter Geräte → Brille → App-Verbindungen → Web-Apps → „Web-App hinzufügen“ einfügen (Name: Nova). Der Link ist dein Schlüssel: nicht weitergeben. Nova am PC muss laufen.</p>
+        <button type="button" id="brille-web-link">Brillen-Link kopieren</button>
+        <button type="button" class="ghost" id="brille-web-neu" title="Der alte Link geht danach sofort nicht mehr">Neuen Link machen</button>
+        <label>Eigene Adresse der Brillen-App <small>(nur wenn du sie selbst woanders hochgeladen hast; leer = GitHub Pages)</small>
+          <input name="brille_web_url" type="url" placeholder="https://…" autocomplete="off"></label>
+
         <h3>Brille (MentraOS)</h3>
         <p class="hint">Für Smart Glasses mit MentraOS (z. B. Even Realities G1, Mentra Live). Die kleine Brillen-App läuft auf diesem PC und fragt Nova; nur du (dein Mentra-Konto) kommst durch. Anleitung liegt bei der Brillen-App.</p>
         <button type="button" id="brille-schluessel">Schlüssel kopieren (Brille &amp; Finanz-Cockpit)</button>
