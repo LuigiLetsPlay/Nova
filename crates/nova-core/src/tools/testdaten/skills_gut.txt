@@ -1,0 +1,301 @@
+# Skripte, die nur lesen. Die zweite Prüfstufe (PowerShells Parser) muss zu jedem JA sagen.
+# „stufe1-nein“ = Die grobe Vorprüfung in Rust lehnt diese Form ab; so ein Skript braucht dann einfach den Klick.
+# Eine Zeile „=== name ===“ beginnt einen Fall. Gelesen von den Tests in skills.rs.
+=== e01 ===
+for ($i = (Get-Date); $i -lt 1; $i++) { 'a' }
+=== e02 ===
+for ($i = 0; (Get-Date); $i++) { break }
+=== e03 ===
+for ($i = 0; $i -lt 1; $i = (Get-Date)) { break }
+=== e04 ===
+for ($i = 0; $i -lt 1; $i++) { Get-Date }
+=== e05 ===
+do { Get-Date } while ($false)
+=== e06 ===
+do { 'a' } while (Get-Date | Out-Null)
+=== e07 ===
+do { Get-Date } until ($true)
+=== e08 ===
+do { 'a' } until (-not (Get-Date | Out-Null))
+=== e09 ===
+while (Get-Date | Out-Null) { break }
+=== e10 ===
+$i = 0
+while ($i -lt 1) { $i++; Get-Date }
+=== e11 ===
+switch (Get-Date) { default { 'a' } }
+=== e12 ===
+switch (1) { { Get-Date } { 'a' } }
+=== e13 ===
+switch (1) { 1 { Get-Date } }
+=== e14 ===
+switch (1) { 2 { 'a' } default { Get-Date } }
+=== e15 ===
+if (Get-Date) { 'a' }
+=== e16 ===
+if ($true) { Get-Date }
+=== e17 ===
+if ($false) { 'a' } elseif (Get-Date) { 'b' }
+=== e18 ===
+if ($false) { 'a' } elseif ($true) { Get-Date }
+=== e19 ===
+if ($false) { 'a' } else { Get-Date }
+=== e20 ===
+try { Get-Date } catch { 'a' }
+=== e21 ===
+try { throw 'a' } catch { Get-Date }
+=== e22 ===
+try { 'a' } finally { Get-Date }
+=== e23 ===
+try { throw 'a' } catch [System.Exception] { Get-Date }
+=== e24 stufe1-nein ===
+@{ (Get-Date) = 1 }
+=== e25 ===
+@{ a = Get-Date }
+=== e26 ===
+@{ a = 1; b = @{ c = (Get-Date) } }
+=== e27 ===
+$a = @(1, 2)
+$a[(Get-Date | Measure-Object).Count - 1]
+=== e28 ===
+1, (Get-Date), 3
+=== e29 ===
+@(Get-Date)
+=== e30 ===
+(Get-Date)
+=== e31 ===
+"Wert: $(Get-Date)"
+=== e32 ===
+1 + (Get-Date | Measure-Object).Count
+=== e33 ===
+-not (Get-Date)
+=== e34 ===
+[string](Get-Date)
+=== e35 ===
+(Get-Date).Name
+=== e36 ===
+(Get-Date).ToString()
+=== e37 ===
+'a'.PadLeft((Get-Date | Measure-Object).Count)
+=== e38 ===
+[math]::Abs((Get-Date | Measure-Object).Count)
+=== e39 ===
+Write-Output (Get-Date)
+=== e40 ===
+Write-Output -InputObject:(Get-Date)
+=== e41 ===
+Write-Output $(Get-Date)
+=== e42 ===
+param($a = (Get-Date))
+$a
+=== e43 stufe1-nein ===
+param([Parameter(Mandatory = $false)][string]$a = "$(Get-Date)")
+$a
+=== e44 ===
+return (Get-Date)
+=== e45 ===
+return Get-Date
+=== e46 ===
+throw (Get-Date)
+=== e47 ===
+$x = Get-Date
+=== e48 ===
+$x = if ($true) { Get-Date }
+=== e49 ===
+foreach ($f in Get-Date) { $f }
+=== e50 ===
+foreach ($f in 1) { Get-Date }
+=== e51 ===
+1 | Where-Object { Get-Date }
+=== e52 ===
+1 | ForEach-Object { Get-Date }
+=== e53 ===
+1 | ForEach-Object -Begin { Get-Date } -Process { $_ } -End { 'e' }
+=== e54 ===
+1 | Select-Object @{ n = 'a'; e = { Get-Date } }
+=== e55 ===
+1 | Sort-Object { Get-Date }
+=== e56 stufe1-nein ===
+begin { Get-Date } process { 'p' } end { 'e' }
+=== e57 stufe1-nein ===
+begin { 'b' } process { 'p' } end { Get-Date }
+=== e58 ===
+'a' | Out-String | Select-Object @{ n = 'x'; e = { $_ } } | Where-Object { $_ } | ForEach-Object { Get-Date }
+=== e59 ===
+$x = 1
+$x += (Get-Date | Measure-Object).Count
+=== e60 ===
+$y = @{ a = { Get-Date } }
+=== e61 ===
+'a' -replace 'a', (Get-Date | Out-String)
+=== e62 ===
+'{0}' -f (Get-Date)
+=== e63 ===
+Get-Date -Date (Get-Date | Out-String)
+=== e64 ===
+Get-Date | Select-Object -First 1
+=== e65 ===
+'a' | Select-Object @{ n = (Get-Date | Out-String); e = { 1 } }
+=== e66 ===
+$z = [pscustomobject]@{ a = (Get-Date) }
+=== e67 ===
+if ((Get-Date | Measure-Object).Count -gt 0 -and $true) { 'a' }
+=== e68 stufe1-nein ===
+:aussen foreach ($i in 1) { Get-Date; break aussen }
+=== g01 ===
+Get-ChildItem $env:USERPROFILE\Downloads | Measure-Object | Select -Expand Count
+=== g02 ===
+$p = Get-Process | Sort-Object CPU -Descending | Select-Object -First 5 Name, CPU
+$p | Format-Table | Out-String
+=== g03 ===
+param($ordner)
+if (Test-Path $ordner) { Get-ChildItem $ordner -Recurse | Where-Object { $_.Length -gt 1MB } | Select Name }
+=== g04 ===
+foreach ($d in Get-Volume) { Write-Output "Laufwerk (frei): $d" }
+=== g05 ===
+# Zeigt die größten Dateien
+Get-ChildItem | Sort-Object Length | Select -Last 3
+=== g06 ===
+Get-ChildItem | foreach { $_.Name }
+=== g07 ===
+$x = 0; foreach ($f in Get-ChildItem) { $x += $f.Length }; "Summe: $x"
+=== g08 ===
+[int]$n = 5; Get-Process | Select-Object -First $n Name
+=== g09 ===
+Get-ChildItem | Select-Object Name, @{n='MB'; e={ $_.Length / 1MB }}
+=== g10 ===
+Get-ChildItem $NovaArgs.ordner | Where-Object { -not $_.PSIsContainer } | Sort-Object LastWriteTime -Descending | Select-Object -First 10 Name, LastWriteTime | Format-Table | Out-String
+=== g11 ===
+try { Get-Item nope -ErrorAction Stop } catch { "fehlt: $($_.Exception.Message)" }
+=== g12 ===
+[pscustomobject]@{ Name = 'x'; Zahl = 3 } | ConvertTo-Json
+=== g13 ===
+switch ((Get-Date).DayOfWeek) { 'Monday' { 'Mo' } default { 'x' } }
+=== g14 ===
+param([string]$name, [int]$anzahl = 3)
+Get-Process $name | Select-Object -First $anzahl
+=== g15 ===
+$i = 0
+while ($i -lt 3) { $i++; Write-Output $i }
+=== g16 ===
+Get-ChildItem | ForEach-Object { $_.Name } | Sort-Object | Get-Unique
+=== g17 ===
+1..3 | % { $_ * 2 }
+=== g18 ===
+Get-Content $env:USERPROFILE\notiz.txt | Select-String 'wichtig' | Select-Object -First 5
+=== g19 ===
+if (-not (Test-Path 'C:\Users')) { return 'fehlt' }
+'da'
+=== g20 ===
+$frei = (Get-PSDrive C).Free / 1GB
+"Frei: $frei GB"
+=== g21 ===
+Get-Date -Format 'HH:mm'
+=== g22 ===
+Write-Output 'Mit ; und | und > und & im Text'
+=== g23 stufe1-nein ===
+Get-`ChildItem
+=== g24 ===
+Get-CimInstance Win32_OperatingSystem | Select-Object Caption, Version
+=== g25 ===
+Get-CimInstance -ClassName Win32_LogicalDisk -Filter "DriveType=3" | Select-Object DeviceID, FreeSpace, Size
+=== g26 ===
+param($name)
+Get-CimInstance Win32_Process -Filter "Name='$name'" | Select-Object ProcessId, Name
+=== g27 ===
+Get-CimInstance -Namespace root/wmi -ClassName MSAcpi_ThermalZoneTemperature -ErrorAction SilentlyContinue
+=== g28 ===
+Get-CimInstance Win32_VideoController | Select-Object -Property Name, AdapterRAM
+=== g29 ===
+foreach ($i in 1..$NovaArgs.anzahl) { Write-Output "Zeile $i" }
+=== g30 ===
+(Get-Process)[0].Name
+=== g31 ===
+[math]::Round(1.5)
+=== g32 ===
+(Get-Date).AddDays(-1)
+=== g33 ===
+Get-CimInstance Win32_LogicalDisk -Filter "DriveType=3" | Select-Object DeviceID, @{Name='FreiGB';Expression={[math]::Round($_.FreeSpace/1GB,1)}}, @{Name='GesamtGB';Expression={[math]::Round($_.Size/1GB,1)}}
+=== g34 ===
+$x = '  a,b '.Trim().Split(',')
+$x[0].ToUpper()
+=== g35 ===
+(Get-Date).ToString('yyyy-MM-dd')
+=== g36 ===
+[datetime]::Now.AddHours(2)
+=== g37 ===
+if ([string]::IsNullOrEmpty($NovaArgs.name)) { 'leer' } else { $NovaArgs.name.ToLower() }
+=== g38 ===
+"$([environment]::MachineName) / $([environment]::UserName)"
+=== g39 ===
+[io.path]::GetFileName('C:\a\b.txt')
+=== g40 ===
+[timespan]::FromSeconds(90).ToString()
+=== g41 ===
+Get-Process | Out-Null
+=== g42 ===
+$teile = $NovaArgs.pfad -split '\\'
+$teile[-1]
+=== g43 ===
+$h = @{ a = 1; b = 2 }
+foreach ($e in $h.GetEnumerator()) { "$($e.Key)=$($e.Value)" }
+=== g44 ===
+Get-CimInstance -ClassName 'Win32_OperatingSystem' -Property Caption, Version | Select-Object Caption, Version
+=== g45 ===
+Get-CimInstance Win32_PerfFormattedData_PerfOS_Processor | Select-Object Name, PercentProcessorTime
+=== g46 ===
+Get-CimInstance -Namespace root\wmi -ClassName MSAcpi_ThermalZoneTemperature
+=== g47 ===
+$os = Get-CimInstance Win32_OperatingSystem
+$frei = [math]::Round($os.FreePhysicalMemory / 1MB, 1)
+$ges = [math]::Round($os.TotalVisibleMemorySize / 1MB, 1)
+"RAM: $frei von $ges GB frei"
+=== g48 ===
+Get-ChildItem $env:USERPROFILE\Downloads | Where-Object { $_.LastWriteTime -lt (Get-Date).AddDays(-30) } | Measure-Object -Property Length -Sum | Select-Object Count, @{n='MB'; e={ [math]::Round($_.Sum / 1MB, 1) }}
+=== g49 ===
+$name = [string]$NovaArgs.name
+if ($name.StartsWith('a') -or $name.Contains('x')) { $name.Substring(0, 1).PadLeft(3) }
+=== g50 ===
+Get-Process | Sort-Object WorkingSet64 -Descending | Select-Object -First 5 Name, @{n='MB'; e={ '{0:N0}' -f ($_.WorkingSet64 / 1MB) }} | ConvertTo-Json
+=== g51 ===
+[math]::PI * 2
+=== g52 ===
+[System.Math]::Max(1, 2)
+=== g53 ===
+Write-Output 'Hinweis: // ist kein Kommentar'
+=== g54 ===
+if ($NovaArgs.liste -is [array]) { 'mehrere' } else { 'eins' }
+=== g55 ===
+$zahl = $NovaArgs.wert -as [int]
+if ($null -eq $zahl) { 'keine Zahl' } else { $zahl * 2 }
+=== g56 ===
+try { Get-Item nope -ErrorAction Stop } catch [System.Management.Automation.ItemNotFoundException] { 'fehlt' }
+=== g57 ===
+Get-ChildItem |
+    Sort-Object Length |
+    Select-Object -Last 3
+=== g58 ===
+if ($NovaArgs.wert -isnot [string]) { 'kein Text' }
+=== g59 ===
+Get-NetAdapter -AsJob:$false | Select-Object Name
+=== g60 ===
+Get-Process -Name $NovaArgs.name -ErrorAction SilentlyContinue | Select-Object Name, Id
+=== g61 ===
+$d = Get-Date
+$d | Get-Member -MemberType Property | Select-Object -First 3 Name
+=== h01 ===
+$env:COMPUTERNAME
+=== h02 ===
+[pscustomobject]@{ Name = $env:COMPUTERNAME; Zeit = (Get-Date -Format 'HH:mm') } | ConvertTo-Json
+=== h03 ===
+Write-Output "Rechner: $env:COMPUTERNAME, Nutzer: $env:USERNAME"
+=== h04 ===
+Get-HotFix -Id KB5031354
+=== h05 ===
+Get-HotFix -Description 'Security*' -ErrorAction SilentlyContinue | Select-Object -First 5
+=== h06 ===
+Get-HotFix | Sort-Object InstalledOn -Descending | Select-Object -First 3 HotFixID, InstalledOn
+=== h07 ===
+Get-NetAdapter | Where-Object Status -eq 'Up' | Select-Object Name, LinkSpeed
+=== h08 ===
+Get-CimInstance Win32_OperatingSystem | Select-Object Caption, @{n='Rechner'; e={ $env:COMPUTERNAME }}

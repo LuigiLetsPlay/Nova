@@ -1025,6 +1025,7 @@ fn main() {
                 runner: Arc::new(skills::PowerShell),
                 emit: emit.clone(),
                 settings: settings.clone(),
+                melde: Arc::new(|text| schnell::protokoll("info", text)),
             }))?;
             // Notizbuch wie Obsidian (+ SEELE.md) und optional OpenClaw als zweite Hände
             registry.register(Arc::new(nova_core::tools::notizbuch::NotizbuchPlugin {

@@ -118,8 +118,24 @@ und die Oberfläche mit nachgestelltem Kern (keine Skriptfehler beim Start, loka
   Befehl `notizbuch_oeffnen` (obsidian://open?path=…, sonst Explorer).
 - `src-tauri/herzschlag.rs`: alle `herzschlag_minuten` (Standard 30) `Nova/HERZSCHLAG.md` lesen; nur Zeilen mit „- “
   zählen; leer = keine KI-Anfrage. Läuft über `Brain::hintergrund_auftrag`, Antwort NICHTS = still, sonst Hinweis.
-- `tools/skills.rs` `harmlos()` (0.66.1: Erlaubt-Liste statt Verbotsliste): nur lesende Befehle (NUR_LESEN), kein &, ::, >, Methodenaufruf, Start-Process; Texte/Kommentare vorher entfernt. Früher: Skripte ohne heikle Befehle (Löschen, Laden aus dem Netz, Registry, Prozesse beenden,
-  Systemordner …) werden ohne Klick aktiv; der Rest braucht weiter „Freigeben“ (oder `skills_auto_approve`).
+- `tools/skills.rs`, Lernen ohne Rückfrage (0.66.2): Ein neues Skript wird nur ohne Klick aktiv, wenn ZWEI Prüfungen
+  zustimmen. Stufe 1 `harmlos()` in Rust (grob, läuft ohne PowerShell). Stufe 2 `tools/skills_pruefung.ps1`: PowerShell
+  selbst zerlegt das Skript (führt es nicht aus) und lässt nur ausdrücklich erlaubte Bausteine durch; sie entscheidet.
+  Jede andere Antwort als „JA“, ein Fehler oder fehlendes PowerShell = Karte mit „Freigeben“ wie immer; der Grund
+  steht als Zeile „Fähigkeit <name>: …“ im Protokoll („Was macht Nova?“).
+  Das Prüf-Skript wird ohne Kommentare verschickt (`pruef_skript()`): Windows erlaubt nur 32 767 Zeichen
+  Befehlszeile, mit Kommentaren wären es 42 000 gewesen und PowerShell wäre nie gestartet. Ein Test wacht darüber.
+  Erlaubt sind lesende Befehle (`NUR_LESEN`), Rechnen, Text- und Datumsmethoden (`METHODEN`), ein paar Helfer wie
+  `[math]::Round` (`STATISCH`) und Typen wie `[int]` (`TYPEN`); `Get-CimInstance` nur mit bekannten Klassen.
+  Die Prüfung läuft auch im eingeschränkten Sprachmodus (Smart App Control): Dort ist der Parser-Aufruf gesperrt,
+  darum liest sie das Skript dann über `function:` ein und geht den Baum nur über Eigenschaften ab.
+  Testdaten: `tools/testdaten/skills_gut.txt` und `skills_boese.txt` (365 Fälle, viele davon am 30.12.2026 mit
+  PowerShell 7.7 wirklich ausgeführt: Sie haben die Testdatei gelöscht oder geleert). Die Tests mit echtem PowerShell
+  laufen nur, wenn `pwsh`/`powershell.exe` im PATH ist; mit `NOVA_PRUEF_PFLICHT=1` schlagen sie sonst fehl.
+  Zugesagt ist: Ein durchgelassenes Skript ändert, löscht und startet nichts. NICHT zugesagt: dass es nichts ins Netz
+  trägt. Ausgeschriebene Netzwerkpfade und `-ComputerName` fallen auf; ein Pfad, den das Skript erst beim Laufen
+  zusammensetzt oder als Parameter bekommt, nicht. Nie geprüft: Windows PowerShell 5.1 und echtes Windows.
+  Vorher: 0.66.0 Verbotsliste, 0.66.1 Erlaubt-Liste nur in Rust (beide ließen sich umgehen, z. B. `return Remove-Item x`).
 - `tools/openclaw.rs`: Werkzeug openclaw_auftrag (nur mit `openclaw_token`), POST `<openclaw_url>/v1/chat/completions`
   model "openclaw", user "nova". Adresse nur localhost oder https. In HEIKEL.
 - Brillen-Brücke wieder da: `brille/` (MentraOS-App), Link `POST /brille` nur von 127.0.0.1 mit `brille.schluessel`
