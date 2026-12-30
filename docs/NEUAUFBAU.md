@@ -118,7 +118,7 @@ und die Oberfläche mit nachgestelltem Kern (keine Skriptfehler beim Start, loka
   Befehl `notizbuch_oeffnen` (obsidian://open?path=…, sonst Explorer).
 - `src-tauri/herzschlag.rs`: alle `herzschlag_minuten` (Standard 30) `Nova/HERZSCHLAG.md` lesen; nur Zeilen mit „- “
   zählen; leer = keine KI-Anfrage. Läuft über `Brain::hintergrund_auftrag`, Antwort NICHTS = still, sonst Hinweis.
-- `tools/skills.rs` `harmlos()`: Skripte ohne heikle Befehle (Löschen, Laden aus dem Netz, Registry, Prozesse beenden,
+- `tools/skills.rs` `harmlos()` (0.66.1: Erlaubt-Liste statt Verbotsliste): nur lesende Befehle (NUR_LESEN), kein &, ::, >, Methodenaufruf, Start-Process; Texte/Kommentare vorher entfernt. Früher: Skripte ohne heikle Befehle (Löschen, Laden aus dem Netz, Registry, Prozesse beenden,
   Systemordner …) werden ohne Klick aktiv; der Rest braucht weiter „Freigeben“ (oder `skills_auto_approve`).
 - `tools/openclaw.rs`: Werkzeug openclaw_auftrag (nur mit `openclaw_token`), POST `<openclaw_url>/v1/chat/completions`
   model "openclaw", user "nova". Adresse nur localhost oder https. In HEIKEL.
