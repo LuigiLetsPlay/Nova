@@ -304,10 +304,21 @@
             <option value="langsam">Gemütlich</option>
           </select>
         </label>
-        <label class="check"><input type="checkbox" name="skills_auto_approve"> Selbst geschriebenen Code und neues Aussehen ohne Rückfrage übernehmen</label>
+        <label class="check"><input type="checkbox" name="skills_auto_approve"> Auch heiklen selbst geschriebenen Code und neues Aussehen ohne Rückfrage übernehmen <small>(Harmloses – nur nachschauen, öffnen, neue Dateien – lernt Nova sowieso ohne Rückfrage)</small></label>
         <div class="row">
           <button type="button" class="ghost" id="btn-reset-ui">Aussehen zurücksetzen</button>
         </div>
+        <label>Herzschlag: Nova schaut alle … Min. von selbst in seine Liste HERZSCHLAG.md <small>(0 = aus; Standard 30. Leere Liste = kein Nachschauen)</small> <input name="herzschlag_minuten" type="number" min="0" max="1440" placeholder="30"></label>
+
+        <h3>Notizbuch (wie Obsidian)</h3>
+        <p class="hint">Nova schreibt Notizen, Pläne, Ideen und sein Tagebuch als Markdown-Dateien mit [[Links]] in einen Ordner. Den öffnest du in Obsidian als Tresor. Darin auch <b>Nova/SEELE.md</b> (wie Nova sein soll) und <b>Nova/HERZSCHLAG.md</b> (was Nova regelmäßig von selbst prüft) – beide kannst du selbst bearbeiten.</p>
+        <label>Ordner <small>(leer = Dokumente\Nova-Notizbuch; oder dein bestehender Obsidian-Tresor)</small> <input name="notizbuch_ordner" type="text" placeholder="Dokumente\Nova-Notizbuch"></label>
+        <div class="row"><button type="button" id="notizbuch-oeffnen">Notizbuch öffnen</button></div>
+
+        <h3>OpenClaw (optional)</h3>
+        <p class="hint">Läuft auf diesem PC ein OpenClaw-Gateway, gibt Nova ihm lange Aufgaben weiter (auch von der Brille). In OpenClaw einschalten: <code>gateway.http.endpoints.chatCompletions.enabled = true</code>. Schlüssel = <code>gateway.auth.token</code>.</p>
+        <label>Adresse <input name="openclaw_url" type="text" placeholder="http://127.0.0.1:18789"></label>
+        <label>Gateway-Schlüssel <input name="openclaw_token" type="password" autocomplete="off"></label>
 
         <h3>Discord</h3>
         <label>Bot-Token <small>(Anleitung in der README)</small> <input name="discord_bot_token" type="password" autocomplete="off"></label>

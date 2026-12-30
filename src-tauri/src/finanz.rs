@@ -77,9 +77,10 @@ pub fn bruecke_einrichten() -> Result<String, String> {
         .into())
 }
 
+/// Brillen-Schlüssel für die Brillen-App (`brille/`, MentraOS) – die UI kopiert ihn als `NOVA_SCHLUESSEL=…`.
 #[tauri::command]
-pub fn brille_zugang() -> Result<String, String> {
-    Err("Die Brillen-Brücke ist in dieser Version noch nicht wieder eingebaut.".into())
+pub fn brille_zugang(state: State<'_, AppState>) -> Result<String, String> {
+    state.link.brille_schluessel().map_err(|e| format!("Brillen-Schlüssel nicht anlegbar: {e}"))
 }
 
 #[tauri::command]

@@ -176,6 +176,24 @@ pub(crate) fn random_token() -> String {
 }
 
 /// Vergleich in konstanter Zeit, damit man den Schlüssel nicht Zeichen für Zeichen erraten kann.
+/// Liest oder erzeugt `brille.schluessel` im Datenordner (64 Hex-Zeichen).
+pub fn brille_schluessel(data_dir: &std::path::Path) -> std::io::Result<String> {
+    let p = data_dir.join("brille.schluessel");
+    if let Ok(k) = std::fs::read_to_string(&p) {
+        let k = k.trim().to_string();
+        if k.len() >= 32 {
+            return Ok(k);
+        }
+    }
+    use p256::elliptic_curve::rand_core::{OsRng, RngCore};
+    let mut b = [0u8; 32];
+    OsRng.fill_bytes(&mut b);
+    let k: String = b.iter().map(|x| format!("{x:02x}")).collect();
+    std::fs::create_dir_all(data_dir)?;
+    std::fs::write(&p, &k)?;
+    Ok(k)
+}
+
 pub(crate) fn same(a: &str, b: &str) -> bool {
     a.len() == b.len() && a.bytes().zip(b.bytes()).fold(0u8, |acc, (x, y)| acc | (x ^ y)) == 0
 }
@@ -218,6 +236,36 @@ impl Link {
 
     fn settings(&self) -> Settings {
         self.settings.read().unwrap_or_else(|e| e.into_inner()).clone()
+    }
+
+    /// Brillen-Schlüssel (für die Brillen-App auf diesem PC), wird beim ersten Mal angelegt.
+    pub fn brille_schluessel(&self) -> std::io::Result<String> {
+        let dir = self.settings_path.parent().map(std::path::Path::to_path_buf).unwrap_or_default();
+        brille_schluessel(&dir)
+    }
+
+    /// Eine Frage von der Brille (Brillen-App auf demselben PC, siehe `brille/`). Antwort kurz fürs Display.
+    pub async fn brille(&self, host: &dyn LinkHost, auth: Option<&str>, body: &Value) -> Response {
+        let Ok(key) = self.brille_schluessel() else {
+            return fail(500, "Brillen-Schlüssel nicht lesbar");
+        };
+        let given = auth.unwrap_or("").trim_start_matches("Bearer ").trim();
+        if given.is_empty() || !same(given, &key) {
+            return fail(401, "Falscher Brillen-Schlüssel (in Nova: Einstellungen → Brille → Schlüssel kopieren)");
+        }
+        let text = body["text"].as_str().unwrap_or("").trim();
+        if text.is_empty() {
+            return fail(400, "text fehlt");
+        }
+        let text: String = text.chars().take(2000).collect();
+        let name = self.settings().user_name;
+        let framed = format!(
+            "[{name} spricht über seine Smart-Glasses (Brille). Er sieht den PC vielleicht gerade nicht. Erledige es \
+             selbstständig und antworte sehr kurz (höchstens 2 Sätze, ohne Aufzählungen) – das steht im kleinen \
+             Brillen-Display und wird vorgelesen.]\n{text}"
+        );
+        let antwort = host.ask(&framed).await;
+        ok(json!({"antwort": antwort}))
     }
 
     pub fn paired(&self) -> bool {
@@ -803,6 +851,18 @@ impl Link {
     }
 }
 
+#[cfg(test)]
+mod brille_tests {
+    #[test]
+    fn schluessel_bleibt_gleich() {
+        let d = std::env::temp_dir().join(format!("nova-brille-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        let a = super::brille_schluessel(&d).unwrap();
+        assert_eq!(a.len(), 64);
+        assert_eq!(super::brille_schluessel(&d).unwrap(), a);
+    }
+}
+
 fn parse_request(raw: &[u8]) -> Option<(String, String, Option<String>, usize, usize)> {
     let end = raw.windows(4).position(|w| w == b"\r\n\r\n")?;
     let head = std::str::from_utf8(&raw[..end]).ok()?;
@@ -847,7 +907,10 @@ async fn serve_conn(link: Arc<Link>, host: Arc<dyn LinkHost>, mut sock: tokio::n
     }
     let body: Value = serde_json::from_slice(&raw[start..start + len]).unwrap_or(Value::Null);
     // Übers Netz nur Koppeln, Hallo und verschlüsselte Anfragen – nie ein Schlüssel im Klartext.
-    let resp = if matches!(path.as_str(), "/koppeln" | "/koppeln-anfrage" | "/hallo" | "/sicher") {
+    let resp = if path == "/brille" && method == "POST" && peer.is_loopback() {
+        // Die Brillen-App läuft auf demselben PC: nur von dort, nur mit Brillen-Schlüssel
+        link.brille(host.as_ref(), auth.as_deref(), &body).await
+    } else if matches!(path.as_str(), "/koppeln" | "/koppeln-anfrage" | "/hallo" | "/sicher") {
         link.handle_from(host.as_ref(), Some(peer), &method, &path, auth.as_deref(), &body).await
     } else {
         // Niemand Echtes fragt hier nach anderen Adressen: das sind Scanner oder Angreifer

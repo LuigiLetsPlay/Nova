@@ -17,7 +17,7 @@ die Texte im alten Programm (`strings nova.exe`: Werkzeug-Beschreibungen, Prompt
 ## Befehle, die die Oberfläche aufruft
 Prüfen: `python3 docs/befehle_pruefen.py` listet, was fehlt. Stand: alle 91 Befehle sind da.
 
-Bewusst nur mit ehrlicher Meldung: `brille_zugang` (Brillen-Brücke fehlt noch), `bruecke_einrichten` (nicht mehr nötig,
+Bewusst nur mit ehrlicher Meldung: `bruecke_einrichten` (nicht mehr nötig,
 das Cockpit läuft in Nova).
 
 ## Wo was liegt (neu gebaut)
@@ -43,7 +43,7 @@ gibt es eine ehrliche Meldung – nie erfundene Daten und nie „erledigt“, we
   geheim (Schwärzen von Passwörtern im Gedächtnis), Werkzeug-Vorauswahl für freie KIs
 - clipschnitt (TikTok-Schnitt nach „Clip das“), vorlage_laden, bericht/Lagebericht, claudechats
 - pcdoktor, Virenwächter-Extras, werkstatt, spielpilot
-- Brillen-Brücke und der /finanzen-Zugang im Handy-Link
+- der /finanzen-Zugang im Handy-Link
 - Android-App: Quellcode nach 0.27.x fehlt ebenfalls (nur APKs)
 
 ## Hände (0.61/0.62): so läuft ein Schritt
@@ -110,3 +110,17 @@ Seit 0.62:
 Nichts lief bisher auf echtem Windows oder gegen die echten Dienste (Twitch, open-meteo, adsb.lol, Fish Audio,
 aisstream, Google) – der Bau-Rechner erreicht sie nicht. Getestet sind: die Logik (Rust-Tests), der Windows-Build
 und die Oberfläche mit nachgestelltem Kern (keine Skriptfehler beim Start, lokale Befehle laufen).
+
+## 0.66: selbstständig wie OpenClaw, Notizbuch wie Obsidian
+- `tools/notizbuch.rs`: Markdown-Ordner (Einstellung `notizbuch_ordner`, sonst Dokumente\Nova-Notizbuch) als Obsidian-Tresor.
+  Werkzeuge notiz_schreiben / notiz_lesen (mit Rückverweisen) / notizen_suchen / tagebuch_eintragen. `Gedächtnis/*.md`
+  = Abschrift der Fakten (alle 10 Min., nur bei Änderung). `Nova/SEELE.md` geht per `context()` in jede Anfrage.
+  Befehl `notizbuch_oeffnen` (obsidian://open?path=…, sonst Explorer).
+- `src-tauri/herzschlag.rs`: alle `herzschlag_minuten` (Standard 30) `Nova/HERZSCHLAG.md` lesen; nur Zeilen mit „- “
+  zählen; leer = keine KI-Anfrage. Läuft über `Brain::hintergrund_auftrag`, Antwort NICHTS = still, sonst Hinweis.
+- `tools/skills.rs` `harmlos()`: Skripte ohne heikle Befehle (Löschen, Laden aus dem Netz, Registry, Prozesse beenden,
+  Systemordner …) werden ohne Klick aktiv; der Rest braucht weiter „Freigeben“ (oder `skills_auto_approve`).
+- `tools/openclaw.rs`: Werkzeug openclaw_auftrag (nur mit `openclaw_token`), POST `<openclaw_url>/v1/chat/completions`
+  model "openclaw", user "nova". Adresse nur localhost oder https. In HEIKEL.
+- Brillen-Brücke wieder da: `brille/` (MentraOS-App), Link `POST /brille` nur von 127.0.0.1 mit `brille.schluessel`
+  im Datenordner (`Link::brille`), `brille_zugang` gibt den Schlüssel.

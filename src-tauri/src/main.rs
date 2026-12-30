@@ -6,6 +6,7 @@ mod computer;
 mod desktop;
 mod finanz;
 mod hand;
+mod herzschlag;
 mod hintergrund;
 mod laufwerk;
 mod leerlauf;
@@ -387,6 +388,39 @@ impl AppState {
     fn settings(&self) -> Settings {
         self.settings.read().unwrap_or_else(|e| e.into_inner()).clone()
     }
+
+    /// Ordner des Notizbuchs (Obsidian-Tresor)
+    fn notizbuch_ordner(&self) -> PathBuf {
+        nova_core::tools::notizbuch::ordner_aus(&self.settings().extra_text("notizbuch_ordner"), &herzschlag::standard_ordner(&self.data_dir))
+    }
+}
+
+/// Öffnet das Notizbuch in Obsidian (falls installiert), sonst im Explorer.
+#[tauri::command]
+fn notizbuch_oeffnen(state: State<'_, AppState>) -> CmdResult<String> {
+    let ordner = state.notizbuch_ordner();
+    nova_core::tools::notizbuch::einrichten(&ordner).map_err(err)?;
+    let pfad = ordner.to_string_lossy().to_string();
+    let obsidian = format!("obsidian://open?path={}", urlencoding_einfach(&pfad));
+    if obsidian_installiert() && open::that(&obsidian).is_ok() {
+        return Ok(format!("In Obsidian geöffnet: {pfad}"));
+    }
+    open::that(&ordner).map_err(err)?;
+    Ok(format!("Ordner geöffnet: {pfad} (in Obsidian: „Ordner als Tresor öffnen“ und diesen Ordner wählen)"))
+}
+
+fn obsidian_installiert() -> bool {
+    std::env::var_os("LOCALAPPDATA").is_some_and(|d| PathBuf::from(d).join("Programs").join("Obsidian").join("Obsidian.exe").exists())
+        || std::env::var_os("APPDATA").is_some_and(|d| PathBuf::from(d).join("obsidian").exists())
+}
+
+fn urlencoding_einfach(s: &str) -> String {
+    s.bytes()
+        .map(|b| match b {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => (b as char).to_string(),
+            _ => format!("%{b:02X}"),
+        })
+        .collect()
 }
 
 type CmdResult<T> = Result<T, String>;
@@ -992,6 +1026,12 @@ fn main() {
                 emit: emit.clone(),
                 settings: settings.clone(),
             }))?;
+            // Notizbuch wie Obsidian (+ SEELE.md) und optional OpenClaw als zweite Hände
+            registry.register(Arc::new(nova_core::tools::notizbuch::NotizbuchPlugin {
+                settings: settings.clone(),
+                standard: herzschlag::standard_ordner(&data_dir),
+            }))?;
+            registry.register(Arc::new(nova_core::tools::openclaw::OpenClawPlugin { settings: settings.clone() }))?;
             let resolver_handle = app.handle().clone();
             let reload_handle = app.handle().clone();
             registry.register(Arc::new(SelfEditPlugin {
@@ -1238,6 +1278,7 @@ fn main() {
 
             start_scheduler(app.handle().clone());
             leerlauf::starte(app.handle().clone());
+            herzschlag::starte(app.handle().clone());
             schnell::protokoll("info", &stand::start_zeile(&app.state::<AppState>().settings(), &app.package_info().version.to_string()));
             start_handy_loop(app.handle().clone());
             Ok(())
@@ -1296,6 +1337,7 @@ fn main() {
             finanz::cockpit_oeffnen,
             finanz::bruecke_einrichten,
             finanz::brille_zugang,
+            notizbuch_oeffnen,
             finanz::freellm_starten,
             stream::twitch_verbinden,
             stream::twitch_pruefen,

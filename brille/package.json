@@ -1,0 +1,14 @@
+{
+  "name": "nova-brille",
+  "version": "0.66.0",
+  "private": true,
+  "description": "Nova auf Smart Glasses (MentraOS): hört über die Brille zu, fragt Nova am PC und zeigt die Antwort im Brillen-Display.",
+  "type": "module",
+  "scripts": {
+    "start": "bun run src/index.ts",
+    "dev": "bun --watch src/index.ts"
+  },
+  "dependencies": {
+    "@mentra/sdk": "2.1.29"
+  }
+}

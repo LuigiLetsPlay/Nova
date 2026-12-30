@@ -318,7 +318,7 @@ function liveSetup(v, anweisung) {
   const gen = { responseModalities: ["AUDIO"] };
   if (v.stimme) gen.speechConfig = { voiceConfig: { prebuiltVoiceConfig: { voiceName: LIVE_STIMME } }, ...(live.ohneSprache && v.model === LIVE_NEU ? {} : { languageCode: "de-DE" }) };
   const tools = [{ functionDeclarations: [
-    { name: "nova_auftrag", description: "Lässt Nova am PC etwas tun oder nachschauen (Karte, Wetter, Nachrichten, Gedächtnis, Programme …). Gibt das Ergebnis als Text zurück.",
+    { name: "nova_auftrag", description: "Lässt Nova am PC etwas tun oder nachschauen (Karte, Wetter, Nachrichten, Gedächtnis, Notizbuch und Tagebuch, Programme, große Aufgaben für OpenClaw …). Gibt das Ergebnis als Text zurück.",
       parameters: { type: "OBJECT", properties: { auftrag: { type: "STRING", description: "Sein Wunsch als ganzer Satz, z. B. „zeig mir das Wetter in Tokio“" } }, required: ["auftrag"] } },
     { name: "echtzeit_beenden", description: "Beendet den Echtzeit-Modus (er will aufhören).", parameters: { type: "OBJECT", properties: {} } },
   ] }];

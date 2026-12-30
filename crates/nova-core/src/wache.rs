@@ -633,7 +633,7 @@ pub const AUSSEN: [&str; 13] = [
 
 /// Werkzeuge, die etwas nach draußen schicken, Geld/Daten kosten oder den PC verändern. Sie sind gesperrt,
 /// solange ein verdächtiger Text im Gespräch ist oder die Sicherheitssperre an ist.
-pub const HEIKEL: [&str; 35] = [
+pub const HEIKEL: [&str; 36] = [
     "dateien_loeschen",
     "buchung_aendern",
     "lohn_eintragen",
@@ -669,6 +669,7 @@ pub const HEIKEL: [&str; 35] = [
     "verhalten_anpassen",
     "video_ausfuehren",
     "handy_verbinden",
+    "openclaw_auftrag",
 ];
 
 /// Steht eines der Geheimnisse im Text? (Schlüssel dürfen nie in einer Nachricht, Suche oder Eingabe landen.)

