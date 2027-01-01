@@ -263,7 +263,8 @@ impl Relay {
         }
         let answer = match req["art"].as_str().unwrap_or("frage") {
             "hallo" => {
-                json!({"typ": "da", "id": id, "pc": std::env::var("COMPUTERNAME").unwrap_or_default()})
+                // „kann“: was dieser PC versteht. Ohne „weck“ (Nova vor 0.67.4) schaltet die Brille das Zuhören nicht ein.
+                json!({"typ": "da", "id": id, "pc": std::env::var("COMPUTERNAME").unwrap_or_default(), "kann": ["weck"]})
             }
             _ => {
                 // Freihändig („Hey Nova“): Die Brille schickt jeden gehörten Satz. Der PC entscheidet, ob er gemeint

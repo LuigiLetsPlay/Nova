@@ -26,6 +26,10 @@ try { vorlesen = localStorage.getItem("nova-vorlesen") !== "0"; } catch {}
 let modus = "frei";
 let k = null;
 let pcDa = false;
+// Was Nova am PC versteht („weck“ = gehörte Sätze mit „Hey Nova“, ab 0.67.4)
+let pcKann = [];
+const ALT_HINWEIS = "Nova am PC ist zu alt für „Hey Nova“. Bitte Nova 0.67.4 installieren. Nach unten geht es zu den Tasten.";
+const pcZuAlt = () => pcDa && !pcKann.includes("weck");
 const offen = new Map(); // id → {resolve, timer}: Fragen, die auf Antwort warten
 
 // Freihändig: wach = Mikrofon hört zu; soll = er will es an haben (auch wenn die App kurz weg war)
@@ -195,8 +199,11 @@ async function nachricht(rohtext) {
   try { m = JSON.parse(klar); } catch { return; }
   if (m.typ === "da") {
     pcDa = true;
+    pcKann = Array.isArray(m.kann) ? m.kann : [];
     const e = offen.get(m.id);
     if (e) { clearTimeout(e.timer); offen.delete(m.id); e.resolve({ antwort: "" }); }
+    // Alter PC: Er würde mit gehörten Sätzen nichts anfangen können. Mikrofon aus lassen, Tasten gehen.
+    if (pcZuAlt() && modus === "frei") { verbindungsHinweis = false; zustand("schlaeft", "Nova ist da"); return schlafen(ALT_HINWEIS); }
     if (!offen.size && !frei.denkt && !frei.spricht) {
       zustand(ruhe(), "Nova ist da" + (m.pc ? ` (${m.pc})` : "") + " · tippen zum Fragen");
       if (verbindungsHinweis) { verbindungsHinweis = false; hinweis(frei.wach ? "" : START_HINWEIS); }
@@ -276,9 +283,12 @@ const ohr = new Ohr({
 });
 
 async function wachAuf() {
+  if (pcZuAlt()) { zustand("schlaeft"); return hinweis(ALT_HINWEIS); }
   frei.soll = true;
   try {
     await ohr.start();
+    // Inzwischen wieder ausgeschaltet (zweimal gekniffen) oder der PC hat sich als zu alt gemeldet
+    if (!frei.soll || pcZuAlt()) { ohr.stopp(); frei.wach = false; return; }
     ohr.taub = frei.denkt || frei.spricht;
     frei.wach = true;
     if (!frei.denkt && !frei.spricht) { zustand(pcDa || !verbindungsHinweis ? "ruhig" : "weg"); if (!verbindungsHinweis) hinweis(""); }
@@ -302,7 +312,8 @@ function schlafen(text = "") {
 
 /** Ein gehörter Satz: an den PC, der entscheidet, ob Nova gemeint ist. */
 async function satz(samples, rate) {
-  if (!frei.wach || frei.denkt || frei.spricht || !k) return;
+  // Ist der PC nicht da, geht nichts raus (spart den knappen Briefkasten)
+  if (!frei.wach || frei.denkt || frei.spricht || !k || !pcDa) return;
   const jetzt = Date.now();
   // Der kostenlose Briefkasten verträgt nur wenige Nachrichten: Wird um ihn herum viel geredet, ohne dass
   // Nova gemeint ist, legt er sich schlafen.
