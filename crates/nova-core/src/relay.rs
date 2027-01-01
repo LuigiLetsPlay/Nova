@@ -27,6 +27,15 @@ pub const DEFAULT_URL: &str = "https://ntfy.sh";
 pub const BRILLE_ROHR_URL: &str = "https://ppng.io";
 /// So lange wartet eine Antwort darauf, dass die Brillen-App sie abholt.
 const BRILLE_WARTE: Duration = Duration::from_secs(6);
+/// Discord auf der Brille: so oft sieht Nova nach Neuem, solange die Brillen-App offen ist.
+const DISCORD_TAKT: Duration = Duration::from_secs(15);
+/// Höchstens so oft sagt Nova Neues von Discord an (was dazwischen kommt, wird gesammelt).
+const DISCORD_PAUSE_MS: i64 = 90_000;
+/// So lange gilt nach „Soll ich Discord öffnen?“ ein „Ja“ als Antwort darauf
+/// (großzügig: Die Brille sagt die Frage erst an, wenn Nova gerade nichts anderes spricht).
+const DISCORD_FRAGE_MS: i64 = 45_000;
+/// Ohne Lebenszeichen der Brillen-App nach dieser Zeit gilt sie als zu (sie klopft alle 40 s an).
+const BRILLE_OFFEN_MS: i64 = 120_000;
 /// Ältere Anfragen werden ignoriert (gegen Wiederholung abgefangener Nachrichten).
 const MAX_AGE_SECS: i64 = 120;
 
@@ -107,6 +116,21 @@ pub struct Relay {
     brille_reihe: tokio::sync::Mutex<()>,
     /// Bis wann (ms) der nächste Satz ohne Anrede gilt, weil Nova gerade mit „Ja?“ aufgehorcht hat
     brille_wach_bis: std::sync::atomic::AtomicI64,
+    /// Wann (ms) die Brillen-App zuletzt etwas geschickt hat
+    brille_zuletzt: std::sync::atomic::AtomicI64,
+    /// Bis wann (ms) Novas Frage „Soll ich Discord öffnen?“ offen ist
+    brille_discord_frage_bis: std::sync::atomic::AtomicI64,
+    /// Zugang zu Discord (Novas Bot) für die Brille
+    discord: std::sync::RwLock<Arc<dyn crate::tools::discord::DiscordApi>>,
+}
+
+/// Was die Discord-Wache der Brille sich zwischen zwei Runden merkt.
+#[derive(Default)]
+pub struct DiscordStand {
+    wacht: crate::brille_discord::Wacht,
+    aktiv: bool,
+    wartend: Vec<crate::brille_discord::Neu>,
+    letzte_ansage: i64,
 }
 
 impl Relay {
@@ -142,7 +166,122 @@ impl Relay {
             brille_letzte: Mutex::new(String::new()),
             brille_reihe: tokio::sync::Mutex::new(()),
             brille_wach_bis: std::sync::atomic::AtomicI64::new(0),
+            brille_zuletzt: std::sync::atomic::AtomicI64::new(0),
+            brille_discord_frage_bis: std::sync::atomic::AtomicI64::new(0),
+            discord: std::sync::RwLock::new(Arc::new(crate::tools::discord::HttpDiscord::default())),
         })
+    }
+
+    /// Ein anderes Discord einsetzen (Tests).
+    pub fn set_discord(&self, api: Arc<dyn crate::tools::discord::DiscordApi>) {
+        *self.discord.write().unwrap_or_else(|e| e.into_inner()) = api;
+    }
+
+    fn discord_api(&self) -> Arc<dyn crate::tools::discord::DiscordApi> {
+        self.discord.read().unwrap_or_else(|e| e.into_inner()).clone()
+    }
+
+    /// Token von Novas Discord-Bot (leer = Discord nicht verbunden)
+    fn discord_token(&self) -> String {
+        self.link.settings.read().map(|s| s.discord_bot_token.trim().to_string()).unwrap_or_default()
+    }
+
+    /// Ansagen von Discord auf der Brille abgeschaltet? (Einstellung „brille_discord“ = „aus“)
+    fn discord_stumm(&self) -> bool {
+        self.link.settings.read().map(|s| s.extra_text("brille_discord") == "aus").unwrap_or(false)
+    }
+
+    /// Die Discord-Ansicht für die Brille, oder in Worten, warum es nicht geht.
+    async fn discord_ansicht(&self, id: &str) -> Value {
+        let token = self.discord_token();
+        if token.is_empty() {
+            return json!({"typ": "fehler", "id": id, "fehler": "Discord ist am PC noch nicht verbunden. In Nova am PC unter Einstellungen, Discord den Bot-Token eintragen."});
+        }
+        match crate::brille_discord::ansicht(self.discord_api().as_ref(), &token).await {
+            Ok(mut v) => {
+                v["typ"] = json!("discord");
+                v["id"] = json!(id);
+                v
+            }
+            Err(e) => json!({"typ": "fehler", "id": id, "fehler": e.0}),
+        }
+    }
+
+    /// Eine Runde der Discord-Wache für die Brille: Neues suchen und ansagen. → Pause bis zur nächsten Runde.
+    /// Nachgesehen wird nur, solange die Brillen-App offen ist.
+    pub async fn discord_runde(self: &Arc<Self>, st: &mut DiscordStand) -> Duration {
+        use std::sync::atomic::Ordering::SeqCst;
+        let jetzt = chrono::Utc::now().timestamp_millis();
+        let offen = jetzt - self.brille_zuletzt.load(SeqCst) < BRILLE_OFFEN_MS;
+        let (brille, token) = if offen { (self.brille_token(), self.discord_token()) } else { (String::new(), String::new()) };
+        if !offen || brille.is_empty() || token.is_empty() || self.discord_stumm() {
+            if st.aktiv {
+                st.wacht.vergessen();
+                st.wartend.clear();
+                st.aktiv = false;
+            }
+            return Duration::from_secs(3);
+        }
+        st.aktiv = true;
+        match st.wacht.neues(self.discord_api().as_ref(), &token).await {
+            Ok(neu) => st.wartend.extend(neu),
+            Err(e) => {
+                log::warn!("Discord für die Brille: {}", e.0);
+                return Duration::from_secs(60);
+            }
+        }
+        // Viel los: nicht endlos sammeln
+        if st.wartend.len() > 50 {
+            let ab = st.wartend.len() - 50;
+            st.wartend.drain(..ab);
+        }
+        if st.wartend.is_empty() || jetzt - st.letzte_ansage < DISCORD_PAUSE_MS {
+            return DISCORD_TAKT;
+        }
+        let kunde = self.brille_kunde.lock().unwrap_or_else(|e| e.into_inner()).clone();
+        if kunde.is_empty() {
+            return DISCORD_TAKT;
+        }
+        let (sag, kurz) = crate::brille_discord::ansage(&st.wartend);
+        let mut meldung = json!({"typ": "meldung", "id": format!("m{jetzt}"), "quelle": "discord", "text": sag, "kurz": kurz});
+        if let Some((ton, art)) = self.link.brille_ton(&sag).await {
+            meldung["ton"] = json!(ton);
+            meldung["ton_art"] = json!(art);
+        }
+        match self.send_to_glasses(&brille, &kunde, &meldung).await {
+            Ok(()) => {
+                st.wartend.clear();
+                st.letzte_ansage = jetzt;
+                self.brille_discord_frage_bis.store(chrono::Utc::now().timestamp_millis() + DISCORD_FRAGE_MS, SeqCst);
+            }
+            // Die Brille holt gerade nicht ab: beim nächsten Mal nochmal versuchen
+            Err(e) => log::warn!("Discord-Meldung an die Brille: {e}"),
+        }
+        DISCORD_TAKT
+    }
+
+    /// Ist das die Antwort auf „Soll ich Discord öffnen?“ oder die Bitte, Discord zu zeigen?
+    /// → die fertige Antwort an die Brille, sonst None (dann geht der Satz den normalen Weg).
+    async fn discord_bitte(&self, id: &str, text: &str, beginn: i64) -> Option<Value> {
+        use std::sync::atomic::Ordering::SeqCst;
+        if beginn < self.brille_discord_frage_bis.load(SeqCst) {
+            match crate::brille_discord::ja_nein(text) {
+                Some(true) => {
+                    self.brille_discord_frage_bis.store(0, SeqCst);
+                    return Some(self.discord_ansicht(id).await);
+                }
+                Some(false) => {
+                    self.brille_discord_frage_bis.store(0, SeqCst);
+                    return Some(json!({"typ": "antwort", "id": id, "antwort": "Okay."}));
+                }
+                None => {}
+            }
+        }
+        if crate::brille_discord::will_discord(text) {
+            self.brille_discord_frage_bis.store(0, SeqCst);
+            return Some(self.discord_ansicht(id).await);
+        }
+        None
     }
 
     fn token(&self) -> String {
@@ -378,11 +517,12 @@ impl Relay {
             return;
         }
         let von = von.as_str();
+        self.brille_zuletzt.store(chrono::Utc::now().timestamp_millis(), std::sync::atomic::Ordering::SeqCst);
         if !self.first_time(&format!("b:{id}")) {
             // Die Brille schickt eine Frage einmal nach, wenn die Bestätigung ausblieb: nochmal bestätigen,
             // nicht nochmal bearbeiten. Alles andere Doppelte ist verdächtig.
             if self.seen_age(&format!("b:{id}")).is_some_and(|s| s < 30) {
-                if req["art"] == "frage" && req["weck"] != true {
+                if (req["art"] == "frage" && req["weck"] != true) || req["art"] == "discord" {
                     let _ = self.send_to_glasses(token, von, &json!({"typ": "angekommen", "id": id})).await;
                 }
                 return;
@@ -401,7 +541,19 @@ impl Relay {
                 self.brille_umzug(&name(&req["vorher"]), von);
                 *self.brille_kunde.lock().unwrap_or_else(|e| e.into_inner()) = von.to_string();
                 // „kann“: was dieser PC versteht. Ohne „weck“ (Nova vor 0.67.4) schaltet die Brille das Zuhören nicht ein.
-                json!({"typ": "da", "id": id, "pc": std::env::var("COMPUTERNAME").unwrap_or_default(), "kann": ["weck", "rohr"]})
+                // „discord“ nur, wenn Novas Discord-Bot verbunden ist (dann zeigt die Brille den Knopf dafür).
+                let mut kann = vec!["weck", "rohr"];
+                if !self.discord_token().is_empty() {
+                    kann.push("discord");
+                }
+                json!({"typ": "da", "id": id, "pc": std::env::var("COMPUTERNAME").unwrap_or_default(), "kann": kann})
+            }
+            // Die Brille möchte Discord zeigen (Knopf, oder Kneifen nach Novas Ansage)
+            "discord" => {
+                self.brille_discord_frage_bis.store(0, std::sync::atomic::Ordering::SeqCst);
+                // Gleich Bescheid geben: Das Holen bei Discord kann ein paar Sekunden dauern
+                let _ = self.send_to_glasses(token, von, &json!({"typ": "angekommen", "id": id})).await;
+                self.discord_ansicht(&id).await
             }
             _ => {
                 // Freihändig („Hey Nova“): Die Brille schickt jeden gehörten Satz. Der PC entscheidet, ob er gemeint
@@ -427,6 +579,28 @@ impl Relay {
                             String::new()
                         }
                     };
+                    // Nova hat eben gefragt „Soll ich Discord öffnen?“: Dann ist „Ja“ die Antwort, auch ohne Anrede
+                    let gefragt = weck && beginn < self.brille_discord_frage_bis.load(std::sync::atomic::Ordering::SeqCst);
+                    if let (true, Some(ja)) = (gefragt, crate::brille_discord::ja_nein(&text)) {
+                        self.brille_discord_frage_bis.store(0, std::sync::atomic::Ordering::SeqCst);
+                        drop(reihe);
+                        // Erst zeigen, was Nova gehört hat: Das Holen bei Discord dauert einen Moment
+                        let _ = self.send_to_glasses(token, von, &json!({"typ": "gehoert", "id": id, "text": text})).await;
+                        let antwort = if ja {
+                            self.discord_ansicht(&id).await
+                        } else {
+                            let mut a = json!({"typ": "antwort", "id": id, "antwort": "Okay."});
+                            if let Some((ton, art)) = self.link.brille_ton("Okay.").await {
+                                a["ton"] = json!(ton);
+                                a["ton_art"] = json!(art);
+                            }
+                            a
+                        };
+                        if let Err(e) = self.send_to_glasses(token, von, &antwort).await {
+                            log::warn!("Brille Discord: {e}");
+                        }
+                        return;
+                    }
                     if weck && !text.is_empty() {
                         use std::sync::atomic::Ordering::SeqCst;
                         let letzte = self.brille_letzte.lock().unwrap_or_else(|e| e.into_inner()).clone();
@@ -465,6 +639,15 @@ impl Relay {
                     let _ = self.send_to_glasses(token, von, &json!({"typ": "gehoert", "id": id, "text": text})).await;
                 }
                 let bild = req["bild"].as_str().filter(|b| !b.is_empty());
+                // „Öffne Discord“ (oder getippt „Ja“ auf Novas Frage): Das zeigt die Brille selbst, ohne Umweg über Nova
+                if bild.is_none() {
+                    if let Some(antwort) = self.discord_bitte(&id, &text, chrono::Utc::now().timestamp_millis()).await {
+                        if let Err(e) = self.send_to_glasses(token, von, &antwort).await {
+                            log::warn!("Brille Discord: {e}");
+                        }
+                        return;
+                    }
+                }
                 // Freihändig „Was siehst du?“: Die Brille soll erst ein Foto machen und damit nochmal fragen
                 if weck && bild.is_none() && crate::brille::will_sehen(&text) {
                     let _ = self.send_to_glasses(token, von, &json!({"typ": "foto", "id": id, "text": text})).await;
@@ -521,6 +704,19 @@ impl Relay {
     /// Holt dauerhaft ab, was die Brillen-Web-App (Meta Ray-Ban Display) durch das Rohr schickt.
     /// Die Anfrage bleibt offen, bis die Brille etwas sendet; danach gleich die nächste.
     pub async fn run_brille(self: Arc<Self>, host: Arc<dyn LinkHost>) {
+        // Nebenher: Neues von Discord ansagen, solange die Brillen-App offen ist
+        // (in den Tests wird `discord_runde` von Hand aufgerufen)
+        let wache = self.clone();
+        #[cfg(not(test))]
+        tokio::spawn(async move {
+            let mut stand = DiscordStand::default();
+            loop {
+                let pause = wache.discord_runde(&mut stand).await;
+                tokio::time::sleep(pause).await;
+            }
+        });
+        #[cfg(test)]
+        drop(wache);
         let mut pause = 1;
         let mut besetzt = 0;
         loop {
@@ -1072,6 +1268,135 @@ mod tests {
         assert_ne!(neu, url);
     }
 
+    /// Discord auf der Brille: Nova sagt Neues an, „Ja“ öffnet die Ansicht, „Öffne Discord“ und der Knopf auch.
+    #[tokio::test]
+    async fn brille_discord() {
+        let _serial = crate::link::tests::SERIAL.lock().await;
+        use crate::brille_discord::tests::Falsch;
+        use crate::db::Db;
+        use crate::handy::Device;
+        use crate::memory::Memory;
+        use crate::settings::Settings;
+        use async_trait::async_trait;
+        use base64::Engine;
+        use std::sync::atomic::Ordering::SeqCst;
+        use std::sync::RwLock;
+        struct Host;
+        #[async_trait]
+        impl LinkHost for Host {
+            fn location(&self) -> Device {
+                Device::Pc
+            }
+            fn since(&self) -> i64 {
+                0
+            }
+            async fn switch(&self, _: Device) -> String {
+                String::new()
+            }
+            async fn ask(&self, t: &str) -> String {
+                format!("ECHO {}", t.lines().last().unwrap_or(""))
+            }
+            fn tool_definitions(&self) -> Vec<Value> {
+                vec![]
+            }
+            async fn tool(&self, _: &str, _: &Value) -> (String, bool) {
+                (String::new(), false)
+            }
+            fn calendar(&self, _: i64) -> Value {
+                json!([])
+            }
+        }
+        *crate::link::tests::BRILLE_TEST_TEXTE.lock().unwrap() = Some(["Ja.", "Nein."].iter().map(|t| t.to_string()).collect());
+        *crate::link::tests::BRILLE_TEST_TON.lock().unwrap() = Some(("/w==".into(), "ulaw16".into()));
+        let rohr = fake_rohr().await;
+        let dir = tempfile::tempdir().unwrap();
+        let settings = Arc::new(RwLock::new(Settings { discord_bot_token: "bot".into(), ..Default::default() }));
+        let link = Arc::new(Link::new(settings.clone(), dir.path().join("s.json"), Memory::new(Db::in_memory().unwrap())));
+        let token = link.brille_web_schluessel(false).unwrap();
+        let relay = Relay::mit_rohr("http://127.0.0.1:9", &rohr, link.clone());
+        let discord = Arc::new(Falsch::default());
+        relay.set_discord(discord.clone());
+        tokio::spawn(relay.clone().run_brille(Arc::new(Host)));
+        let b = Brille::neu(&rohr, &token, "brille1");
+        let now = chrono::Utc::now().timestamp();
+        let mut stand = DiscordStand::default();
+        discord.schreibe(100, "Max", "alt", false);
+        // Die Brillen-App ist zu: Es wird gar nicht bei Discord nachgesehen
+        relay.discord_runde(&mut stand).await;
+        assert!(discord.abrufe.lock().unwrap().is_empty());
+        b.send(json!({"id": "h1", "zeit": now, "art": "hallo"})).await;
+        let da = b.next().await;
+        assert!(da["kann"].as_array().unwrap().contains(&json!("discord")), "{da}");
+        // Erste Runde: nur den Stand merken, nichts Altes ansagen
+        assert_eq!(relay.discord_runde(&mut stand).await, DISCORD_TAKT);
+        assert_eq!(relay.brille_discord_frage_bis.load(SeqCst), 0);
+        // Jemand schreibt: Nova sagt es an, mit Stimme
+        discord.schreibe(101, "Max", "Kommst du heute?", false);
+        let (_, m) = tokio::join!(relay.discord_runde(&mut stand), b.next());
+        assert_eq!((m["typ"].as_str(), m["quelle"].as_str()), (Some("meldung"), Some("discord")));
+        assert_eq!(m["text"], "Max hat auf Discord geschrieben. Soll ich Discord öffnen?");
+        assert_eq!(m["kurz"], "Max · #allgemein");
+        assert_eq!((m["ton"].as_str(), m["ton_art"].as_str()), (Some("/w=="), Some("ulaw16")));
+        // „Ja.“ ohne Anrede gilt jetzt als Antwort: Die Brille bekommt die Nachrichten
+        let ulaw = base64::engine::general_purpose::STANDARD.encode(vec![0xffu8; 2000]);
+        b.send(json!({"id": "w1", "zeit": now, "art": "frage", "weck": true, "ton": true, "ulaw": ulaw})).await;
+        let m = b.next().await;
+        assert_eq!((m["typ"].as_str(), m["text"].as_str()), (Some("gehoert"), Some("Ja.")));
+        let m = b.next().await;
+        assert_eq!((m["typ"].as_str(), m["id"].as_str()), (Some("discord"), Some("w1")));
+        let k = &m["kanaele"][0];
+        assert_eq!((k["server"].as_str(), k["name"].as_str()), (Some("Mein Server"), Some("allgemein")));
+        assert_eq!(k["nachrichten"][1]["text"], "Kommst du heute?");
+        assert_eq!(k["nachrichten"][1]["wer"], "Max");
+        assert_eq!(relay.brille_discord_frage_bis.load(SeqCst), 0, "die Frage ist beantwortet");
+        // Gleich danach schreibt noch jemand: gesammelt, aber nicht schon wieder angesagt
+        discord.schreibe(102, "Lena", "Ich auch", false);
+        relay.discord_runde(&mut stand).await;
+        assert_eq!(stand.wartend.len(), 1);
+        // „Öffne Discord“ getippt oder diktiert, und der Knopf in der Brille
+        b.send(json!({"id": "f1", "zeit": now, "art": "frage", "text": "Öffne Discord"})).await;
+        assert_eq!(b.next().await["typ"], "angekommen");
+        let m = b.next().await;
+        assert_eq!((m["typ"].as_str(), m["kanaele"][0]["nachrichten"][2]["text"].as_str()), (Some("discord"), Some("Ich auch")));
+        b.send(json!({"id": "d1", "zeit": now, "art": "discord"})).await;
+        assert_eq!(b.next().await["typ"], "angekommen");
+        assert_eq!(b.next().await["typ"], "discord");
+        // „Nein“ auf die Frage: Nova lässt es
+        relay.brille_discord_frage_bis.store(chrono::Utc::now().timestamp_millis() + 30_000, SeqCst);
+        b.send(json!({"id": "f2", "zeit": now, "art": "frage", "text": "Nein, später"})).await;
+        assert_eq!(b.next().await["typ"], "angekommen");
+        let m = b.next().await;
+        assert_eq!((m["typ"].as_str(), m["antwort"].as_str()), (Some("antwort"), Some("Okay.")));
+        // Dasselbe gesprochen: „Nein.“ ohne Anrede, Nova sagt „Okay.“ mit seiner Stimme
+        relay.brille_discord_frage_bis.store(chrono::Utc::now().timestamp_millis() + 30_000, SeqCst);
+        b.send(json!({"id": "w2", "zeit": now, "art": "frage", "weck": true, "ton": true, "ulaw": ulaw})).await;
+        assert_eq!(b.next().await["text"], "Nein.");
+        let m = b.next().await;
+        assert_eq!((m["typ"].as_str(), m["antwort"].as_str(), m["ton"].as_str()), (Some("antwort"), Some("Okay."), Some("/w==")));
+        assert_eq!(relay.brille_discord_frage_bis.load(SeqCst), 0);
+        // Ohne offene Frage ist „Ja“ eine ganz normale Eingabe für Nova
+        b.send(json!({"id": "f3", "zeit": now, "art": "frage", "text": "Ja"})).await;
+        assert_eq!(b.next().await["typ"], "angekommen");
+        assert_eq!(b.next().await["antwort"], "ECHO Ja");
+        // Ansagen abgeschaltet: Es wird nicht mehr nachgesehen
+        settings.write().unwrap().extra.insert("brille_discord".into(), json!("aus"));
+        let vorher = discord.abrufe.lock().unwrap().len();
+        relay.discord_runde(&mut stand).await;
+        assert_eq!(discord.abrufe.lock().unwrap().len(), vorher);
+        assert!(stand.wartend.is_empty());
+        // Discord am PC nicht verbunden: ehrlich sagen, und die Brille zeigt den Knopf nicht
+        settings.write().unwrap().discord_bot_token = String::new();
+        b.send(json!({"id": "d2", "zeit": now, "art": "discord"})).await;
+        assert_eq!(b.next().await["typ"], "angekommen");
+        let m = b.next().await;
+        assert_eq!(m["typ"], "fehler");
+        assert!(m["fehler"].as_str().unwrap().contains("noch nicht verbunden"), "{m}");
+        b.send(json!({"id": "h2", "zeit": now, "art": "hallo"})).await;
+        assert!(!b.next().await["kann"].as_array().unwrap().contains(&json!("discord")));
+        *crate::link::tests::BRILLE_TEST_TEXTE.lock().unwrap() = None;
+        *crate::link::tests::BRILLE_TEST_TON.lock().unwrap() = None;
+    }
+
     /// Freihändig auf der Brille: nur Sätze mit „Hey Nova“ (oder direkt nach einer Antwort) werden beantwortet.
     #[tokio::test]
     async fn brille_freihand() {
@@ -1229,7 +1554,37 @@ mod tests {
             Memory::new(Db::in_memory().unwrap()),
         ));
         std::fs::write(dir.join("link.txt"), link.brille_web_link(false).unwrap()).unwrap();
-        let relay = Relay::mit_rohr("http://127.0.0.1:9", &rohr, link);
+        let relay = Relay::mit_rohr("http://127.0.0.1:9", &rohr, link.clone());
+        // Discord zum Anfassen: $NOVA_BRILLE_DISCORD = nach so vielen Sekunden schreibt dort jemand etwas Neues
+        if let Some(nach) = std::env::var("NOVA_BRILLE_DISCORD").ok().and_then(|s| s.parse::<u64>().ok()) {
+            use crate::brille_discord::tests::Falsch;
+            link.settings.write().unwrap().discord_bot_token = "bot".into();
+            let d = Arc::new(Falsch::default());
+            d.schreibe(100, "Lena", "Hat jemand den Clip von gestern?", false);
+            d.schreibe(101, "Max", "Ja, liegt im Kanal clips", false);
+            d.schreibe(102, "Lena", "Danke dir <@77>!", false);
+            if std::env::var("NOVA_BRILLE_DISCORD_VIEL").is_ok() {
+                for i in 0..6u64 {
+                    d.schreibe(92 + i, "Tom", "Das ist eine längere Nachricht, damit die Liste nicht mehr auf einmal ins Display der Brille passt.", false);
+                }
+            }
+            d.schreibe_in("13", 90, "Max", "Der Sprung über die Brücke, 40 Sekunden", false);
+            d.schreibe_in("13", 91, "Tom", "Stark. Den schneide ich heute Abend.", false);
+            relay.set_discord(d.clone());
+            let (wache, schreiber) = (relay.clone(), d.clone());
+            tokio::spawn(async move {
+                let mut stand = DiscordStand::default();
+                loop {
+                    let pause = wache.discord_runde(&mut stand).await;
+                    tokio::time::sleep(pause.min(Duration::from_secs(2))).await;
+                }
+            });
+            tokio::spawn(async move {
+                tokio::time::sleep(Duration::from_secs(nach)).await;
+                schreiber.schreibe(103, "Max", "Kommst du heute Abend zum Zocken? Wir starten um neun.", false);
+                eprintln!("Discord: Max hat geschrieben");
+            });
+        }
         let sekunden = std::env::var("NOVA_BRILLE_SEKUNDEN").ok().and_then(|s| s.parse().ok()).unwrap_or(90);
         let _ =
             tokio::time::timeout(Duration::from_secs(sekunden), relay.run_brille(Arc::new(Host))).await;
