@@ -4602,6 +4602,14 @@ function knopfOk(b, text) {
   if (a) a.onclick = () => copy(false);
   const b = document.getElementById("brille-web-neu");
   if (b) b.onclick = () => { if (confirm("Neuen Brillen-Link machen? Der alte geht dann nicht mehr.")) copy(true); };
+  // Dieselbe Seite im Browser am PC: zeigt, was die Brille zeigt (ohne die Brille aufzusetzen)
+  const v = document.getElementById("brille-web-vorschau");
+  if (v) v.onclick = async () => {
+    try {
+      await invoke("open_url", { url: await invoke("brille_web_link", { neu: false }) });
+      toast("Vorschau geöffnet: So sieht Nova in der Brille aus.", 5000);
+    } catch (e) { toast(`Vorschau: ${e}`, 6000); }
+  };
 }
 
 // Brillen-Schlüssel (MentraOS-Brücke) in die Zwischenablage – als Zeile für die .env der Brillen-App

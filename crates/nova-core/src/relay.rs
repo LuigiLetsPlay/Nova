@@ -55,6 +55,8 @@ pub fn brille_keys(token: &str) -> Keys {
 }
 
 /// Längere Antworten passen nicht ins Brillen-Display (und ntfy macht ab 4 KB einen Anhang daraus).
+/// So lange nach Novas „Ja?“ gilt der nächste Satz von der Brille ohne Anrede.
+const BRILLE_WACH_MS: i64 = 14_000;
 const BRILLE_MAX_ANTWORT: usize = 1500;
 
 #[derive(Clone, Copy, PartialEq)]
@@ -89,6 +91,12 @@ pub struct Relay {
     /// Verbindung zum Briefkasten steht
     pub connected: AtomicBool,
     seen: Mutex<VecDeque<String>>,
+    /// Novas letzte Antwort an die Brille (für „redet er noch mit mir?“ direkt danach)
+    brille_letzte: Mutex<String>,
+    /// Gehörte Sätze der Brille der Reihe nach verstehen („Hey Nova“ vor der Bitte, die gleich danach kommt)
+    brille_reihe: tokio::sync::Mutex<()>,
+    /// Bis wann (ms) der nächste Satz ohne Anrede gilt, weil Nova gerade mit „Ja?“ aufgehorcht hat
+    brille_wach_bis: std::sync::atomic::AtomicI64,
 }
 
 impl Relay {
@@ -99,6 +107,9 @@ impl Relay {
             link,
             connected: AtomicBool::new(false),
             seen: Mutex::new(VecDeque::new()),
+            brille_letzte: Mutex::new(String::new()),
+            brille_reihe: tokio::sync::Mutex::new(()),
+            brille_wach_bis: std::sync::atomic::AtomicI64::new(0),
         })
     }
 
@@ -255,27 +266,74 @@ impl Relay {
                 json!({"typ": "da", "id": id, "pc": std::env::var("COMPUTERNAME").unwrap_or_default()})
             }
             _ => {
-                // Sofort Bescheid geben, dass der PC die Frage hat – die Brille zeigt dann „denkt …“
-                let _ = self.send_to_glasses(token, &json!({"typ": "angekommen", "id": id})).await;
+                // Freihändig („Hey Nova“): Die Brille schickt jeden gehörten Satz. Der PC entscheidet, ob er gemeint
+                // ist, und bleibt sonst still (jede Nachricht kostet vom knappen Briefkasten-Kontingent).
+                let weck = req["weck"] == true;
+                if !weck {
+                    // Sofort Bescheid geben, dass der PC die Frage hat – die Brille zeigt dann „denkt …“
+                    let _ = self.send_to_glasses(token, &json!({"typ": "angekommen", "id": id})).await;
+                }
                 let mut text = req["text"].as_str().unwrap_or("").to_string();
                 // Gesprochen (Brillen-Mikrofon): erst verstehen, dann zeigen, was Nova gehört hat
-                if let Some(wav) = req["wav"].as_str().filter(|w| !w.is_empty()) {
-                    match self.link.brille_hoeren(wav).await {
-                        Ok(t) if !t.is_empty() => {
-                            text = t;
-                            let _ = self.send_to_glasses(token, &json!({"typ": "gehoert", "id": id, "text": text})).await;
+                let ulaw = req["ulaw"].as_str().filter(|w| !w.is_empty());
+                if let Some(audio) = ulaw.or(req["wav"].as_str().filter(|w| !w.is_empty())) {
+                    // Wann hat er angefangen zu reden? (µ-law: 16 000 Bytes je Sekunde, base64 = 4 Zeichen je 3 Bytes)
+                    let dauer_ms = if ulaw.is_some() { audio.len() as i64 * 3 / 4 / 16 } else { 0 };
+                    let beginn = chrono::Utc::now().timestamp_millis() - dauer_ms;
+                    // Der Reihe nach: Die Bitte direkt nach „Hey Nova“ darf nicht vor dem „Hey Nova“ entschieden werden
+                    let reihe = if weck { Some(self.brille_reihe.lock().await) } else { None };
+                    text = match self.link.brille_hoeren(audio, ulaw.is_some()).await {
+                        Ok(t) => t,
+                        Err(e) => {
+                            log::warn!("Brille hören: {e}");
+                            String::new()
                         }
-                        Ok(_) => text.clear(),
-                        Err(e) => log::warn!("Brille hören: {e}"),
+                    };
+                    if weck && !text.is_empty() {
+                        use std::sync::atomic::Ordering::SeqCst;
+                        let letzte = self.brille_letzte.lock().unwrap_or_else(|e| e.into_inner()).clone();
+                        // Nova hat eben „Ja?“ gesagt: Dieser Satz ist die Bitte, auch wenn die Brille das „Ja?“
+                        // beim Abschicken noch nicht hatte.
+                        let wach = beginn < self.brille_wach_bis.load(SeqCst);
+                        let bitte = match self.link.brille_angesprochen(&text, false, &letzte).await {
+                            Some(b) => Some(b),
+                            None if wach => Some(text.clone()),
+                            // Direkt nach einer Antwort: Redet er noch mit Nova?
+                            None if req["folge"] == true => self.link.brille_angesprochen(&text, true, &letzte).await,
+                            None => None,
+                        };
+                        match bitte {
+                            None => return,
+                            // Nur „Hey Nova“: Nova horcht auf, die Bitte kommt im nächsten Satz
+                            Some(bitte) if bitte.is_empty() => {
+                                self.brille_wach_bis.store(chrono::Utc::now().timestamp_millis() + BRILLE_WACH_MS, SeqCst);
+                                let _ = self.send_to_glasses(token, &json!({"typ": "ja", "id": id})).await;
+                                return;
+                            }
+                            Some(bitte) => {
+                                self.brille_wach_bis.store(0, SeqCst);
+                                text = bitte;
+                            }
+                        }
                     }
+                    drop(reihe);
                     if text.is_empty() {
-                        let nicht = json!({"typ": "fehler", "id": id, "fehler": "Ich habe dich nicht verstanden. Nochmal?"});
-                        let _ = self.send_to_glasses(token, &nicht).await;
+                        if !weck {
+                            let nicht = json!({"typ": "fehler", "id": id, "fehler": "Ich habe dich nicht verstanden. Nochmal?"});
+                            let _ = self.send_to_glasses(token, &nicht).await;
+                        }
                         return;
                     }
+                    let _ = self.send_to_glasses(token, &json!({"typ": "gehoert", "id": id, "text": text})).await;
+                }
+                let bild = req["bild"].as_str().filter(|b| !b.is_empty());
+                // Freihändig „Was siehst du?“: Die Brille soll erst ein Foto machen und damit nochmal fragen
+                if weck && bild.is_none() && crate::brille::will_sehen(&text) {
+                    let _ = self.send_to_glasses(token, &json!({"typ": "foto", "id": id, "text": text})).await;
+                    return;
                 }
                 // Mit Foto (Brillen-Kamera): eine freie KI, die sehen kann; sonst Nova selbst
-                let ergebnis = match req["bild"].as_str().filter(|b| !b.is_empty()) {
+                let ergebnis = match bild {
                     Some(bild) => self.link.brille_sehen(bild, &text).await,
                     None => self.link.brille_frage(host.as_ref(), &text).await,
                 };
@@ -285,7 +343,16 @@ impl Relay {
                         if a.chars().count() > BRILLE_MAX_ANTWORT {
                             a = a.chars().take(BRILLE_MAX_ANTWORT).collect::<String>() + " …";
                         }
-                        json!({"typ": "antwort", "id": id, "antwort": a})
+                        *self.brille_letzte.lock().unwrap_or_else(|e| e.into_inner()) = a.clone();
+                        let mut antwort = json!({"typ": "antwort", "id": id, "antwort": a});
+                        // Mit Novas eigener Stimme, wenn die Brille das möchte (sonst liest sie selbst vor)
+                        if req["ton"] == true {
+                            if let Some((ton, art)) = self.link.brille_ton(&a).await {
+                                antwort["ton"] = json!(ton);
+                                antwort["ton_art"] = json!(art);
+                            }
+                        }
+                        antwort
                     }
                     Err(e) => json!({"typ": "fehler", "id": id, "fehler": e}),
                 }
@@ -293,6 +360,18 @@ impl Relay {
         };
         if let Err(e) = self.send_to_glasses(token, &answer).await {
             log::warn!("Brille Antwort: {e}");
+            // Mit Stimme zu groß für den Briefkasten (oder sein Tageslimit für Anhänge ist voll)?
+            // Dann wenigstens den Text schicken, die Brille liest ihn selbst vor.
+            if answer.get("ton").is_some() {
+                let mut ohne = answer.clone();
+                if let Some(o) = ohne.as_object_mut() {
+                    o.remove("ton");
+                    o.remove("ton_art");
+                }
+                if let Err(e) = self.send_to_glasses(token, &ohne).await {
+                    log::warn!("Brille Antwort ohne Ton: {e}");
+                }
+            }
         }
     }
 
@@ -672,6 +751,110 @@ mod tests {
         assert_ne!(neu, url);
     }
 
+    /// Freihändig auf der Brille: nur Sätze mit „Hey Nova“ (oder direkt nach einer Antwort) werden beantwortet.
+    #[tokio::test]
+    async fn brille_freihand() {
+        let _serial = crate::link::tests::SERIAL.lock().await;
+        use crate::db::Db;
+        use crate::handy::Device;
+        use crate::memory::Memory;
+        use crate::settings::Settings;
+        use async_trait::async_trait;
+        use base64::Engine;
+        use std::sync::RwLock;
+        struct Host;
+        #[async_trait]
+        impl LinkHost for Host {
+            fn location(&self) -> Device {
+                Device::Pc
+            }
+            fn since(&self) -> i64 {
+                0
+            }
+            async fn switch(&self, _: Device) -> String {
+                String::new()
+            }
+            async fn ask(&self, t: &str) -> String {
+                format!("ECHO {}", t.lines().last().unwrap_or(""))
+            }
+            fn tool_definitions(&self) -> Vec<Value> {
+                vec![]
+            }
+            async fn tool(&self, _: &str, _: &Value) -> (String, bool) {
+                (String::new(), false)
+            }
+            fn calendar(&self, _: i64) -> Value {
+                json!([])
+            }
+        }
+        let texte = ["Das Wetter ist schön heute.", "Hey Nova", "Wie spät ist es?", "Ich gehe jetzt einkaufen.", "Nova, was siehst du?"];
+        *crate::link::tests::BRILLE_TEST_TEXTE.lock().unwrap() = Some(texte.iter().map(|t| t.to_string()).collect());
+        *crate::link::tests::BRILLE_TEST_TON.lock().unwrap() = Some(("/w==".into(), "ulaw16".into()));
+        let base = fake_ntfy().await;
+        let dir = tempfile::tempdir().unwrap();
+        let link = Arc::new(Link::new(Arc::new(RwLock::new(Settings::default())), dir.path().join("s.json"), Memory::new(Db::in_memory().unwrap())));
+        let token = link.brille_web_schluessel(false).unwrap();
+        let relay = Relay::new(&base, link.clone());
+        tokio::spawn(relay.clone().run_brille(Arc::new(Host)));
+        let k = brille_keys(&token);
+        let client = reqwest::Client::new();
+        let mut sub = client.get(format!("{base}/{}/json", k.handy_topic)).send().await.unwrap();
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        let send = |req: Value| {
+            let c = client.clone();
+            let (b, t, key) = (base.clone(), k.pc_topic.clone(), k.key);
+            async move { c.post(format!("{b}/{t}")).body(seal(&key, req.to_string().as_bytes())).send().await.unwrap() }
+        };
+        async fn next(sub: &mut reqwest::Response, buf: &mut Vec<u8>, key: &[u8; 32]) -> Value {
+            loop {
+                if let Some(pos) = buf.iter().position(|b| *b == b'\n') {
+                    let line: Vec<u8> = buf.drain(..=pos).collect();
+                    let m: Value = serde_json::from_slice(&line).unwrap();
+                    if m["event"] == "message" {
+                        return serde_json::from_slice::<Value>(&open(key, m["message"].as_str().unwrap()).unwrap()).unwrap();
+                    }
+                    continue;
+                }
+                let chunk = tokio::time::timeout(Duration::from_secs(5), sub.chunk()).await.unwrap().unwrap().unwrap();
+                buf.extend_from_slice(&chunk);
+            }
+        }
+        let now = chrono::Utc::now().timestamp();
+        let ulaw = base64::engine::general_purpose::STANDARD.encode(vec![0xffu8; 2000]);
+        let mut buf = vec![];
+        // 1. Jemand redet, aber nicht mit Nova: keine Antwort. 2. „Hey Nova“: Nova horcht auf.
+        send(json!({"id": "w1", "zeit": now, "art": "frage", "weck": true, "ton": true, "ulaw": ulaw})).await;
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        send(json!({"id": "w2", "zeit": now, "art": "frage", "weck": true, "ton": true, "ulaw": ulaw})).await;
+        // 3. Gleich danach die Frage ohne „Hey Nova“, noch bevor die Brille das „Ja?“ hat (darum ohne „folge“):
+        //    verstanden, beantwortet, mit Ton
+        tokio::time::sleep(Duration::from_millis(60)).await;
+        send(json!({"id": "w3", "zeit": now, "art": "frage", "weck": true, "ton": true, "ulaw": ulaw})).await;
+        let m = next(&mut sub, &mut buf, &k.key).await;
+        assert_eq!((m["typ"].as_str(), m["id"].as_str()), (Some("ja"), Some("w2")));
+        let m = next(&mut sub, &mut buf, &k.key).await;
+        assert_eq!((m["typ"].as_str(), m["text"].as_str()), (Some("gehoert"), Some("Wie spät ist es?")));
+        let m = next(&mut sub, &mut buf, &k.key).await;
+        assert_eq!((m["typ"].as_str(), m["antwort"].as_str()), (Some("antwort"), Some("ECHO Wie spät ist es?")));
+        assert_eq!((m["ton"].as_str(), m["ton_art"].as_str()), (Some("/w=="), Some("ulaw16")));
+        // 4. Danach redet er mit jemand anderem: Das „Ja?“ ist verbraucht, Nova bleibt still
+        send(json!({"id": "w3b", "zeit": now, "art": "frage", "weck": true, "ton": true, "ulaw": ulaw})).await;
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        // 5. „Was siehst du?“: Die Brille soll ein Foto machen
+        send(json!({"id": "w4", "zeit": now, "art": "frage", "weck": true, "ton": true, "ulaw": ulaw})).await;
+        assert_eq!(next(&mut sub, &mut buf, &k.key).await["typ"], "gehoert");
+        let m = next(&mut sub, &mut buf, &k.key).await;
+        assert_eq!((m["typ"].as_str(), m["text"].as_str()), (Some("foto"), Some("was siehst du?")));
+        // 6. Mit Foto: ohne Schlüssel für eine sehende KI kommt ein klarer Fehler zurück
+        send(json!({"id": "w5", "zeit": now, "art": "frage", "text": "was siehst du?", "bild": "AAAA", "ton": true})).await;
+        assert_eq!(next(&mut sub, &mut buf, &k.key).await["typ"], "angekommen");
+        let m = next(&mut sub, &mut buf, &k.key).await;
+        assert_eq!(m["typ"], "fehler");
+        assert!(m["fehler"].as_str().unwrap().contains("Schlüssel"), "{m}");
+        *crate::link::tests::BRILLE_TEST_TEXTE.lock().unwrap() = None;
+        *crate::link::tests::BRILLE_TEST_TON.lock().unwrap() = None;
+    }
+
     /// Für den Browser-Test der Web-App: `NOVA_BRILLE_NTFY=http://127.0.0.1:8099 NOVA_BRILLE_DATA=/tmp/x cargo test -p nova-core brille_live -- --ignored`
     /// Läuft 90 s, antwortet mit „ECHO …“ und schreibt den Brillen-Link nach $NOVA_BRILLE_DATA/link.txt.
     #[tokio::test]
@@ -697,7 +880,8 @@ mod tests {
             }
             async fn ask(&self, t: &str) -> String {
                 tokio::time::sleep(Duration::from_millis(800)).await;
-                format!("ECHO {}", t.lines().last().unwrap_or(""))
+                // Für Vorschaubilder: feste Antwort statt Echo
+                std::env::var("NOVA_BRILLE_ANTWORT").unwrap_or_else(|_| format!("ECHO {}", t.lines().last().unwrap_or("")))
             }
             fn tool_definitions(&self) -> Vec<Value> {
                 vec![]
@@ -715,6 +899,15 @@ mod tests {
         ) else {
             return;
         };
+        // Was die „Spracherkennung“ der Reihe nach versteht (mit | getrennt) und welcher Ton zurückkommt (WAV-Datei)
+        if let Ok(t) = std::env::var("NOVA_BRILLE_TEXTE") {
+            *crate::link::tests::BRILLE_TEST_TEXTE.lock().unwrap() = Some(t.split('|').map(String::from).collect());
+        }
+        if let Ok(datei) = std::env::var("NOVA_BRILLE_TON") {
+            use base64::Engine;
+            let ulaw = crate::brille::ulaw_from_wav(&std::fs::read(datei).unwrap()).unwrap();
+            *crate::link::tests::BRILLE_TEST_TON.lock().unwrap() = Some((base64::engine::general_purpose::STANDARD.encode(ulaw), "ulaw16".into()));
+        }
         let dir = std::path::PathBuf::from(dir);
         let link = Arc::new(Link::new(
             Arc::new(RwLock::new(Settings::default())),

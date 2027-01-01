@@ -11,4 +11,17 @@ assert.equal(await open((await schluessel("anders")).key, s), null);
 // Fest versiegelt (dieselben Werte prüft relay.rs im Test brille_same_as_web)
 assert.equal(await open(k.key, "AAECAwQFBgcICQoLFy8gyv7ryANMV5ztKWo0ahCHNzs="), "Nova");
 assert.equal(await open(k.key, "25WenHReKeNp7b6ksCAt+reVbvAL6aok8iQPurNQYS8="), "Nova");
+// µ-law: dieselben festen Werte wie in brille.rs (Test ulaw_hin_und_zurueck)
+const { lin2ulaw, ulaw2lin, ulawEncode, ulawDecode, auf16k } = await import("./freihand.js");
+assert.deepEqual([0, 1000, -1000, 32767].map(lin2ulaw), [0xff, 0xce, 0x4e, 0x80]);
+for (const s of [0, 1, -1, 100, -100, 1000, -1000, 12345, -12345, 32767, -32768]) {
+  assert.ok(Math.abs(ulaw2lin(lin2ulaw(s)) - s) <= Math.abs(s) / 16 + 16, `${s}`);
+}
+const sinus = Float32Array.from({ length: 48000 }, (_, i) => Math.sin((i * 440 * 2 * Math.PI) / 48000) * 0.4);
+const klein = auf16k(sinus, 48000);
+assert.equal(klein.length, 16000);
+const zurueck = ulawDecode(ulawEncode(klein));
+let kreuz = 0;
+for (let i = 1; i < zurueck.length; i++) if (zurueck[i - 1] < 0 !== zurueck[i] < 0) kreuz++;
+assert.ok(kreuz >= 860 && kreuz <= 900, `${kreuz}`);
 console.log("Brille rechnet wie der PC: ok");

@@ -324,16 +324,37 @@ impl Link {
         Ok(host.ask(&framed).await)
     }
 
-    /// Gesprochene Frage von der Brille (WAV, base64) → Text, mit Novas ganzer Spracherkennungs-Kette.
-    pub async fn brille_hoeren(&self, wav_b64: &str) -> Result<String, String> {
+    /// Gesprochene Frage von der Brille → Text, mit Novas ganzer Spracherkennungs-Kette.
+    /// `ulaw` = µ-law 16 kHz (klein, fürs freihändige Zuhören), sonst eine WAV-Datei; beides base64.
+    pub async fn brille_hoeren(&self, audio_b64: &str, ulaw: bool) -> Result<String, String> {
         use base64::Engine;
-        let wav = base64::engine::general_purpose::STANDARD.decode(wav_b64.trim()).map_err(|_| "Aufnahme kaputt".to_string())?;
+        let roh = base64::engine::general_purpose::STANDARD.decode(audio_b64.trim()).map_err(|_| "Aufnahme kaputt".to_string())?;
+        let wav = if ulaw { crate::brille::wav_from_ulaw(&roh) } else { roh };
         if wav.len() < 1000 {
             return Err("Aufnahme zu kurz".into());
+        }
+        #[cfg(test)]
+        if let Some(t) = tests::brille_test_text() {
+            return Ok(t);
         }
         let pcm: Vec<i16> = wav.get(44..).unwrap_or(&[]).chunks_exact(2).map(|b| i16::from_le_bytes([b[0], b[1]])).collect();
         let t = crate::voice::transcribe_any(&self.settings(), wav, "audio/wav", Some(pcm)).await.map_err(|e| e.to_string())?;
         Ok(t.trim().to_string())
+    }
+
+    /// Freihändig auf der Brille: Ist der gehörte Satz an Nova gerichtet? Some(Bitte) = ja (leer = nur „Hey Nova“),
+    /// None = nicht reagieren. `folge` = direkt nach einer Antwort geht es auch ohne „Hey Nova“.
+    pub async fn brille_angesprochen(&self, text: &str, folge: bool, letzte_antwort: &str) -> Option<String> {
+        crate::angesprochen::hear(&self.settings(), text, folge, letzte_antwort).await
+    }
+
+    /// Die Antwort mit Novas Stimme (für die Brille klein verpackt), siehe [`crate::brille::ton`].
+    pub async fn brille_ton(&self, text: &str) -> Option<(String, String)> {
+        #[cfg(test)]
+        if let Some(t) = tests::brille_test_ton() {
+            return Some(t);
+        }
+        crate::brille::ton(&self.settings(), text).await
     }
 
     /// Foto von der Brillen-Kamera (JPEG, base64) + Frage → kurze Antwort einer freien KI, die sehen kann.
@@ -1141,6 +1162,20 @@ pub(crate) mod tests {
 
     /// Die Sicherheitssperre gilt für ganz Nova: Tests, die Anfragen schicken, laufen darum nacheinander.
     pub(crate) static SERIAL: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
+    /// Nur für Tests der Brille: was die „Spracherkennung“ der Reihe nach versteht (statt eines echten Dienstes).
+    pub(crate) static BRILLE_TEST_TEXTE: std::sync::Mutex<Option<std::collections::VecDeque<String>>> = std::sync::Mutex::new(None);
+    /// Nur für Tests der Brille: der Ton, den die „Stimme“ liefert (base64, Art).
+    pub(crate) static BRILLE_TEST_TON: std::sync::Mutex<Option<(String, String)>> = std::sync::Mutex::new(None);
+
+    pub(crate) fn brille_test_text() -> Option<String> {
+        let mut g = BRILLE_TEST_TEXTE.lock().unwrap_or_else(|e| e.into_inner());
+        g.as_mut().map(|q| q.pop_front().unwrap_or_default())
+    }
+
+    pub(crate) fn brille_test_ton() -> Option<(String, String)> {
+        BRILLE_TEST_TON.lock().unwrap_or_else(|e| e.into_inner()).clone()
+    }
 
     fn setup() -> (Link, tempfile::TempDir) {
         let dir = tempfile::tempdir().unwrap();
