@@ -54,9 +54,9 @@ class Brain(private val prefs: Prefs, private val tools: () -> List<Tool>) {
             "(Programme am PC, Dateien am PC, Code schreiben und einbauen) oder wenn er ausdrücklich Claude oder ChatGPT will (seine Abos laufen am PC), rufst " +
             "du an_pc_uebergeben auf. Behaupte nie, du hättest keinen Zugang zu Claude oder ChatGPT."
 
-        private const val DIRECT_NOTE = "Du läufst gerade auf einem kostenlosen KI-Modell direkt auf dem Handy, der PC ist aus. " +
+        private const val DIRECT_NOTE = "Du läufst gerade auf einem kostenlosen KI-Modell direkt auf dem Handy, der PC ist gerade nicht erreichbar. " +
             "Hilf ihm so gut du kannst, auch beim Programmieren mit Erklärungen und Code zum Vorlesen in kurzen Sätzen. " +
-            "Dinge am PC ändern (Dateien, Programme, Code einbauen) geht erst, wenn der PC an ist: Biete dann an, ihn mit " +
+            "Dinge am PC ändern (Dateien, Programme, Code einbauen) geht erst, wenn der PC erreichbar ist: Biete dann an, ihn mit " +
             "pc_einschalten zu wecken."
 
         private val PERSONA = """Du bist Nova, der persönliche KI-Assistent von {name} – wie J.A.R.V.I.S., nur mit eigener Persönlichkeit.

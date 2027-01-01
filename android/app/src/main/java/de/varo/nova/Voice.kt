@@ -59,8 +59,15 @@ class Voice(private val context: Context, private val prefs: Prefs) {
         val all = runCatching { tts?.voices?.toList() }.getOrNull() ?: return emptyList()
         return all.filter { it.locale.language == "de" && !it.features.contains(TextToSpeech.Engine.KEY_FEATURE_NOT_INSTALLED) }
             .sortedByDescending { v ->
-                v.quality + (if (v.locale.country == "DE") 50 else 0) + (if (!v.isNetworkConnectionRequired) 20 else 0)
+                v.quality + (if (v.locale.country == "DE") 50 else 0) + (if (!v.isNetworkConnectionRequired) 20 else 0) + (if (isMale(v.name)) 400 else 0)
             }
+    }
+
+    /** Nova klingt männlich: Namen wie „de-de-x-deg-local“ sind bei Google die Männerstimme. */
+    fun isMale(name: String): Boolean {
+        val l = name.lowercase()
+        if (l.contains("female") || l.contains("frau")) return false
+        return l.contains("-deg-") || l.endsWith("-deg") || l.contains("male") || l.contains("mann")
     }
 
     fun pickVoice() {

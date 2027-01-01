@@ -12,13 +12,13 @@ object FreeDirect {
     class Provider(val name: String, val url: String, val key: String, val models: List<String>)
 
     fun providers(prefs: Prefs): List<Provider> = listOfNotNull(
+        prefs.freiGroq.takeIf { it.isNotBlank() }?.let {
+            Provider("Groq", "https://api.groq.com/openai/v1/chat/completions", it,
+                listOf("llama-3.3-70b-versatile", "openai/gpt-oss-120b"))
+        },
         prefs.freiGoogle.takeIf { it.isNotBlank() }?.let {
             Provider("Google", "https://generativelanguage.googleapis.com/v1beta/openai/chat/completions", it,
                 listOf("gemini-flash-latest", "gemini-2.5-flash"))
-        },
-        prefs.freiGroq.takeIf { it.isNotBlank() }?.let {
-            Provider("Groq", "https://api.groq.com/openai/v1/chat/completions", it,
-                listOf("openai/gpt-oss-120b", "llama-3.3-70b-versatile"))
         },
         prefs.freiOpenrouter.takeIf { it.isNotBlank() }?.let {
             Provider("OpenRouter", "https://openrouter.ai/api/v1/chat/completions", it,
@@ -35,9 +35,11 @@ object FreeDirect {
             .put("max_tokens", 2000)
         if (tools.length() > 0) req.put("tools", toolsToOpenAi(tools))
         var last: Exception = IllegalStateException("Keine freien KI-Schlüssel")
+        val schluss = System.currentTimeMillis() + 35_000
         for (p in providers(prefs)) for (m in p.models) {
+            if (System.currentTimeMillis() > schluss) throw last
             try {
-                val r = Http.json(p.url, "POST", mapOf("Authorization" to "Bearer ${p.key}"), JSONObject(req.toString()).put("model", m), timeoutMs = 45_000)
+                val r = Http.json(p.url, "POST", mapOf("Authorization" to "Bearer ${p.key}"), JSONObject(req.toString()).put("model", m), timeoutMs = 15_000, connectMs = 4_000)
                 return fromOpenAi(r)
             } catch (e: HttpException) {
                 last = e

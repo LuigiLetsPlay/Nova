@@ -15,10 +15,40 @@ object Words {
     /** „Öffne Insta“, „Geh in mein WhatsApp“: Name der App, sonst null (dann denkt die KI). */
     fun openApp(text: String): String? {
         val l = text.lowercase().replace(Regex("[^\\p{L}\\p{N} ]"), " ").replace(Regex("\\s+"), " ").trim()
-        val m = Regex("^(?:bitte )?(?:öffne|öffnen|starte|start|mach|geh|gehe|geh mal|gehe mal|öffne mal|mach mal|zeig mir)" +
-            "(?: mal)?(?: bitte)?(?: in| auf)?(?: mein| meine| meinen| das| die| den)? (.+?)(?: auf| an| bitte| mal)*$").find(l) ?: return null
+        val t = l.replace(Regex("^(?:(?:hey |ok |okay )?nova )+"), "").replace(Regex("^(?:öffne )+(?=öffne)"), "").replace(Regex("^öffne nova "), "")
+        val m = Regex("^(?:bitte )?(?:kannst du (?:mir )?)?(?:öffne|öffnen|starte|start|mach|geh|gehe|geh mal|gehe mal|öffne mal|mach mal|zeig mir)" +
+            "(?: mir| uns)?(?: mal)?(?: bitte)?(?: mal)?(?: in| auf)?(?: mein| meine| meinen| das| die| den)? (.+?)(?: auf| an| bitte| mal| auf| öffnen)*$").find(t)
+            ?: Regex("^(?:kannst du |könntest du |würdest du )(?:mir |uns )?(?:bitte )?(?:mal )?(?:bitte )?(?:mein |meine |meinen |das |die |den )?(.+?) " +
+                "(?:öffnen|starten|aufmachen)(?: bitte)?$").find(t) ?: return null
         if (Regex("\\b(pc|computer|rechner)\\b").containsMatchIn(l)) return null
-        return APPS[m.groupValues[1].removeSuffix(" app").trim()]
+        val name = m.groupValues[1].removeSuffix(" app").trim()
+        if (name.split(" ").size > 3) return null
+        return APPS[name] ?: name
+    }
+
+    /** Musik-Befehle, die sofort gehen (ohne KI) */
+    sealed class Media {
+        data class Play(val query: String?) : Media()
+        data object Pause : Media()
+        data object Next : Media()
+        data object Prev : Media()
+        data class Volume(val up: Boolean) : Media()
+    }
+
+    fun media(text: String): Media? {
+        val t = text.lowercase().replace(Regex("[^\\p{L}\\p{N} ]"), " ").replace(Regex("\\s+"), " ").trim()
+            .replace(Regex("^(?:(?:hey |ok |okay )?nova )+"), "").replace(Regex("^bitte "), "")
+        if (Regex("^(nächstes|nächster|next) (lied|song|track)|^(lied|song) (überspringen|weiter)|^skip|^überspring").containsMatchIn(t)) return Media.Next
+        if (Regex("^(vorheriges|letztes) (lied|song)|^(lied|song) zurück").containsMatchIn(t)) return Media.Prev
+        if (Regex("^(musik |lied |song )?(pause|pausieren|stopp?)( die musik| das lied)?$|^(musik|lied) (aus|stopp?|anhalten)$|^(halt|mach) die musik (an|aus)$").containsMatchIn(t)) return Media.Pause
+        if (Regex("^(mach )?(die musik |das )?lauter$").containsMatchIn(t)) return Media.Volume(true)
+        if (Regex("^(mach )?(die musik |das )?leiser$").containsMatchIn(t)) return Media.Volume(false)
+        if (Regex("^(musik an|mach musik an|spiel musik|spiele musik|musik bitte|weiter abspielen|musik weiter)$").containsMatchIn(t)) return Media.Play(null)
+        val m = Regex("^(?:spiel|spiele|spiel mal|spiele mal|play|hör|lass) (?:mir |uns )?(?:mal )?(?:was von |etwas von |musik von |lieder von |den song |das lied |das album )?(.+?)(?: auf spotify| ab| an| laufen| bitte)*$").find(t) ?: return null
+        val q = m.groupValues[1].trim()
+        if (q.isEmpty() || Regex("^(ein lied|ein song|musik|was|etwas|irgendwas|was schönes|was gutes)( vor)?$").matches(q)) return Media.Play(null)
+        if (q.split(" ").size > 6) return null
+        return Media.Play(q)
     }
 
     /** Geht es um etwas am Handy (Apps, Nachrichten)? Das macht Nova am Handy selbst. */
@@ -97,11 +127,13 @@ object Words {
         return if (next in ABOUT) Verdict.UNSICHER else Verdict.JA
     }
 
-    /** Ersatzregel ohne PC: mit Weckwort reagieren, ohne nur bei klarer Anrede. */
-    fun fallback(text: String, followup: Boolean): Boolean {
-        if (!followup) return true
+    private val LAUTE = setOf("hm", "hmm", "okay", "ok", "aha", "achso", "lol", "haha", "mhm")
+
+    /** Unsichere Sätze: nur als Antwort auf eine Frage von Nova zählen sie (sonst redet er wohl mit jemand anderem). */
+    fun fallback(text: String, followup: Boolean, lastReply: String = ""): Boolean {
+        if (!followup) return false
         val words = text.trim().split(Regex("\\s+")).map(::norm).filter { it.isNotEmpty() }
-        return words.any { it in YOU } || words.size >= 3 || text.trim().endsWith("?")
+        return lastReply.trim().endsWith("?") && words.isNotEmpty() && !words.all { it in LAUTE }
     }
 
     enum class Target { PC, HANDY }

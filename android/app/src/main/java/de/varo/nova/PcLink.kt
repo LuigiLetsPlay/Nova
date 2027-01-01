@@ -128,10 +128,15 @@ class PcLink(private val context: Context, private val prefs: Prefs, private val
             downUntil = 0L // der PC hat geantwortet, nur mit einem Fehler
             throw e
         } catch (e: Exception) {
-            downUntil = System.currentTimeMillis() + DOWN_MS
+            // Nur wenn er wirklich nicht zu erreichen ist – eine langsame Antwort heißt nicht „aus“
+            if (unreachable(e)) downUntil = System.currentTimeMillis() + DOWN_MS
             throw e
         }
     }
+
+    private fun unreachable(e: Throwable): Boolean =
+        e is ConnectException || e is java.net.NoRouteToHostException || e is java.net.UnknownHostException ||
+            (e is java.net.SocketTimeoutException && e.message?.contains("connect", true) == true)
 
     /** Bis wann der PC als „aus“ gilt (nach einem Fehlschlag) */
     @Volatile var downUntil = 0L

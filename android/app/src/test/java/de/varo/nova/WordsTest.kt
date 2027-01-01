@@ -40,8 +40,10 @@ class WordsTest {
         assertEquals(Words.Verdict.UNSICHER, Words.addressed("Frag mal Nova danach", "nova", false))
         assertEquals(Words.Verdict.NEIN, Words.addressed("Was machst du heute?", "nova", false))
         assertEquals(Words.Verdict.UNSICHER, Words.addressed("Und morgen?", "nova", true))
-        assertEquals(true, Words.fallback("Kannst du das lauter machen?", true))
+        assertEquals(true, Words.fallback("Das rote bitte", true, "Welches meinst du?"))
+        assertEquals(false, Words.fallback("Kannst du das lauter machen?", true))
         assertEquals(false, Words.fallback("Ja okay", true))
+        assertEquals(false, Words.fallback("hm okay", true, "Soll ich?"))
     }
 
     @Test
