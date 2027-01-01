@@ -8,6 +8,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.runBlocking
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Assume.assumeTrue
@@ -72,6 +73,28 @@ class BrilleTest {
         assertEquals(listOf("Trinkt gern Eistee", "Mag Schach"), BrilleAnsicht.fakten(w, listOf("Mag Schach")))
     }
 
+    @Test fun schnelleWerkzeuge() {
+        assertEquals(Words.Media.Play("Queen"), BrilleAnsicht.musik("play", " Queen "))
+        assertEquals(Words.Media.Play(null), BrilleAnsicht.musik("Play", ""))
+        assertEquals(Words.Media.Volume(false), BrilleAnsicht.musik("leiser", ""))
+        assertNull(BrilleAnsicht.musik("löschen", ""))
+        // Nichts, was verschickt, löscht oder den PC steuert, darf Google direkt auslösen
+        assertTrue(BrilleAnsicht.KURZ.none { Regex("senden|loeschen|nachricht|whatsapp|pc|bildschirm|antwort").containsMatchIn(it) })
+        assertEquals("musik", BrilleAnsicht.MUSIK_DEF.getString("name"))
+    }
+
+    @Test fun musikOhneLuegen() {
+        val l = Launcher.Lied("Don't Stop Me Now", "Queen", true)
+        assertTrue(Launcher.passt("Don't stop me now von Queen", l))
+        assertTrue(Launcher.passt("Queen", l))
+        assertFalse(Launcher.passt("Blinding Lights von The Weeknd", l))
+        assertEquals("Es läuft „Don't Stop Me Now“ von Queen.", Launcher.ergebnis("Queen", l, true))
+        // Falsches Lied, gar nichts, oder nicht nachsehbar: nie „läuft“ behaupten
+        assertTrue(Launcher.ergebnis("Blinding Lights", l, true).startsWith("Gewünscht war „Blinding Lights“, es läuft aber"))
+        assertEquals("Das hat nicht geklappt, es spielt gerade nichts.", Launcher.ergebnis("Queen", l.copy(spielt = false), true))
+        assertTrue("sehe ich nicht" in Launcher.ergebnis("Queen", null, false))
+    }
+
     /** Handy-Ersatz für den Browser-Test: NOVA_BRILLE_LIVE = Sekunden, NOVA_BRILLE_DIR = Ordner, NOVA_BRILLE_ROHR = Dienst. */
     @Test fun live() {
         val sekunden = System.getenv("NOVA_BRILLE_LIVE")?.toLongOrNull()
@@ -85,6 +108,8 @@ class BrilleTest {
                 "hallo" -> JSONObject().put("typ", "da").put("geraet", "handy").put("direkt", System.getenv("NOVA_BRILLE_OHNE_KEY") == null).put("nachrichten", true)
                 "direkt" -> JSONObject().put("typ", "direkt").put("key", "testkey").put("name", "Test").put("fakten", org.json.JSONArray(listOf("Trinkt gern Eistee")))
                     .put("termine", org.json.JSONArray(listOf("2027-01-02 18:00 Zahnarzt"))).put("stand", "01.01., 20:00")
+                    .put("werkzeuge", org.json.JSONArray(listOf(BrilleAnsicht.MUSIK_DEF, JSONObject("""{"name":"liste_hinzufuegen","description":"Auf eine Liste","input_schema":{"type":"object","properties":{"liste":{"type":"string"},"eintrag":{"type":"string"}},"required":["eintrag"]}}"""))))
+                "werkzeug" -> JSONObject().put("typ", "antwort").put("antwort", "Vorgemerkt: ${r.optJSONObject("input")}")
                 "nachrichten" -> JSONObject().put("typ", "chats").put("kanaele", BrilleAnsicht.alsJson(BrilleAnsicht.chats(alle, r.optString("app"), r.optString("wer"))))
                 "empfaenger" -> BrilleAnsicht.empfaenger(alle, r.optString("an"), r.optString("app")) { true }.let { (x, grund) ->
                     if (x == null) JSONObject().put("typ", "fehler").put("fehler", grund) else JSONObject().put("typ", "empfaenger").put("ziel", x.key).put("chat", x.chat).put("app", x.app)
@@ -103,6 +128,7 @@ class BrilleTest {
                     val n = f.readText().trim(); f.delete()
                     notiz("gemeldet ${l.melde(BrilleAnsicht.meldung(if (n == "gruppe") alle.subList(2, 4) else alle.take(2)))} offen=${l.offen()}")
                 }
+                File(dir, "schub").takeIf { it.exists() }?.let { f -> f.delete(); notiz("geschoben ${l.melde(JSONObject().put("typ", "chats").put("schub", true).put("kanaele", BrilleAnsicht.alsJson(BrilleAnsicht.chats(alle, ""))))}") }
                 File(dir, "offen").writeText("${l.offen()}")
                 delay(200)
             }

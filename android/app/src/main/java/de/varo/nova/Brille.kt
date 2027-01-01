@@ -6,6 +6,7 @@ import android.net.Network
 import android.os.PowerManager
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
@@ -78,6 +79,26 @@ object BrilleAnsicht {
         (wissen.lineSequence().map { it.trim() }.filter { it.startsWith("- (") }
             .map { it.replace(Regex("^- \\(\\d+\\)\\s*"), "") }.toList() + vorgemerkt)
             .filter { it.isNotBlank() }.map { it.take(300) }.takeLast(60)
+
+    /** Werkzeuge, die Google auf der Brille direkt am Handy auslösen darf: nichts verschicken, kein Bildschirm, kein PC. */
+    val KURZ = setOf("fakt_merken", "liste_hinzufuegen", "liste_entfernen", "liste_anzeigen", "kalender_eintragen", "kalender_anzeigen",
+        "wecker_stellen", "timer_stellen", "app_oeffnen")
+
+    /** Was „musik“ heißt: play (mit oder ohne Titel), pause, weiter, zurueck, lauter, leiser. */
+    fun musik(was: String, titel: String): Words.Media? = when (was.lowercase().trim()) {
+        "play", "spielen", "an" -> Words.Media.Play(titel.trim().take(120).ifEmpty { null })
+        "pause", "stopp", "aus" -> Words.Media.Pause
+        "weiter", "naechstes", "nächstes" -> Words.Media.Next
+        "zurueck", "zurück", "vorheriges" -> Words.Media.Prev
+        "lauter" -> Words.Media.Volume(true)
+        "leiser" -> Words.Media.Volume(false)
+        else -> null
+    }
+
+    val MUSIK_DEF: JSONObject get() = JSONObject().put("name", "musik").put("description", "Musik am Handy, sofort: abspielen, anhalten, nächstes oder voriges Lied, lauter, leiser. Die Antwort sagt, was wirklich läuft: Gib genau das weiter und behaupte nie, ein Lied läuft, wenn es dort nicht steht.")
+        .put("input_schema", JSONObject().put("type", "object").put("required", JSONArray(listOf("was"))).put("properties", JSONObject()
+            .put("was", JSONObject().put("type", "string").put("enum", JSONArray(listOf("play", "pause", "weiter", "zurueck", "lauter", "leiser"))))
+            .put("titel", JSONObject().put("type", "string").put("description", "Nur bei play: Lied, Künstler oder Playlist; weglassen = weiterspielen"))))
 }
 
 /**
@@ -100,7 +121,16 @@ class Brille(
             "kalender_oeffnen", "nachricht_senden", "schnellantwort", "whatsapp_schreiben", "nachrichten_lesen", "zum_pc_wechseln", "einstellung_aendern")
     }
 
-    private val brain = Brain(prefs) { werkzeuge().filter { it.name !in GESPERRT } }
+    // Auch Novas Gehirn am Handy wartet bei Gedächtnis, Listen und Kalender nicht auf den PC
+    private val brain = Brain(prefs) {
+        val gemeinsam = shared.definitions().map { it.optString("name") }.toSet()
+        werkzeuge().filter { it.name !in GESPERRT }.map { t ->
+            if (t.name !in gemeinsam) t
+            else Tool(t.name, t.description, t.params, t.required, raw = t.raw) { a -> shared.sofort(t.name, a)?.also { abgleich() } ?: t.run(a) }
+        }
+    }
+    @Volatile private var geschoben = ""
+    @Volatile private var letzterAbgleich = 0L
     private val reihe = Mutex()
     private var leitung: BrilleLeitung? = null
     private var token = ""
@@ -138,13 +168,34 @@ class Brille(
     /** Neue Nachrichten auf der Brille melden. true = dort angekommen. */
     suspend fun melde(neu: List<Messages.Incoming>): Boolean = leitung?.melde(BrilleAnsicht.meldung(neu)) == true
 
+    /** Die neuesten Chats schon vorher auf die Brille legen: „Wer hat geschrieben?“ zeigt sie dann ohne Nachfrage beim Handy. */
+    fun schieben() {
+        if (!offen || !Messages.isEnabled(context)) return
+        val kanaele = BrilleAnsicht.alsJson(BrilleAnsicht.chats(Messages.list(), ""))
+        val stand = "${leitung?.kunde}|$kanaele"
+        if (stand == geschoben) return
+        geschoben = stand
+        scope.launch { if (leitung?.melde(JSONObject().put("typ", "chats").put("schub", true).put("kanaele", kanaele)) != true) geschoben = "" }
+    }
+
+    /** Vorgemerktes im Hintergrund an den PC geben und die Kopie auffrischen. Er wartet darauf nicht. */
+    private fun abgleich() {
+        letzterAbgleich = System.currentTimeMillis()
+        scope.launch(Dispatchers.IO) { if (shared.flush(viaInternet = true)) shared.refresh(viaInternet = true) }
+    }
+
     private suspend fun bearbeite(req: JSONObject): JSONObject? {
         // Im Tiefschlaf würde das Handy mitten in der Antwort einnicken
         val wach = context.getSystemService(PowerManager::class.java).newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "nova:brille")
         wach.acquire(180_000)
         try {
             return when (req.optString("art")) {
-                "hallo" -> JSONObject().put("typ", "da").put("geraet", "handy").put("direkt", prefs.freiGoogle.isNotBlank())
+                "hallo" -> JSONObject().also {
+                    // Nova geht auf: Nachrichten schon mal hinlegen und die Kopie vom PC auffrischen, falls er läuft
+                    scope.launch { kotlinx.coroutines.delay(300); schieben() }
+                    val jetzt = System.currentTimeMillis()
+                    if (jetzt - prefs.snapshotAt > 10 * 60_000 && jetzt - letzterAbgleich > 5 * 60_000) abgleich()
+                }.put("typ", "da").put("geraet", "handy").put("direkt", prefs.freiGoogle.isNotBlank())
                     .put("nachrichten", Messages.isEnabled(context))
                 "direkt" -> direkt()
                 "nachrichten" -> nachrichten(req.optString("app"), req.optString("wer"))
@@ -158,6 +209,12 @@ class Brille(
                     req.optString("nova").trim().takeIf { it.isNotEmpty() }?.let { shared.logTurn("nova", it) }
                     null
                 }
+                "gesehen" -> {
+                    BrilleAnsicht.chats(Messages.list(), req.optString("app"), req.optString("wer")).flatten().forEach { it.known = true; it.announced = true }
+                    null
+                }
+                "tempo" -> { NovaService.log("Brille: ${req.optString("text").take(200)}"); null }
+                "werkzeug" -> JSONObject().put("typ", "antwort").put("antwort", kurz(req.optString("name"), req.optJSONObject("input") ?: JSONObject()))
                 "frage" -> JSONObject().put("typ", "antwort").put("antwort", auftrag(req.optString("text").trim()))
                 else -> fehler("Das kann die Nova-App am Handy noch nicht. Gibt es ein Update?")
             }
@@ -173,6 +230,7 @@ class Brille(
         return o.put("key", prefs.freiGoogle).put("name", prefs.userName).put("stimme", prefs.googleStimme.takeIf { it != "aus" } ?: "")
             .put("fakten", JSONArray(BrilleAnsicht.fakten(prefs.pcKnowledge, shared.vorgemerkteFakten())))
             .put("stand", if (prefs.snapshotAt > 0) SimpleDateFormat("dd.MM., HH:mm", Locale.GERMAN).format(Date(prefs.snapshotAt)) else "")
+            .put("werkzeuge", JSONArray(werkzeuge().filter { it.name in BrilleAnsicht.KURZ }.map { it.definition() } + BrilleAnsicht.MUSIK_DEF))
             .put("termine", JSONArray(prefs.pcCalendar.lines().filter { it.isNotBlank() }.take(20).map { it.replace(Regex(" \\(id \\d+\\)"), "").take(200) }))
     }
 
@@ -195,14 +253,36 @@ class Brille(
         return if (r.startsWith("Gesendet")) JSONObject().put("typ", "antwort").put("antwort", r) else fehler(r)
     }
 
+    /** Ein einzelnes Werkzeug, von Google auf der Brille ausgewählt: kein zweites Modell dazwischen. */
+    private suspend fun kurz(name: String, a: JSONObject): String {
+        val t0 = System.currentTimeMillis()
+        val r = when {
+            name == "musik" -> when (val m = BrilleAnsicht.musik(a.optString("was"), a.optString("titel"))) {
+                null -> "Das kann die Musik-Steuerung nicht."
+                is Words.Media.Play -> Launcher.play(context, m.query)
+                else -> { val vorher = Launcher.laeuft(context); musik(m); Launcher.nachsehen(context, vorher, m) }
+            }
+            // Ohne Eintrag hieße das: die ganze Liste löschen. Das nie auf Zuruf.
+            name == "liste_entfernen" && a.optString("eintrag").isBlank() -> "Es fehlt, welcher Eintrag. Frag ihn."
+            name !in BrilleAnsicht.KURZ -> "Dieses Werkzeug gibt es auf der Brille nicht."
+            else -> {
+                val t = werkzeuge().firstOrNull { it.name == name } ?: return "Dieses Werkzeug fehlt am Handy."
+                if (t.raw != null) shared.sofort(name, a)?.also { abgleich() } ?: t.run(a) else t.run(a)
+            }
+        }
+        NovaService.log("Brille: $name in ${System.currentTimeMillis() - t0} ms")
+        return r
+    }
+
     /** Ein Auftrag in seinen Worten: Musik und Apps sofort, sonst Novas Gehirn am Handy, der PC nur, wenn es dort passieren muss. */
     private suspend fun auftrag(text: String): String {
         if (text.isEmpty()) return "Ich habe keinen Auftrag bekommen."
         NovaService.log("Brille: „${text.take(80)}“")
         Words.media(text)?.let { m ->
             if (m is Words.Media.Play) return Launcher.play(context, m.query)
+            val vorher = Launcher.laeuft(context)
             musik(m)
-            return "Erledigt."
+            return Launcher.nachsehen(context, vorher, m)
         }
         Words.openApp(text)?.takeIf { Launcher.find(context, it) != null }?.let { return Launcher.open(context, it) }
         return reihe.withLock {

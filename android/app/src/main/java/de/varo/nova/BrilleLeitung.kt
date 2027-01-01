@@ -60,8 +60,10 @@ class BrilleLeitung(
         private const val MAX_ALTER_S = 300L
         /** So lange nach dem letzten Lebenszeichen gilt die App auf der Brille als offen (sie meldet sich alle 40 s). */
         const val OFFEN_MS = 100_000L
-        /** Darauf wartet die Brille länger: gleich bestätigen, dass der Auftrag angekommen ist */
-        private val LANG = setOf("frage", "senden")
+        /** Darauf wartet die Brille länger: bestätigen, dass der Auftrag angekommen ist, wenn er nicht gleich fertig ist.
+         *  Eine Bestätigung belegt die Leitung und hält die Antwort auf, deshalb nicht bei jedem Auftrag. */
+        private const val BESTAETIGEN_MS = 900L
+        private val LANG = setOf("frage", "senden", "werkzeug")
         private val TEXT = "text/plain".toMediaType()
     }
 
@@ -74,7 +76,8 @@ class BrilleLeitung(
 
     @Volatile private var abholen: Call? = null
     @Volatile private var abholenFlott = false
-    @Volatile private var kunde = ""
+    @Volatile var kunde = ""
+        private set
     @Volatile private var zuletzt = 0L
     private var jobs = listOf<Job>()
     private val gesehen = LinkedHashMap<String, Long>()
@@ -151,11 +154,11 @@ class BrilleLeitung(
         if (art == "weg") { if (kunde == von) zuletzt = 0; return }
         kunde = von
         zuletzt = jetzt()
-        if (art in LANG) scope.launch { sende(von, JSONObject().put("typ", "angekommen").put("id", id)) }
+        val bestaetigung = if (art in LANG) scope.launch { delay(BESTAETIGEN_MS); sende(von, JSONObject().put("typ", "angekommen").put("id", id)) } else null
         val antwort = try { bearbeite(req) } catch (e: Exception) {
             if (e is kotlinx.coroutines.CancellationException) throw e
             JSONObject().put("typ", "fehler").put("fehler", "Am Handy ging das schief: ${e.message}")
-        } ?: return
+        } finally { bestaetigung?.cancel() } ?: return
         antwort.put("id", id)
         // Zog die App inzwischen auf einen neuen Pfad um, dorthin
         if (!sende(von, antwort) && kunde != von) sende(kunde, antwort)

@@ -2,9 +2,14 @@ package de.varo.nova
 
 import android.app.ActivityOptions
 import android.app.PendingIntent
+import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
 import android.media.AudioManager
+import android.media.MediaMetadata
+import android.media.session.MediaController
+import android.media.session.MediaSessionManager
+import android.media.session.PlaybackState
 import android.os.Build
 import android.os.SystemClock
 import android.view.KeyEvent
@@ -77,20 +82,89 @@ object Launcher {
         }
     }
 
+    /** Was gerade wirklich läuft, aus der Medien-Anzeige von Android. */
+    data class Lied(val titel: String, val von: String, val spielt: Boolean)
+
+    /** Die Musik-App, die gerade dran ist (Spotify zuerst). null = nichts da oder kein Zugriff auf Benachrichtigungen. */
+    private fun sitzung(ctx: Context): MediaController? = runCatching {
+        val alle = ctx.getSystemService(MediaSessionManager::class.java).getActiveSessions(ComponentName(ctx, Messages::class.java))
+        alle.firstOrNull { it.packageName == "com.spotify.music" } ?: alle.firstOrNull { it.playbackState?.state == PlaybackState.STATE_PLAYING } ?: alle.firstOrNull()
+    }.getOrNull()
+
+    private fun lied(c: MediaController?): Lied? = c?.let {
+        val m = it.metadata
+        Lied(m?.getString(MediaMetadata.METADATA_KEY_TITLE).orEmpty(), m?.getString(MediaMetadata.METADATA_KEY_ARTIST).orEmpty(), it.playbackState?.state == PlaybackState.STATE_PLAYING)
+    }
+
+    /** Passt das Lied zu dem, was er wollte? Mindestens die Hälfte seiner Wörter kommt in Titel oder Künstler vor. */
+    fun passt(wunsch: String, l: Lied): Boolean {
+        fun worte(t: String) = java.text.Normalizer.normalize(t.lowercase(), java.text.Normalizer.Form.NFD).replace(Regex("\\p{M}"), "")
+            .split(Regex("[^a-z0-9]+")).filter { it.isNotEmpty() && it !in setOf("von", "der", "die", "das", "the", "by", "und", "and", "lied", "song", "bitte") }
+        val will = worte(wunsch)
+        val da = worte("${l.titel} ${l.von}").toSet()
+        return will.isNotEmpty() && will.count { it in da } * 2 >= will.size
+    }
+
+    /** Ehrlich sagen, was läuft. Nie „läuft“, wenn es nicht nachgesehen ist. */
+    fun ergebnis(wunsch: String, l: Lied?, zugriff: Boolean): String {
+        val name = l?.let { "„${it.titel}“" + if (it.von.isNotBlank()) " von ${it.von}" else "" }
+        return when {
+            !zugriff -> "Ich habe „$wunsch“ angefragt. Ob es wirklich läuft, sehe ich nicht, dafür fehlt der Nova-App der Zugriff auf Benachrichtigungen."
+            l == null || !l.spielt -> "Das hat nicht geklappt, es spielt gerade nichts."
+            l.titel.isBlank() -> "Es spielt etwas, aber ich sehe nicht, welches Lied."
+            passt(wunsch, l) -> "Es läuft $name."
+            else -> "Gewünscht war „$wunsch“, es läuft aber $name. Ich bin nicht sicher, ob das passt."
+        }
+    }
+
     suspend fun play(ctx: Context, query: String?): String {
-        val spotify = ctx.packageManager.getLaunchIntentForPackage("com.spotify.music") != null
+        val zugriff = Messages.isEnabled(ctx)
         if (query.isNullOrBlank()) {
             mediaKey(ctx, KeyEvent.KEYCODE_MEDIA_PLAY)
-            return "Musik läuft."
+            if (!zugriff) return "Ich habe auf Abspielen gedrückt. Ob etwas läuft, sehe ich nicht."
+            return warteAuf(ctx, 2500) { it.spielt }?.let { l -> if (l.titel.isBlank()) "Die Musik läuft." else "Es läuft „${l.titel}“${if (l.von.isNotBlank()) " von ${l.von}" else ""}." }
+                ?: "Das hat nicht geklappt, es spielt gerade nichts."
+        }
+        val spotify = ctx.packageManager.getLaunchIntentForPackage("com.spotify.music") != null
+        val vorher = lied(sitzung(ctx))
+        val c = sitzung(ctx)?.takeIf { (!spotify || it.packageName == "com.spotify.music") && ((it.playbackState?.actions ?: 0) and PlaybackState.ACTION_PLAY_FROM_SEARCH) != 0L }
+        // Läuft die Musik-App schon, geht es ohne sie nach vorne zu holen (auch mit gesperrtem Handy in der Tasche)
+        if (c != null) {
+            runCatching { c.transportControls.playFromSearch(query, null) }
+            warteAuf(ctx, 2500) { it.spielt && (passt(query, it) || (vorher != null && it.titel != vorher.titel)) }?.let { return ergebnis(query, it, true) }
         }
         val intent = Intent("android.media.action.MEDIA_PLAY_FROM_SEARCH").putExtra("query", query)
             .putExtra("android.intent.extra.focus", "vnd.android.cursor.item/*")
         if (spotify) intent.setPackage("com.spotify.music")
         runCatching { start(ctx, intent) }.exceptionOrNull()?.let { return "Konnte die Musik nicht starten (${it.message})." }
-        if (spotify && cameUp("com.spotify.music", 4000) == false)
-            return "Spotify ging nicht auf. Erlaub in der Nova-App „Handy steuern“, dann klappt es."
-        return "Ich spiele $query."
+        if (!zugriff) {
+            if (spotify && cameUp("com.spotify.music", 4000) == false)
+                return "Spotify ging nicht auf. Erlaub in der Nova-App „Handy steuern“, dann klappt es."
+            return ergebnis(query, null, false)
+        }
+        val neu = warteAuf(ctx, 5000) { it.spielt && (passt(query, it) || it.titel != vorher?.titel) }
+        return ergebnis(query, neu ?: lied(sitzung(ctx)), true)
     }
+
+    /** Wartet, bis die Medien-Anzeige das Erwartete zeigt. null = kam nicht. */
+    private suspend fun warteAuf(ctx: Context, ms: Long, ok: (Lied) -> Boolean): Lied? {
+        val bis = SystemClock.uptimeMillis() + ms
+        while (SystemClock.uptimeMillis() < bis) {
+            lied(sitzung(ctx))?.takeIf(ok)?.let { return it }
+            delay(120)
+        }
+        return null
+    }
+
+    /** Nach Pause, Weiter, Zurück: nachsehen, ob es gewirkt hat. */
+    suspend fun nachsehen(ctx: Context, vorher: Lied?, m: Words.Media): String {
+        if (m is Words.Media.Volume) return "Erledigt."
+        if (!Messages.isEnabled(ctx)) return "Taste gedrückt. Ob es gewirkt hat, sehe ich nicht."
+        if (m is Words.Media.Pause) return if (vorher?.spielt != true || warteAuf(ctx, 1500) { !it.spielt } != null) "Pausiert." else "Es spielt noch, die Pause hat nicht gewirkt."
+        return warteAuf(ctx, 2000) { it.titel != vorher?.titel }?.let { "Jetzt läuft „${it.titel}“${if (it.von.isNotBlank()) " von ${it.von}" else ""}." } ?: "Es hat sich nichts geändert, es läuft noch dasselbe Lied."
+    }
+
+    fun laeuft(ctx: Context): Lied? = lied(sitzung(ctx))
 
     fun mediaKey(ctx: Context, code: Int) {
         val am = ctx.getSystemService(AudioManager::class.java)

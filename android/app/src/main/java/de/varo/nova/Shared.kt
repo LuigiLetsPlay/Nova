@@ -59,8 +59,12 @@ class Shared(private val prefs: Prefs, private val link: PcLink) {
         prefs.facts = emptyList()
     }
 
-    /** Alles Vorgemerkte an den PC schicken. true = Ausgang ist leer. */
-    fun flush(viaInternet: Boolean): Boolean {
+    private val flushLock = Any()
+
+    /** Alles Vorgemerkte an den PC schicken. true = Ausgang ist leer. Nie zweimal gleichzeitig (sonst kommt es dort doppelt an). */
+    fun flush(viaInternet: Boolean): Boolean = synchronized(flushLock) { flushAllein(viaInternet) }
+
+    private fun flushAllein(viaInternet: Boolean): Boolean {
         val ops = synchronized(lock) { outbox() }
         if (ops.length() == 0) return true
         if (!prefs.paired) return false
@@ -143,9 +147,22 @@ class Shared(private val prefs: Prefs, private val link: PcLink) {
         }
     }
 
-    private fun offlineAnswer(name: String, input: JSONObject): String {
-        val age = (System.currentTimeMillis() - prefs.snapshotAt) / 60_000
-        val head = "PC nicht erreichbar, Stand von vor $age Minuten:\n"
+    /**
+     * Dasselbe Werkzeug ohne auf den PC zu warten (für die Brille, da zählt jede Sekunde): Fragen aus der Kopie,
+     * Änderungen vormerken. null = das geht nur mit dem PC oder dem Internet. Das Übertragen stößt der Aufrufer an.
+     */
+    fun sofort(name: String, input: JSONObject): String? {
+        if (name in ONLINE) return null
+        if (name in READS) return offlineAnswer(name, input, "Stand von vor ${alterMin()} Minuten:\n")
+        if (name == "kalender_loeschen" && !Regex("\\(id ${input.optLong("id", -1)}\\)").containsMatchIn(prefs.pcCalendar))
+            return "Diesen Termin gibt es in der Kopie am Handy nicht. Nichts gelöscht."
+        enqueue(JSONObject().put("typ", "werkzeug").put("name", name).put("input", input))
+        return "Am Handy vorgemerkt, der PC trägt es ein, sobald er erreichbar ist."
+    }
+
+    private fun alterMin() = (System.currentTimeMillis() - prefs.snapshotAt) / 60_000
+
+    private fun offlineAnswer(name: String, input: JSONObject, head: String = "PC nicht erreichbar, Stand von vor ${alterMin()} Minuten:\n"): String {
         val pending = outbox().let { a ->
             (0 until a.length()).map { a.getJSONObject(it) }.filter { it.optString("typ") == "werkzeug" }
                 .joinToString("\n") { "${it.optString("name")}: ${it.optJSONObject("input")}" }

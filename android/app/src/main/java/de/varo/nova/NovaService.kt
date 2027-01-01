@@ -525,10 +525,12 @@ class NovaService : Service() {
 
     /** Neue Nachricht: kurz sammeln, dann hier ansagen (lebt Nova hier) oder Nova am PC melden. */
     private fun onMessage() {
+        brille.schieben()
         if (messageBatch) return
         messageBatch = true
         scope.launch {
-            delay(4000) // mehrere Nachrichten auf einmal zusammenfassen
+            // mehrere Nachrichten auf einmal zusammenfassen; auf der Brille schneller
+            delay(if (brille.offen) 1200 else 4000)
             messageBatch = false
             val items = Messages.unannounced()
             if (items.isEmpty()) return@launch
