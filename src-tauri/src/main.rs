@@ -2,6 +2,7 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod audio;
+mod begleiter;
 mod computer;
 mod desktop;
 mod finanz;
@@ -289,6 +290,12 @@ fn place_home(app: &tauri::AppHandle) {
         return;
     }
     let s = state.settings();
+    if s.begleiter {
+        // Kein Fenster: kleiner Kopf mit Augen unten links (verschiebbar), Sprechblase daneben
+        begleiter::einrichten(app, s.begleiter_pos);
+        return;
+    }
+    begleiter::ausschalten(app);
     let _ = main.set_always_on_top(s.corner);
     let _ = main.set_decorations(!s.corner);
     if s.corner {
@@ -690,7 +697,7 @@ fn save_settings(app: tauri::AppHandle, state: State<'_, AppState>, settings: Se
     let merged = state.settings().merge_from_ui(settings);
     voice::reset_pause();
     merged.save(&state.settings_path).map_err(err)?;
-    let moved = state.settings().home_place != merged.home_place;
+    let moved = state.settings().home_place != merged.home_place || state.settings().begleiter != merged.begleiter;
     *state.settings.write().unwrap_or_else(|e| e.into_inner()) = merged.clone();
     if moved {
         let a = app.clone();
@@ -1218,7 +1225,11 @@ fn main() {
                 .title("Nova")
                 .inner_size(1180.0, 760.0)
                 .min_inner_size(820.0, 560.0)
-                .background_color(tauri::window::Color(2, 3, 5, 255))
+                .visible(false)
+                // durchsichtig, damit der Begleiter (runder Kopf) ohne Kasten auf dem Desktop sitzt;
+                // im großen Fenster malt die Oberfläche ihren dunklen Hintergrund selbst
+                .transparent(true)
+                .background_color(tauri::window::Color(0, 0, 0, 0))
                 .on_permission_request(|_, art| mikro::anfrage(art))
                 .build()?;
             // Novas Ohr braucht das Mikrofon: Freigabe für die eigene Oberfläche selbst setzen (keine Rückfrage, die untergeht)
@@ -1226,6 +1237,9 @@ fn main() {
             // Schließen = Nova läuft unsichtbar weiter (damit das Handy ihn erreicht). Richtig beenden: Tray-Symbol.
             let close_handle = app.handle().clone();
             main.on_window_event(move |event| {
+                if let tauri::WindowEvent::Moved(pos) = event {
+                    begleiter::verschoben(&close_handle, *pos);
+                }
                 if let tauri::WindowEvent::CloseRequested { api, .. } = event {
                     api.prevent_close();
                     let app = close_handle.clone();
@@ -1247,6 +1261,7 @@ fn main() {
                 }
             }
             place_home(app.handle());
+            begleiter::merken_schleife(app.handle().clone());
             watch_ui(app.handle().clone());
             // Kleine Leiste, solange Nova den PC steuert. Für Screenshots unsichtbar (content_protected).
             WebviewWindowBuilder::new(app, "control", WebviewUrl::App("control.html".into()))
@@ -1288,6 +1303,9 @@ fn main() {
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
+            begleiter::begleiter_modus,
+            begleiter::begleiter_ziehen,
+            begleiter::begleiter_schalten,
             hand::hand,
             hand::hand_neu,
             hand::hand_blick,

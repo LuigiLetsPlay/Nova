@@ -64,6 +64,19 @@
       <div class="stage-body" id="stage-body"></div>
     </section>
 
+    <!-- Begleiter: Sprechblase neben dem runden Kopf und kleines Menü beim Drüberfahren (nur im Begleiter-Modus sichtbar) -->
+    <div class="buddy-blase" id="buddy-blase" aria-live="polite">
+      <div class="bb-art" id="bb-art"></div>
+      <div class="bb-text" id="bb-text"></div>
+    </div>
+    <nav class="buddy-menue" id="buddy-menue" aria-label="Nova-Menü">
+      <button type="button" id="bm-sprechen" title="Sprechen" aria-label="Sprechen"><svg viewBox="0 0 24 24"><rect x="9" y="3" width="6" height="11" rx="3"></rect><path d="M5 11a7 7 0 0 0 14 0M12 18v3"></path></svg></button>
+      <button type="button" id="bm-schreiben" title="Schreiben" aria-label="Schreiben"><svg viewBox="0 0 24 24"><path d="M4 20h4L19 9l-4-4L4 16v4zM13 7l4 4"></path></svg></button>
+      <button type="button" id="bm-board" title="Kalender &amp; Gedächtnis" aria-label="Kalender und Gedächtnis"><svg viewBox="0 0 24 24"><path d="M4 5h16v10H4zM8 19h8M12 15v4"></path></svg></button>
+      <button type="button" id="bm-einstellungen" title="Einstellungen" aria-label="Einstellungen"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="3"></circle><path d="M12 2v3M12 19v3M2 12h3M19 12h3M4.9 4.9l2.1 2.1M17 17l2.1 2.1M4.9 19.1 7 17M17 7l2.1-2.1"></path></svg></button>
+      <button type="button" id="bm-gross" title="Als großes Fenster öffnen" aria-label="Großes Fenster"><svg viewBox="0 0 24 24"><path d="M4 9V4h5M20 15v5h-5M4 4l6 6M20 20l-6-6"></path></svg></button>
+    </nav>
+
     <!-- Kurze Aktions-Animation (Discord stumm, Clip, Musik …) -->
     <div class="fx" id="fx" aria-hidden="true"></div>
 
@@ -207,6 +220,7 @@
 
         <label>Wo Nova am PC wohnt
           <select name="home_place">
+            <option value="begleiter">Kleiner Begleiter unten links (Kopf mit Augen, verschiebbar)</option>
             <option value="breit_unten">Unten auf dem breiten Bildschirm (z. B. dem langen dritten)</option>
             <option value="ecke">Oben links auf Bildschirm 2</option>
           </select>
@@ -452,6 +466,7 @@ spotify = spotify:"></textarea>
   <script src="kugel3d.js"></script>
   <script src="smartturn.js"></script>
   <script src="echtzeit.js"></script>
+  <script src="begleiter.js"></script>
 
 
 </body></html>

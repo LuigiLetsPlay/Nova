@@ -3854,6 +3854,10 @@ function fillSettings(s) {
       keyBadge(f, has);
     } else if (s[f.name] !== undefined) f.value = s[f.name];
   }
+  // Begleiter steht im selben Auswahlfeld wie „Wo Nova am PC wohnt“
+  const fForm = $("#settings-form");
+  if (fForm.home_place && s.begleiter) fForm.home_place.value = "begleiter";
+  if (window.begleiterEinstellung) window.begleiterEinstellung(!!s.begleiter);
   schluesselUebersicht();
 }
 
@@ -4023,7 +4027,8 @@ $("#settings-form").addEventListener("submit", async (e) => {
     cartesia_voice_id: f.cartesia_voice_id.value.trim(),
     cartesia_model: f.cartesia_model.value.trim() || "sonic-2",
     voice_engine: f.voice_engine.value,
-    home_place: f.home_place.value,
+    begleiter: f.home_place.value === "begleiter",
+    home_place: f.home_place.value === "begleiter" ? ((settings && settings.home_place) || "breit_unten") : f.home_place.value,
     email_adresse: f.email_adresse.value.trim(),
     email_app_passwort: f.email_app_passwort.value.replace(/\s+/g, ""),
     freellm_mode: f.freellm_mode.value,
@@ -4231,7 +4236,11 @@ $("#btn-enroll").addEventListener("click", async () => {
   }
 });
 
-$("#btn-size").addEventListener("click", () => invoke("toggle_corner").catch((e) => toast(String(e))));
+// Begleiter an: zurück zum kleinen Kopf. Großes Fenster: wieder zum Begleiter werden.
+$("#btn-size").addEventListener("click", () => {
+  if (window.begleiterZurueck && window.begleiterZurueck()) return;
+  invoke("begleiter_schalten", { an: true }).then(() => { if (settings) settings.begleiter = true; window.begleiterEinstellung && window.begleiterEinstellung(true); }).catch((e) => toast(String(e)));
+});
 function pulseClass(cls, ms) {
   document.body.classList.remove(cls);
   void document.body.offsetWidth; // Animation neu starten

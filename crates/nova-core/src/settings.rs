@@ -114,6 +114,10 @@ pub struct Settings {
     /// Wo Nova am PC wohnt: "breit_unten" = unten auf dem breitesten Bildschirm (z. B. dem langen dritten),
     /// "ecke" = oben links auf `corner_monitor`
     pub home_place: String,
+    /// Nova als kleiner Begleiter: runder Kopf mit zwei Augen unten links, verschiebbar, Sprechblase statt Fenster
+    pub begleiter: bool,
+    /// Wo er den Begleiter hingeschoben hat: linke untere Ecke in Bildschirm-Pixeln (leer = unten links auf dem Hauptbildschirm)
+    pub begleiter_pos: Option<(i32, i32)>,
 
     /// Nova darf den Bildschirm sehen und Maus/Tastatur bedienen
     pub computer_use: bool,
@@ -287,6 +291,8 @@ impl Default for Settings {
             corner: true,
             corner_monitor: 2,
             home_place: "breit_unten".into(),
+            begleiter: true,
+            begleiter_pos: None,
             email_adresse: String::new(),
             email_app_passwort: String::new(),
             computer_use: true,
@@ -484,6 +490,8 @@ impl Settings {
 
     /// Übernimmt neue Einstellungen aus der Oberfläche. Leere Schlüsselfelder behalten den alten Wert.
     pub fn merge_from_ui(&self, mut incoming: Settings) -> Settings {
+        // Die Stelle des Begleiters merkt sich das Fenster selbst, die Oberfläche schickt sie nie mit
+        incoming.begleiter_pos = self.begleiter_pos;
         if incoming.anthropic_api_key.trim().is_empty() {
             incoming.anthropic_api_key = self.anthropic_api_key.clone();
         }
