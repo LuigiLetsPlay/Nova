@@ -39,6 +39,12 @@ class Shared(private val prefs: Prefs, private val link: PcLink) {
 
     fun pendingCount() = outbox().length()
 
+    /** Was er unterwegs gemerkt haben wollte und der PC noch nicht hat. */
+    fun vorgemerkteFakten(): List<String> = outbox().let { a ->
+        (0 until a.length()).mapNotNull { a.optJSONObject(it) }.filter { it.optString("name") == "fakt_merken" }
+            .map { it.optJSONObject("input")?.optString("inhalt").orEmpty() }.filter { it.isNotBlank() }
+    }
+
     /** Gesprächszeile fürs PC-Gedächtnis vormerken. */
     fun logTurn(rolle: String, text: String) {
         if (text.isBlank()) return
@@ -112,6 +118,7 @@ class Shared(private val prefs: Prefs, private val link: PcLink) {
             sk.optString("elevenlabs_model").takeIf { it.isNotBlank() }?.let { prefs.ttsModel = it }
             sk.optString("frei_groq_key").takeIf { it.isNotBlank() }?.let { prefs.freiGroq = it }
             sk.optString("frei_openrouter_key").takeIf { it.isNotBlank() }?.let { prefs.freiOpenrouter = it }
+            sk.optString("brille_schluessel").takeIf { it.isNotBlank() }?.let { t -> BrilleKrypto.ausLink(t)?.let { prefs.brilleToken = it } }
             sk.optString("azure_speech_region").takeIf { it.isNotBlank() }?.let { prefs.azureRegion = it }
         }
         prefs.snapshotAt = System.currentTimeMillis()

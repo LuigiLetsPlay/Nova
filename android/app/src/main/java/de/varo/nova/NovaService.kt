@@ -82,6 +82,7 @@ class NovaService : Service() {
     private lateinit var shared: Shared
     private lateinit var bubble: Bubble
     private lateinit var brain: Brain
+    private lateinit var brille: Brille
     private lateinit var power: PowerManager
     private var wakeLock: PowerManager.WakeLock? = null
     private lateinit var voices: Voices
@@ -114,6 +115,7 @@ class NovaService : Service() {
         // Unterwegs mit eigenen freien Schlüsseln: nicht lange über das Internet auf den PC warten
         brain.free = { body -> if (prefs.paired) link.ki(body, viaInternet = !FreeDirect.available(prefs)) else throw IllegalStateException("nicht gekoppelt") }
         voice.viaPc = { wav -> if (prefs.paired) link.transcribe(wav) else "" to "nicht gekoppelt" }
+        brille = Brille(this, prefs, shared, link, scope, ::tools, ::musik)
         reloadSettings()
         getSystemService(NotificationManager::class.java).apply {
             createNotificationChannel(NotificationChannel(CHANNEL, "Nova ist hier", NotificationManager.IMPORTANCE_LOW))
@@ -127,6 +129,7 @@ class NovaService : Service() {
         if (prefs.paired) relay.start()
         running = true
         Autostart.schedule(this)
+        brille.start()
         // Handy-Steuerung: neue Nachrichten ansagen (oder Nova am PC melden)
         Messages.onNew = { onMessage() }
     }
@@ -191,6 +194,7 @@ class NovaService : Service() {
             ACTION_RELOAD -> {
                 reloadSettings()
                 if (prefs.paired) relay.start()
+                brille.start()
             }
             ACTION_MIC -> if (living) startForegroundSafe(mic = true)
         }
@@ -208,6 +212,7 @@ class NovaService : Service() {
         status = "Aus"
         scope.cancel()
         relay.stop()
+        brille.stop()
         bubble.hide(animated = false)
         voice.release()
         runCatching { wakeLock?.release() }
@@ -452,6 +457,7 @@ class NovaService : Service() {
         while (scope.isActive) {
             // Wartet Nova am PC, schaut das Handy im WLAN alle 5 s nach, ob es ihn holen soll (die Anfrage ist winzig)
             delay(if (living) 30_000 else if (onWifi()) 5_000 else 20_000)
+            brille.start() // der Brillen-Schlüssel kann gerade vom PC gekommen sein
             if (!prefs.paired) continue
             val st = withContext(Dispatchers.IO) { link.status(viaInternet = false) }
             if (st == null) {
@@ -526,6 +532,12 @@ class NovaService : Service() {
             messageBatch = false
             val items = Messages.unannounced()
             if (items.isEmpty()) return@launch
+            // Trägt er die Brille und Nova ist dort offen, dann dort melden, sonst nirgends doppelt
+            if (brille.offen && Messages.mayAnnounce(this@NovaService) && brille.melde(items)) {
+                items.forEach { it.announced = true }
+                log("Nachrichten auf der Brille gemeldet: ${items.size}")
+                return@launch
+            }
             if (!living) {
                 if (!prefs.paired) return@launch
                 // Übers Internet nur sparsam (ntfy hat ein Tageslimit)

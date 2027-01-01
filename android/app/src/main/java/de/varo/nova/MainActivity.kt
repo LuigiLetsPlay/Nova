@@ -214,6 +214,23 @@ class MainActivity : Activity() {
         box.addView(text("Handy steuern: Nova liest, wer dir schreibt, öffnet Apps und den Kalender, tippt und wischt für dich und schickt Nachrichten, aber nur, wenn du es sagst.", 14f, Color.rgb(139, 148, 158)))
         box.addView(button("Handy steuern erlauben", primary = true) { Freigabe.ask(this) })
 
+        section("🕶  Brille", "Nova auf der Meta-Brille nutzt dieses Handy")
+        box.addView(text("Mit dem Handy in der Tasche kann Nova auf der Brille Nachrichten, Gedächtnis, Kalender, Listen und Musik, auch wenn der PC aus ist.", 14f, Color.rgb(139, 148, 158)))
+        val brilleInfo = text(if (prefs.brilleToken.isNotEmpty()) "✓ Mit der Brille verbunden." else "Noch nicht verbunden. Kommt von selbst vom PC (ab Nova 0.67.10), oder füg hier den Brillen-Link ein.", 14f, Color.rgb(139, 148, 158))
+        box.addView(brilleInfo)
+        val brilleLink = field("Brillen-Link (aus Nova am PC oder der Meta-AI-App)", secret = true)
+        box.addView(brilleLink)
+        box.addView(button("Verbinden") {
+            val t = BrilleKrypto.ausLink(brilleLink.text.toString())
+            if (t == null) brilleInfo.text = "In diesem Text steckt kein Brillen-Schlüssel. Er muss „#k=“ enthalten."
+            else {
+                prefs.brilleToken = t
+                brilleLink.setText("")
+                brilleInfo.text = if (NovaService.running) "✓ Gespeichert. Öffne Nova auf der Brille." else "✓ Gespeichert. Starte jetzt Nova oben."
+                reloadService()
+            }
+        })
+
         section("🔑  Schlüssel", "kommen automatisch vom PC")
         box.addView(text("Die Schlüssel trägst du am PC ein, das Handy bekommt sie automatisch. ✓ = gespeichert.", 13f, Color.rgb(110, 118, 129)))
         val keyList = text("", 14f, Color.rgb(139, 148, 158))

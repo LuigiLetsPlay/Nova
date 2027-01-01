@@ -30,6 +30,10 @@ class Messages : NotificationListenerService() {
         val time: Long,
         val reply: Notification.Action?,
         val key: String,
+        /** Name des Chats (bei Gruppen der Gruppenname) und wer darin geschrieben hat */
+        val chat: String = from,
+        val sender: String = from,
+        val group: Boolean = false,
     ) {
         /** Schon angesagt (oder er hat es selbst am Handy geöffnet)? */
         @Volatile var announced = false
@@ -130,7 +134,12 @@ class Messages : NotificationListenerService() {
             val hit = list().firstOrNull { m ->
                 m.reply != null && m.from.lowercase().contains(want) && (app.isNullOrBlank() || m.app.lowercase().contains(app.lowercase()))
             } ?: return "Von „$to“ ist gerade keine Nachricht mit Antwort-Funktion da."
-            val action = hit.reply!!
+            return quickReply(context, hit, text)
+        }
+
+        /** Schickt [text] über die „Antworten“-Funktion genau dieser Nachricht. Wer das darf, prüft der Aufrufer. */
+        fun quickReply(context: Context, hit: Incoming, text: String): String {
+            val action = hit.reply ?: return "Diese Nachricht lässt keine Schnellantwort zu."
             val inputs = action.remoteInputs ?: return "Diese Nachricht lässt keine Schnellantwort zu."
             val intent = Intent()
             val bundle = Bundle()
@@ -204,7 +213,8 @@ class Messages : NotificationListenerService() {
         if (last != null && last.getCharSequence("sender") == null && last.get("sender_person") == null &&
             extras.getCharSequence(Notification.EXTRA_CONVERSATION_TITLE) == null && messages.size > 1) return
         val sender = last?.getCharSequence("sender")?.toString()
-        val from = if (sender != null && sender != title && extras.getBoolean(Notification.EXTRA_IS_GROUP_CONVERSATION)) "$sender in $title" else title
+        val group = sender != null && sender != title && extras.getBoolean(Notification.EXTRA_IS_GROUP_CONVERSATION)
+        val from = if (group) "$sender in $title" else title
         val text = last?.getCharSequence("text")?.toString()
             ?: extras.getCharSequence(Notification.EXTRA_TEXT)?.toString() ?: return
         if (text.isBlank()) return
@@ -215,10 +225,10 @@ class Messages : NotificationListenerService() {
                 // Gleiche Nachricht nochmal (Benachrichtigung aktualisiert): nur die Antwort-Funktion erneuern
                 val old = recent.first { it.pkg == sbn.packageName && it.from == from && it.text == text }
                 recent.remove(old)
-                recent.add(Incoming(app, sbn.packageName, from, text, old.time, reply, sbn.key).also { it.announced = old.announced; it.known = old.known })
+                recent.add(Incoming(app, sbn.packageName, from, text, old.time, reply, sbn.key, title, sender ?: title, group).also { it.announced = old.announced; it.known = old.known })
                 return
             }
-            item = Incoming(app, sbn.packageName, from, text, sbn.postTime, reply, sbn.key)
+            item = Incoming(app, sbn.packageName, from, text, sbn.postTime, reply, sbn.key, title, sender ?: title, group)
             recent.add(item)
             while (recent.size > 40) recent.removeAt(0)
         }

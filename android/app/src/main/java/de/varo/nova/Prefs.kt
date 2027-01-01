@@ -83,6 +83,11 @@ class Prefs(context: Context) {
 
     val paired get() = pcToken.isNotEmpty()
 
+    /** Schlüssel der Brillen-App (aus dem Brillen-Link, oder automatisch vom PC): damit ist das Handy ihr Rückhalt */
+    var brilleToken: String
+        get() = secret("brille_token")
+        set(v) = putSecret("brille_token", v.trim())
+
     /** Briefkasten-Server für die Fernverbindung (kommt vom PC) */
     var relayUrl: String
         get() = str("relay_url", "https://ntfy.sh")
