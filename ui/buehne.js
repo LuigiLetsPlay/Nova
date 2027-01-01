@@ -606,6 +606,34 @@ function cesiumBibliothek() {
   });
   return cesiumLaden;
 }
+/** Von weitem bläulich, beim Reinzoomen echte Farben wie bei Google Maps: Das Satellitenbild wird mit der
+ *  Kamerahöhe (über ~4000 km blau, unter ~200 km echt) entsättigt und durchsichtig über tiefes Blau gelegt. */
+function c3Blaustich(C, viewer, sat) {
+  if (!sat) return;
+  const blau = C.Color.fromCssColorString("#1550a0");
+  viewer.scene.globe.baseColor = blau;
+  const atm = viewer.scene.skyAtmosphere;
+  let letzt = -1;
+  const anpassen = () => {
+    const h = viewer.camera.positionCartographic.height;
+    let t = (Math.log10(Math.max(1, h)) - 5.3) / (6.6 - 5.3);
+    t = Math.max(0, Math.min(1, t)); t = t * t * (3 - 2 * t);
+    if (Math.abs(t - letzt) < 0.003) return;
+    letzt = t;
+    sat.alpha = 1 - 0.6 * t;
+    sat.saturation = 1.18 - 1.1 * t;    // nah etwas kräftiger als das Original (Google-Look), weit fast grau
+    sat.brightness = 1.04 - 0.04 * t;
+    sat.contrast = 1.06 + 0.1 * t;
+    if (atm) { atm.hueShift = 0.04 * t; atm.saturationShift = 0.1 * t; }
+    // der helle Dunst über dem Boden würde das Blau von weitem ausbleichen
+    viewer.scene.globe.showGroundAtmosphere = t < 0.35;
+    viewer.scene.requestRender();
+  };
+  viewer.scene.preRender.addEventListener(anpassen);
+  viewer.camera.changed.addEventListener(anpassen);
+  anpassen();
+}
+window.c3Blaustich = c3Blaustich;
 function c3Weg() { try { if (kmLage && kmLage.c3) { kmLage.c3.viewer.destroy(); kmLage.c3 = null; } } catch {} }
 /** Baut den Cesium-Globus in `el`. Liefert { viewer, C, google } */
 async function c3Bauen(el, key) {
@@ -630,10 +658,11 @@ async function c3Bauen(el, key) {
     } catch (e) { console.warn("Google 3D:", e); }
   }
   if (!google) {
-    viewer.imageryLayers.addImageryProvider(new C.UrlTemplateImageryProvider({
+    const sat = viewer.imageryLayers.addImageryProvider(new C.UrlTemplateImageryProvider({
       url: "https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}",
       maximumLevel: 19, credit: "Esri, Maxar, Earthstar Geographics",
     }));
+    c3Blaustich(C, viewer, sat);
     viewer.imageryLayers.addImageryProvider(new C.UrlTemplateImageryProvider({
       url: "https://server.arcgisonline.com/ArcGIS/rest/services/Reference/World_Boundaries_and_Places/MapServer/tile/{z}/{y}/{x}",
       maximumLevel: 19, credit: "Esri",

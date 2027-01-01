@@ -60,14 +60,15 @@ function k3Bauen() {
       selectionIndicator: false, terrainProvider: terrain, requestRenderMode: false,
     });
     const sc = viewer.scene;
-    viewer.imageryLayers.addImageryProvider(new C.UrlTemplateImageryProvider({
+    const sat = viewer.imageryLayers.addImageryProvider(new C.UrlTemplateImageryProvider({
       url: "https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}", maximumLevel: 19, credit: "Esri, Maxar, Earthstar Geographics" }));
+    if (typeof c3Blaustich === "function") c3Blaustich(C, viewer, sat);
     const strassen = viewer.imageryLayers.addImageryProvider(new C.UrlTemplateImageryProvider({
       url: "https://server.arcgisonline.com/ArcGIS/rest/services/Reference/World_Transportation/MapServer/tile/{z}/{y}/{x}", maximumLevel: 19, credit: "Esri" }));
     strassen.alpha = 0.85;
     viewer.imageryLayers.addImageryProvider(new C.UrlTemplateImageryProvider({
       url: "https://server.arcgisonline.com/ArcGIS/rest/services/Reference/World_Boundaries_and_Places/MapServer/tile/{z}/{y}/{x}", maximumLevel: 19, credit: "Esri" }));
-    sc.globe.baseColor = C.Color.fromCssColorString("#0b1d26");
+    if (typeof c3Blaustich !== "function") sc.globe.baseColor = C.Color.fromCssColorString("#0b1d26");
     sc.globe.depthTestAgainstTerrain = true;
     sc.globe.maximumScreenSpaceError = 1.6; // schärferes Gelände
     if ("verticalExaggeration" in sc) sc.verticalExaggeration = 1.5; // Berge etwas betonen

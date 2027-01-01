@@ -39,46 +39,85 @@ class MainActivity : Activity() {
         if (NovaService.running) NovaService.start(this, NovaService.ACTION_RELOAD)
     }
 
+    // ---- Glas-Look wie auf der Brille: Verlauf hell (oben links) → dunkel, feine helle Kante, runde Pillen ----
+    private val cText = Color.rgb(240, 244, 250)
+    private val cText2 = Color.rgb(207, 211, 217)
+    private val cText3 = Color.rgb(163, 169, 180)
+    private val cAkzent = Color.rgb(127, 232, 255)
+
+    /** art: "karte" (normale Glaskarte), "hell" (Hauptknopf), "tief" (Felder, Nebenknöpfe), "blau" (Startkarte) */
+    private fun glas(art: String, radius: Float = 24f) = GradientDrawable(
+        GradientDrawable.Orientation.TL_BR,
+        when (art) {
+            "hell" -> intArrayOf(Color.argb(235, 150, 158, 172), Color.argb(235, 82, 90, 104), Color.argb(235, 50, 54, 64))
+            "tief" -> intArrayOf(Color.argb(200, 40, 45, 56), Color.argb(210, 20, 22, 30), Color.argb(220, 12, 13, 18))
+            "blau" -> intArrayOf(Color.argb(210, 56, 110, 160), Color.argb(215, 26, 44, 70), Color.argb(225, 14, 20, 32))
+            else -> intArrayOf(Color.argb(150, 86, 94, 108), Color.argb(160, 44, 48, 58), Color.argb(185, 22, 24, 30))
+        },
+    ).apply {
+        cornerRadius = dp(radius).toFloat()
+        setStroke(dp(1f), Color.argb(if (art == "hell") 150 else if (art == "tief") 45 else 70, 255, 255, 255))
+    }
+
+    /** Hintergrund: tiefes Blau mit weichem Blau oben links und warmem Licht oben rechts (wie die Brillen-Vorschau) */
+    private fun hintergrund(): android.graphics.drawable.Drawable {
+        fun fleck(farbe: Int, x: Float, y: Float, r: Float) = GradientDrawable().apply {
+            gradientType = GradientDrawable.RADIAL_GRADIENT; colors = intArrayOf(farbe, Color.TRANSPARENT)
+            gradientRadius = dp(r).toFloat(); setGradientCenter(x, y)
+        }
+        val basis = GradientDrawable(GradientDrawable.Orientation.TOP_BOTTOM, intArrayOf(Color.rgb(10, 18, 32), Color.rgb(5, 8, 14), Color.rgb(3, 4, 8)))
+        return android.graphics.drawable.LayerDrawable(arrayOf(basis,
+            fleck(Color.argb(90, 56, 120, 190), 0.15f, 0.08f, 300f),
+            fleck(Color.argb(55, 214, 150, 80), 0.9f, 0.04f, 240f),
+            fleck(Color.argb(50, 40, 90, 150), 0.5f, 1.0f, 340f)))
+    }
+
     @SuppressLint("UseSwitchCompatOrMaterialCode")
     private fun switch(s: String, on: Boolean, change: (Boolean) -> Unit) = Switch(this).apply {
-        text = s; setTextColor(Color.rgb(230, 237, 243)); textSize = 15f
+        text = s; setTextColor(cText2); textSize = 15f
         isChecked = on
-        setPadding(0, dp(8f), 0, dp(8f))
+        setPadding(dp(14f), dp(12f), dp(12f), dp(12f))
+        background = GradientDrawable().apply { cornerRadius = dp(16f).toFloat(); setColor(Color.argb(12, 255, 255, 255)); setStroke(dp(1f), Color.argb(14, 255, 255, 255)) }
+        val zust = arrayOf(intArrayOf(android.R.attr.state_checked), intArrayOf())
+        thumbTintList = android.content.res.ColorStateList(zust, intArrayOf(Color.WHITE, Color.rgb(201, 206, 214)))
+        trackTintList = android.content.res.ColorStateList(zust, intArrayOf(Color.rgb(63, 184, 216), Color.argb(70, 255, 255, 255)))
+        layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply { topMargin = dp(8f) }
         setOnCheckedChangeListener { _, v -> change(v); reloadService() }
     }
 
     private fun dp(v: Float) = TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_DIP, v, resources.displayMetrics).toInt()
 
-    private fun text(s: String, size: Float = 15f, color: Int = Color.rgb(230, 237, 243), bold: Boolean = false) =
+    private fun text(s: String, size: Float = 15f, color: Int = Color.rgb(240, 244, 250), bold: Boolean = false) =
         TextView(this).apply {
             text = s; textSize = size; setTextColor(color)
             if (bold) typeface = Typeface.DEFAULT_BOLD
             setPadding(0, dp(6f), 0, dp(6f))
+            setLineSpacing(0f, 1.12f)
         }
 
-    private fun heading(s: String) = text(s, 13f, Color.rgb(127, 227, 255), true).apply { setPadding(0, dp(22f), 0, dp(4f)) }
+    /** Kleine Überschrift über einer Gruppe von Karten */
+    private fun heading(s: String) = text(s.uppercase(), 11.5f, cText3, true).apply { letterSpacing = 0.16f; setPadding(dp(6f), dp(26f), 0, dp(2f)) }
 
     private fun button(s: String, primary: Boolean = false, onClick: () -> Unit) = Button(this).apply {
         text = s; isAllCaps = false; textSize = 15f
-        setTextColor(if (primary) Color.rgb(2, 3, 5) else Color.rgb(230, 237, 243))
-        background = GradientDrawable().apply {
-            cornerRadius = dp(12f).toFloat()
-            setColor(if (primary) Color.rgb(127, 227, 255) else Color.rgb(22, 27, 34))
-        }
+        setTextColor(if (primary) Color.WHITE else cText2)
+        if (primary) typeface = Typeface.DEFAULT_BOLD
+        background = glas(if (primary) "hell" else "tief", 999f)
+        stateListAnimator = null; elevation = 0f
         setOnClickListener { onClick() }
-        layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, dp(50f)).apply { topMargin = dp(8f) }
+        layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, dp(50f)).apply { topMargin = dp(10f) }
     }
 
     private fun field(hint: String, value: String = "", secret: Boolean = false, number: Boolean = false) = EditText(this).apply {
         this.hint = hint; setText(value); textSize = 15f
-        setTextColor(Color.rgb(230, 237, 243)); setHintTextColor(Color.rgb(110, 118, 129))
+        setTextColor(cText); setHintTextColor(cText3)
         inputType = when {
             number -> InputType.TYPE_CLASS_NUMBER
             secret -> InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD
             else -> InputType.TYPE_CLASS_TEXT
         }
-        background = GradientDrawable().apply { cornerRadius = dp(10f).toFloat(); setColor(Color.rgb(14, 17, 23)) }
-        setPadding(dp(14f), dp(12f), dp(14f), dp(12f))
+        background = glas("tief", 16f)
+        setPadding(dp(16f), dp(13f), dp(16f), dp(13f))
         layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply { topMargin = dp(8f) }
     }
 
@@ -88,60 +127,82 @@ class MainActivity : Activity() {
         prefs = Prefs(this)
         val col = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            setPadding(dp(20f), dp(28f), dp(20f), dp(40f))
+            setPadding(dp(16f), dp(24f), dp(16f), dp(40f))
         }
-        col.addView(EyesView(this).apply { layoutParams = LinearLayout.LayoutParams(dp(84f), dp(84f)) })
-        col.addView(text("Nova", 28f, bold = true))
-        status = text("", 14f, Color.rgb(139, 148, 158))
-        col.addView(status)
+        val kopf = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            gravity = android.view.Gravity.CENTER_HORIZONTAL
+            background = glas("blau", 30f)
+            setPadding(dp(20f), dp(22f), dp(20f), dp(20f))
+        }
+        kopf.addView(EyesView(this).apply { layoutParams = LinearLayout.LayoutParams(dp(92f), dp(92f)) })
+        kopf.addView(text("Nova", 30f, bold = true).apply { gravity = android.view.Gravity.CENTER })
+        status = text("", 14f, cText2).apply { gravity = android.view.Gravity.CENTER }
+        kopf.addView(status)
         startBtn = button("Nova starten", primary = true) { toggleNova() }
-        col.addView(startBtn)
+        kopf.addView(startBtn)
+        col.addView(kopf)
 
         // Einstellungen als aufklappbare Gruppen: nur die Überschriften sind sichtbar, Tippen klappt auf
         var box: LinearLayout = col
         fun section(title: String, info: String) {
-            val content = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; visibility = android.view.View.GONE; setPadding(dp(6f), 0, 0, dp(10f)) }
-            val head = LinearLayout(this).apply {
+            val karte = LinearLayout(this).apply {
                 orientation = LinearLayout.VERTICAL
-                setPadding(dp(14f), dp(12f), dp(14f), dp(12f))
-                background = android.graphics.drawable.GradientDrawable().apply { cornerRadius = dp(12f).toFloat(); setColor(Color.rgb(13, 17, 23)) }
+                background = glas("karte")
                 layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply { topMargin = dp(10f) }
             }
-            val t = text("▸  $title", 16f, bold = true)
-            head.addView(t)
-            head.addView(text(info, 12.5f, Color.rgb(110, 118, 129)))
+            val content = LinearLayout(this).apply {
+                orientation = LinearLayout.VERTICAL; visibility = android.view.View.GONE
+                setPadding(dp(18f), dp(4f), dp(18f), dp(18f))
+            }
+            val head = LinearLayout(this).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = android.view.Gravity.CENTER_VERTICAL
+                setPadding(dp(18f), dp(15f), dp(16f), dp(15f))
+            }
+            val texte = LinearLayout(this).apply {
+                orientation = LinearLayout.VERTICAL
+                layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+            }
+            texte.addView(text(title, 16.5f, cText, true).apply { setPadding(0, 0, 0, dp(2f)) })
+            texte.addView(text(info, 12.5f, cText3).apply { setPadding(0, 0, 0, 0) })
+            val pfeil = text("›", 24f, cText3).apply { setPadding(dp(8f), 0, dp(4f), dp(2f)) }
+            head.addView(texte); head.addView(pfeil)
             head.setOnClickListener {
                 val open = content.visibility != android.view.View.VISIBLE
                 content.visibility = if (open) android.view.View.VISIBLE else android.view.View.GONE
-                t.text = (if (open) "▾  " else "▸  ") + title
+                pfeil.animate().rotation(if (open) 90f else 0f).setDuration(200).start()
             }
-            col.addView(head)
-            col.addView(content)
+            karte.addView(head)
+            karte.addView(content)
+            col.addView(karte)
             box = content
         }
 
-        section("🔐  Berechtigungen", "Mikrofon, Symbol, Benachrichtigungen")
-        permInfo = text("", 14f, Color.rgb(139, 148, 158))
+        col.addView(heading("Einrichten"))
+        section("Berechtigungen", "Mikrofon, Symbol, Benachrichtigungen")
+        permInfo = text("", 14f, cText2)
         box.addView(permInfo)
         box.addView(button("Berechtigungen erteilen") { askPermissions() })
 
-        section("💻  Mit dem PC koppeln", "Verbindung testen, PC einschalten")
-        box.addView(text("Einfach: Handy und PC im selben WLAN, Nova am PC läuft. „Automatisch koppeln“ tippen und am PC auf „Erlauben“ klicken (oder „ja“ sagen). Danach findet Nova den PC auch unterwegs übers Internet.", 14f, Color.rgb(139, 148, 158)))
+        section("Mit dem PC koppeln", "Verbindung testen, PC einschalten")
+        box.addView(text("Einfach: Handy und PC im selben WLAN, Nova am PC läuft. „Automatisch koppeln“ tippen und am PC auf „Erlauben“ klicken (oder „ja“ sagen). Danach findet Nova den PC auch unterwegs übers Internet.", 14f, cText2))
         box.addView(button("Automatisch koppeln (ohne Code)", primary = true) { pairAuto() })
-        box.addView(text("Oder mit Code: Am PC zu Nova sagen „Verbinde mein Handy“ und den Code hier eingeben.", 13f, Color.rgb(110, 118, 129)))
+        box.addView(text("Oder mit Code: Am PC zu Nova sagen „Verbinde mein Handy“ und den Code hier eingeben.", 13f, cText3))
         val code = field("Code vom PC (6 Ziffern)", number = true)
         val host = field("IP-Adresse des PCs (leer = automatisch suchen)", prefs.pcHost)
-        box.addView(code); col.addView(host)
-        pairInfo = text("", 14f, Color.rgb(139, 148, 158))
+        box.addView(code); box.addView(host)
+        pairInfo = text("", 14f, cText2)
         box.addView(button("Koppeln") { pair(code.text.toString(), host.text.toString()) })
         box.addView(pairInfo)
 
-        val diag = text("", 14f, Color.rgb(139, 148, 158))
+        val diag = text("", 14f, cText2)
         box.addView(button("Verbindung zum PC testen") { testPc(diag) })
         box.addView(button("PC einschalten (Test)") { wakeTest(diag) })
         box.addView(diag)
 
-        section("👂  Zuhören", "Immer zuhören, Bildschirm aus, Empfindlichkeit")
+        col.addView(heading("Hören & Sprechen"))
+        section("Zuhören", "Immer zuhören, Bildschirm aus, Empfindlichkeit")
         box.addView(switch("Immer zuhören (auf „Nova“). Aus = nur nach Tippen aufs Symbol.", prefs.listenMode == "immer") {
             prefs.listenMode = if (it) "immer" else "tippen"
         })
@@ -151,7 +212,7 @@ class MainActivity : Activity() {
         box.addView(switch("Mit zweimal Schnipsen wecken (zusätzlich zum Weckwort)", prefs.snapWake) {
             prefs.snapWake = it; reloadService()
         })
-        val sensLabel = text("", 14f, Color.rgb(139, 148, 158))
+        val sensLabel = text("", 14f, cText2)
         fun sensText(v: Int) = "Empfindlichkeit: $v von 5 " + when (v) {
             1 -> "(nur laut und nah)"; 2 -> "(eher unempfindlich)"; 4 -> "(empfindlich)"; 5 -> "(sehr empfindlich, auch leise)"; else -> "(normal)"
         }
@@ -159,6 +220,9 @@ class MainActivity : Activity() {
         box.addView(sensLabel)
         box.addView(SeekBar(this).apply {
             max = 4; progress = prefs.sensitivity - 1
+            progressTintList = android.content.res.ColorStateList.valueOf(cAkzent)
+            thumbTintList = android.content.res.ColorStateList.valueOf(cAkzent)
+            progressBackgroundTintList = android.content.res.ColorStateList.valueOf(Color.argb(60, 255, 255, 255))
             setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
                 override fun onProgressChanged(sb: SeekBar?, p: Int, user: Boolean) { sensLabel.text = sensText(p + 1) }
                 override fun onStartTrackingTouch(sb: SeekBar?) {}
@@ -166,9 +230,9 @@ class MainActivity : Activity() {
             })
         })
 
-        section("🎙  Nur meine Stimme", "Stimme einlernen, Stimmschloss")
-        box.addView(text("Nova lernt deine Stimme mit fünf kurzen Sätzen und reagiert danach nur noch auf dich. Das ist ein Komfort-Schutz, kein Passwort: eine sehr ähnliche Stimme kann durchrutschen.", 14f, Color.rgb(139, 148, 158)))
-        val enrollInfo = text(if (prefs.voicePrint.isNotEmpty()) "Deine Stimme ist eingelernt." else "Noch nicht eingelernt.", 14f, Color.rgb(139, 148, 158))
+        section("Nur meine Stimme", "Stimme einlernen, Stimmschloss")
+        box.addView(text("Nova lernt deine Stimme mit fünf kurzen Sätzen und reagiert danach nur noch auf dich. Das ist ein Komfort-Schutz, kein Passwort: eine sehr ähnliche Stimme kann durchrutschen.", 14f, cText2))
+        val enrollInfo = text(if (prefs.voicePrint.isNotEmpty()) "Deine Stimme ist eingelernt." else "Noch nicht eingelernt.", 14f, cText2)
         lateinit var lockSwitch: Switch
         box.addView(button("Stimme einlernen") { enroll(enrollInfo) { lockSwitch.isEnabled = true; lockSwitch.isChecked = true } })
         box.addView(enrollInfo)
@@ -176,8 +240,8 @@ class MainActivity : Activity() {
         lockSwitch.isEnabled = prefs.voicePrint.isNotEmpty()
         box.addView(lockSwitch)
 
-        section("🔊  Novas Stimme", "ElevenLabs, Google oder Handy-Stimme")
-        val voiceInfo = text("", 14f, Color.rgb(139, 148, 158))
+        section("Novas Stimme", "ElevenLabs, Google oder Handy-Stimme")
+        val voiceInfo = text("", 14f, cText2)
         fun voiceText(): String {
             val google = prefs.freiGoogle.isNotEmpty() && prefs.googleStimme != "aus"
             val free = if (google) "die Google-Stimme „${prefs.googleStimme}“ (gleich wie am PC, wählst du am PC aus)"
@@ -186,7 +250,7 @@ class MainActivity : Activity() {
         }
         voiceInfo.text = voiceText()
         box.addView(voiceInfo)
-        box.addView(text("Klingt Nova am Handy manchmal nach einer Frau? Das ist die Ersatzstimme des Handys, wenn Google gerade im Limit ist. Tipp unten so oft, bis dir die Stimme gefällt; Nova merkt sich deine Wahl.", 13f, Color.rgb(110, 118, 129)))
+        box.addView(text("Klingt Nova am Handy manchmal nach einer Frau? Das ist die Ersatzstimme des Handys, wenn Google gerade im Limit ist. Tipp unten so oft, bis dir die Stimme gefällt; Nova merkt sich deine Wahl.", 13f, cText3))
         box.addView(button("Ersatzstimme wechseln und probehören") {
             val v = voice ?: Voice(this, prefs).also { voice = it }
             val list = v.germanVoices()
@@ -204,19 +268,20 @@ class MainActivity : Activity() {
             voiceInfo.text = voiceText()
         })
 
-        section("💬  Nachrichten & Handy steuern", "WhatsApp, Discord, Apps bedienen")
-        box.addView(text("Damit Nova WhatsApp, Discord, Telegram & Co. vorlesen und darauf antworten kann (wie eine Smartwatch), braucht er Zugriff auf Benachrichtigungen. Für neue WhatsApps an jemanden braucht er deine Kontakte.", 14f, Color.rgb(139, 148, 158)))
+        col.addView(heading("Unterwegs"))
+        section("Nachrichten & Handy steuern", "WhatsApp, Discord, Apps bedienen")
+        box.addView(text("Damit Nova WhatsApp, Discord, Telegram & Co. vorlesen und darauf antworten kann (wie eine Smartwatch), braucht er Zugriff auf Benachrichtigungen. Für neue WhatsApps an jemanden braucht er deine Kontakte.", 14f, cText2))
         box.addView(button("Zugriff auf Benachrichtigungen") {
             startActivity(Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS))
         })
         box.addView(button("Kontakte erlauben") { requestPermissions(arrayOf(Manifest.permission.READ_CONTACTS), 2) })
         // Handy-Steuerung
-        box.addView(text("Handy steuern: Nova liest, wer dir schreibt, öffnet Apps und den Kalender, tippt und wischt für dich und schickt Nachrichten, aber nur, wenn du es sagst.", 14f, Color.rgb(139, 148, 158)))
+        box.addView(text("Handy steuern: Nova liest, wer dir schreibt, öffnet Apps und den Kalender, tippt und wischt für dich und schickt Nachrichten, aber nur, wenn du es sagst.", 14f, cText2))
         box.addView(button("Handy steuern erlauben", primary = true) { Freigabe.ask(this) })
 
-        section("🕶  Brille", "Nova auf der Meta-Brille nutzt dieses Handy")
-        box.addView(text("Mit dem Handy in der Tasche kann Nova auf der Brille Nachrichten, Gedächtnis, Kalender, Listen und Musik, auch wenn der PC aus ist.", 14f, Color.rgb(139, 148, 158)))
-        val brilleInfo = text(if (prefs.brilleToken.isNotEmpty()) "✓ Mit der Brille verbunden." else "Noch nicht verbunden. Kommt von selbst vom PC (ab Nova 0.67.10), oder füg hier den Brillen-Link ein.", 14f, Color.rgb(139, 148, 158))
+        section("Brille", "Nova auf der Meta-Brille nutzt dieses Handy")
+        box.addView(text("Mit dem Handy in der Tasche kann Nova auf der Brille Nachrichten, Gedächtnis, Kalender, Listen und Musik, auch wenn der PC aus ist.", 14f, cText2))
+        val brilleInfo = text(if (prefs.brilleToken.isNotEmpty()) "✓ Mit der Brille verbunden." else "Noch nicht verbunden. Kommt von selbst vom PC (ab Nova 0.67.10), oder füg hier den Brillen-Link ein.", 14f, cText2)
         box.addView(brilleInfo)
         val brilleLink = field("Brillen-Link (aus Nova am PC oder der Meta-AI-App)", secret = true)
         box.addView(brilleLink)
@@ -231,9 +296,10 @@ class MainActivity : Activity() {
             }
         })
 
-        section("🔑  Schlüssel", "kommen automatisch vom PC")
-        box.addView(text("Die Schlüssel trägst du am PC ein, das Handy bekommt sie automatisch. ✓ = gespeichert.", 13f, Color.rgb(110, 118, 129)))
-        val keyList = text("", 14f, Color.rgb(139, 148, 158))
+        col.addView(heading("Technik"))
+        section("Schlüssel", "kommen automatisch vom PC")
+        box.addView(text("Die Schlüssel trägst du am PC ein, das Handy bekommt sie automatisch. ✓ = gespeichert.", 13f, cText3))
+        val keyList = text("", 14f, cText2)
         fun keyLine(name: String, has: Boolean) = (if (has) "✓  " else "–  ") + name + (if (has) "" else " (fehlt)")
         fun keyText() = listOf(
             keyLine("Google AI Studio (freie KI + Stimme)", prefs.freiGoogle.isNotEmpty()),
@@ -245,11 +311,11 @@ class MainActivity : Activity() {
         ).joinToString("\n")
         keyList.text = keyText()
         box.addView(keyList)
-        box.addView(text("Von Hand eintragen (nur falls nötig):", 13f, Color.rgb(110, 118, 129)))
+        box.addView(text("Von Hand eintragen (nur falls nötig):", 13f, cText3))
         val anth = field(if (prefs.anthropicKey.isNotEmpty()) "Claude-Schlüssel gespeichert" else "Claude API-Schlüssel", secret = true)
         val eleven = field(if (prefs.elevenKey.isNotEmpty()) "ElevenLabs-Schlüssel gespeichert" else "ElevenLabs API-Schlüssel", secret = true)
         val mac = field("MAC-Adresse des PCs (für Einschalten)", prefs.pcMac)
-        box.addView(anth); col.addView(eleven); col.addView(mac)
+        box.addView(anth); box.addView(eleven); box.addView(mac)
         box.addView(button("Speichern") {
             if (anth.text.isNotBlank()) prefs.anthropicKey = anth.text.toString()
             if (eleven.text.isNotBlank()) prefs.elevenKey = eleven.text.toString()
@@ -260,8 +326,8 @@ class MainActivity : Activity() {
             refresh()
         })
 
-        section("📋  Was macht Nova?", "Protokoll ansehen und kopieren")
-        val logView = text("", 12f, Color.rgb(139, 148, 158))
+        section("Was macht Nova?", "Protokoll ansehen und kopieren")
+        val logView = text("", 12f, cText2)
         box.addView(button("Protokoll anzeigen") {
             logView.text = NovaService.log.toList().takeLast(30).reversed().joinToString("\n").ifEmpty {
                 if (NovaService.running) "Noch nichts passiert." else "Nova läuft gerade nicht."
@@ -274,8 +340,9 @@ class MainActivity : Activity() {
         })
         box.addView(logView)
 
-        col.addView(text("\nTipp: Halte das Symbol gedrückt, um hierher zu kommen. Ziehen verschiebt es in eine andere Ecke.", 13f, Color.rgb(110, 118, 129)))
-        setContentView(ScrollView(this).apply { setBackgroundColor(Color.rgb(2, 3, 5)); addView(col) })
+        col.addView(text("Tipp: Halte das Symbol gedrückt, um hierher zu kommen. Ziehen verschiebt es in eine andere Ecke.", 13f, cText3).apply { setPadding(dp(6f), dp(20f), dp(6f), 0) })
+        window.statusBarColor = Color.rgb(10, 18, 32)
+        setContentView(ScrollView(this).apply { background = hintergrund(); isVerticalScrollBarEnabled = false; addView(col) })
     }
 
     override fun onDestroy() {

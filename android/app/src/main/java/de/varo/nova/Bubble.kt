@@ -179,8 +179,12 @@ class Bubble(private val context: Context, private val prefs: Prefs, private val
     val eyes = EyesView(context)
     private val caption = TextView(context).apply {
         setTextColor(Color.rgb(230, 237, 243)); textSize = 13f
-        setPadding(dp(10f), dp(6f), dp(10f), dp(6f)); maxWidth = dp(240f); visibility = View.GONE
-        background = GradientDrawable().apply { setColor(Color.argb(230, 14, 17, 23)); cornerRadius = dp(10f).toFloat() }
+        setPadding(dp(12f), dp(7f), dp(12f), dp(8f)); maxWidth = dp(240f); visibility = View.GONE
+        // Glas wie auf der Brille: Verlauf hell → dunkel mit feiner heller Kante
+        background = GradientDrawable(GradientDrawable.Orientation.TL_BR,
+            intArrayOf(Color.argb(235, 76, 84, 98), Color.argb(240, 40, 44, 54), Color.argb(245, 22, 24, 30))).apply {
+            cornerRadius = dp(16f).toFloat(); setStroke(dp(1f), Color.argb(80, 255, 255, 255))
+        }
     }
     private val root = LinearLayout(context).apply {
         orientation = LinearLayout.VERTICAL

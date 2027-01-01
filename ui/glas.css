@@ -1,0 +1,234 @@
+/* ===========================================================================
+   Glas-Look (0.67.12): wie Nova auf der Meta-Brille – getöntes Glas mit Verlauf von hell (oben links, als fiele
+   Licht darauf) nach dunkel, feine helle Kante, weiche Innenglut, runde Pillen. Dahinter ein tiefes Blau mit zwei
+   weichen Farbflecken. Kommt nach style.css und überschreibt nur das Aussehen, nie das Verhalten.
+   Farbwerte und Rundungen angelehnt an Metas „UI Toolkit for Meta Ray-Ban Display“ (Apache-2.0).
+   =========================================================================== */
+:root {
+  --g-fill: linear-gradient(155deg, rgba(86, 94, 108, 0.42) 0%, rgba(44, 48, 58, 0.46) 42%, rgba(20, 22, 28, 0.58) 100%);
+  --g-rand: linear-gradient(155deg, rgba(255, 255, 255, 0.42) 0%, rgba(255, 255, 255, 0.08) 40%, rgba(255, 255, 255, 0.03) 65%, rgba(255, 255, 255, 0.18) 100%);
+  --g-fill-hell: linear-gradient(155deg, rgba(150, 158, 172, 0.55) 0%, rgba(80, 88, 100, 0.5) 45%, rgba(48, 52, 62, 0.55) 100%);
+  --g-rand-hell: linear-gradient(155deg, #ffffff 0%, rgba(255, 255, 255, 0.35) 45%, rgba(255, 255, 255, 0.6) 100%);
+  --g-fill-tief: linear-gradient(155deg, rgba(40, 44, 54, 0.55) 0%, rgba(18, 20, 26, 0.6) 55%, rgba(10, 11, 15, 0.66) 100%);
+  --g-rand-tief: linear-gradient(155deg, rgba(255, 255, 255, 0.26) 0%, rgba(255, 255, 255, 0.06) 50%, rgba(255, 255, 255, 0.12) 100%);
+  --glas: var(--g-fill) padding-box, var(--g-rand) border-box;
+  --glas-hell: var(--g-fill-hell) padding-box, var(--g-rand-hell) border-box;
+  --glas-tief: var(--g-fill-tief) padding-box, var(--g-rand-tief) border-box;
+  --g-glut: inset 0 1px 0 rgba(255, 255, 255, 0.14), inset 0 0 16px 1px rgba(255, 255, 255, 0.06);
+  --g-schatten: 0 24px 60px rgba(0, 0, 0, 0.5), 0 2px 8px rgba(0, 0, 0, 0.3);
+  --g-blur: blur(26px) saturate(150%);
+  --text2: #cfd3d9; --text3: #a3a9b4;
+  --muted: rgba(233, 243, 255, 0.62);
+  --faint: rgba(233, 243, 255, 0.4);
+  --radius: 24px;
+}
+
+/* ---------- Hintergrund: tiefes Blau mit weichem Blau links und warmem Licht rechts ---------- */
+body:not(.buddy) .app::before {
+  content: ""; position: absolute; inset: 0; pointer-events: none; z-index: 0;
+  background:
+    radial-gradient(38% 46% at 18% 30%, rgba(56, 120, 190, 0.22), transparent 70%),
+    radial-gradient(30% 38% at 84% 18%, rgba(214, 150, 80, 0.13), transparent 70%),
+    radial-gradient(60% 50% at 50% 110%, rgba(40, 90, 150, 0.16), transparent 70%);
+}
+body:not(.buddy-on) { background: #04070d; }
+body.buddy-on .app {
+  background: linear-gradient(160deg, #0d1522 0%, #070b13 60%, #05070c 100%);
+  border: 1px solid rgba(255, 255, 255, 0.12); border-radius: 26px;
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.1);
+}
+.presence { z-index: 1; }
+
+/* ---------- Karten (Whiteboard) ---------- */
+.card {
+  background: var(--glas); border: 1.5px solid transparent; border-radius: var(--radius);
+  backdrop-filter: var(--g-blur); -webkit-backdrop-filter: var(--g-blur);
+  box-shadow: var(--g-glut), var(--g-schatten);
+}
+.card::before, .card::after { display: none; }
+.card h4, .card .title { letter-spacing: 0.01em; }
+
+/* ---------- Knöpfe ---------- */
+.ghost, .voices button, .km-bar button, .live-btn, .pair-ask button {
+  background: var(--glas-tief); border: 1px solid transparent; border-radius: 999px;
+  color: var(--text2); box-shadow: var(--g-glut); transition: filter 0.2s, transform 0.15s var(--ease), color 0.2s;
+}
+.ghost { padding: 9px 16px; }
+.ghost:hover, .voices button:hover, .km-bar button:hover, .live-btn:hover { color: #fff; filter: brightness(1.25); border-color: transparent; }
+.ghost:active, .primary:active { transform: scale(0.97); }
+.primary {
+  background: var(--glas-hell); border: 1px solid transparent; border-radius: 999px; color: #fff;
+  padding: 9px 22px; box-shadow: inset 0 0 12px 1px rgba(255, 255, 255, 0.18), 0 6px 18px rgba(0, 0, 0, 0.35);
+  text-shadow: 0 1px 2px rgba(0, 0, 0, 0.35);
+}
+.primary:hover { filter: brightness(1.12); }
+.km-bar button.on { background: linear-gradient(155deg, #bff4ff, #7fe8ff) padding-box, var(--g-rand-hell) border-box; color: #031418; }
+.icon-btn { border-radius: 999px; }
+.icon-btn:hover { background: rgba(255, 255, 255, 0.08); }
+
+/* ---------- Eingabe unten ---------- */
+.composer { background: var(--glas-tief); border: 1px solid transparent; box-shadow: var(--g-glut); backdrop-filter: var(--g-blur); }
+.composer:hover, .composer:focus-within { background: var(--glas); border-color: transparent; }
+
+/* ---------- Meldung oben ---------- */
+.toast {
+  background: var(--glas); border: 1px solid transparent; border-radius: 999px; padding: 11px 20px;
+  backdrop-filter: var(--g-blur); -webkit-backdrop-filter: var(--g-blur); box-shadow: var(--g-glut), var(--g-schatten);
+}
+.pair-ask { background: var(--glas); border: 1px solid transparent; border-radius: 22px; backdrop-filter: var(--g-blur); box-shadow: var(--g-glut), var(--g-schatten); }
+
+/* ---------- Begleiter: Blase und Menü aus Glas ---------- */
+body.buddy .buddy-blase {
+  background: var(--glas); border: 1px solid transparent; border-radius: 20px 20px 20px 6px;
+  backdrop-filter: var(--g-blur); box-shadow: var(--g-glut), 0 12px 30px rgba(0, 0, 0, 0.45);
+}
+body.buddy .buddy-blase::before { display: none; }
+body.buddy .buddy-menue { background: var(--glas); border: 1px solid transparent; backdrop-filter: var(--g-blur); box-shadow: var(--g-glut), 0 10px 24px rgba(0, 0, 0, 0.45); }
+body.buddy.bb-schreiben .composer { background: var(--glas); border-color: transparent; }
+
+/* ---------- Vollbild-Ansichten: Kopfzeile und Seitenleisten aus Glas ---------- */
+.ck-top { border-bottom: 0; background: linear-gradient(180deg, rgba(10, 16, 26, 0.6), rgba(10, 16, 26, 0)); }
+.ck-title { color: #dff6ff; letter-spacing: 0.26em; }
+.brain-pop, .ck-wx, .ck-focus.show {
+  background: var(--glas); border: 1px solid transparent; border-radius: 22px;
+  backdrop-filter: var(--g-blur); -webkit-backdrop-filter: var(--g-blur); box-shadow: var(--g-glut), var(--g-schatten);
+}
+.ck-focus.show { padding: 18px 22px; }
+.km-box { border-radius: 22px; border: 1px solid rgba(255, 255, 255, 0.14); box-shadow: var(--g-glut), var(--g-schatten); }
+
+/* ===========================================================================
+   Einstellungen: schwebende Glasscheibe mit Reitern, Suche und Karten
+   =========================================================================== */
+.settings {
+  top: 10px; right: 10px; bottom: 10px; width: min(480px, calc(100% - 20px));
+  padding: 0 0 0; border: 1.5px solid transparent; border-radius: 28px;
+  background: linear-gradient(160deg, rgba(34, 42, 56, 0.9) 0%, rgba(16, 20, 28, 0.94) 50%, rgba(10, 12, 18, 0.96) 100%) padding-box, var(--g-rand) border-box;
+  backdrop-filter: var(--g-blur); -webkit-backdrop-filter: var(--g-blur);
+  box-shadow: var(--g-glut), -20px 0 60px rgba(0, 0, 0, 0.5);
+  transform: translateX(calc(100% + 24px)); scrollbar-width: thin; scrollbar-color: rgba(255, 255, 255, 0.16) transparent;
+}
+.settings.open { transform: none; }
+body.compact .settings, body.buddy-on .settings { top: 6px; right: 6px; bottom: 6px; width: calc(100% - 12px); border-radius: 22px; }
+.settings > :not(.settings-top) { margin-left: 18px; margin-right: 18px; }
+.settings-top {
+  position: sticky; top: 0; z-index: 3; padding: 16px 18px 12px;
+  background: linear-gradient(180deg, rgba(24, 30, 42, 0.98) 70%, rgba(20, 25, 35, 0.9));
+  border-bottom: 1px solid rgba(255, 255, 255, 0.07);
+}
+.settings-head h2 { font-size: 20px; font-weight: 600; letter-spacing: 0.01em; }
+.set-suche {
+  display: flex; align-items: center; gap: 8px; margin: 12px 0 12px; padding: 0 14px;
+  border-radius: 999px; background: var(--glas-tief); border: 1px solid transparent; box-shadow: var(--g-glut); color: var(--faint);
+}
+.set-suche svg { flex: none; width: 16px; height: 16px; }
+.set-suche input { flex: 1; min-width: 0; background: transparent; border: 0; outline: none; color: var(--text); padding: 10px 0; font-size: 14px; }
+.set-suche input::placeholder { color: var(--faint); }
+.set-suche:focus-within { color: var(--accent); }
+.set-tabs {
+  display: grid; grid-template-columns: repeat(6, 1fr); gap: 4px; padding: 4px;
+  border-radius: 20px; background: rgba(0, 0, 0, 0.28); box-shadow: inset 0 1px 3px rgba(0, 0, 0, 0.4), inset 0 0 0 1px rgba(255, 255, 255, 0.05);
+}
+.set-tabs button {
+  display: flex; flex-direction: column; align-items: center; gap: 3px; min-width: 0;
+  padding: 8px 2px 7px; border: 1px solid transparent; border-radius: 16px; background: transparent;
+  color: var(--text3); font-size: 11px; font-weight: 600; letter-spacing: 0.01em; cursor: pointer; transition: color 0.2s, background 0.25s;
+}
+.set-tabs button svg { width: 19px; height: 19px; stroke-width: 1.7; }
+.set-tabs button span { max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.set-tabs button:hover { color: #fff; }
+.set-tabs button.an { background: var(--glas-hell); color: #fff; box-shadow: inset 0 0 10px 1px rgba(255, 255, 255, 0.16), 0 4px 12px rgba(0, 0, 0, 0.35); }
+.set-tabs button.an svg { color: var(--accent); }
+
+/* Karten in den Reitern */
+.settings details.group {
+  margin: 12px 0 0; padding: 0; border: 1.5px solid transparent; border-radius: 22px;
+  background: var(--glas); box-shadow: var(--g-glut), 0 8px 22px rgba(0, 0, 0, 0.25); overflow: hidden;
+}
+.settings details.group[hidden] { display: none; }
+.settings details.group[open] { padding-bottom: 0; }
+.settings details.group > summary {
+  position: relative; padding: 15px 44px 14px 18px; gap: 3px;
+}
+.settings details.group > summary .g-title { font-size: 15px; font-weight: 600; letter-spacing: 0.005em; color: #fff; }
+.settings details.group > summary .g-title::before, .settings details.group[open] > summary .g-title::before { content: none; }
+.settings .g-body > .hint:empty, .settings .g-body .row > .hint:empty { display: none; }
+.settings details.group > summary::after {
+  content: ""; position: absolute; right: 18px; top: 50%; width: 8px; height: 8px; margin-top: -6px;
+  border-right: 2px solid var(--text3); border-bottom: 2px solid var(--text3); transform: rotate(45deg); transition: transform 0.25s var(--ease);
+}
+.settings details.group[open] > summary::after { transform: rotate(-135deg); margin-top: -2px; }
+.settings details.group > summary .g-info { font-size: 12.5px; color: var(--text3); line-height: 1.35; }
+.settings details.group > summary .g-keys { position: absolute; right: 40px; top: 16px; font-size: 11px; font-weight: 600; padding: 2px 9px; border-radius: 999px; background: rgba(224, 168, 90, 0.14); color: #f0c080; }
+.settings details.group > summary .g-keys.ok { background: rgba(63, 191, 127, 0.14); color: #7ee8b0; }
+.settings .g-body {
+  display: flex; flex-direction: column; gap: 12px; padding: 14px 18px 18px;
+  border-top: 1px solid rgba(255, 255, 255, 0.07); background: rgba(0, 0, 0, 0.12);
+}
+.settings .set-leer { margin: 16px 4px; }
+
+/* Felder */
+.form { gap: 0; padding-bottom: 8px; }
+.form label { font-size: 13px; color: var(--text2); gap: 6px; }
+.form label small, .settings small { color: var(--text3); font-size: 11.5px; line-height: 1.4; }
+.form label.check {
+  align-items: flex-start; gap: 10px; padding: 10px 12px; border-radius: 16px; background: rgba(255, 255, 255, 0.035);
+  border: 1px solid rgba(255, 255, 255, 0.05); line-height: 1.4; cursor: pointer;
+}
+.form label.check input { margin-top: 2px; }
+.form input:not([type="checkbox"]), .form select, .form textarea {
+  background: var(--glas-tief); border: 1px solid transparent; border-radius: 14px; padding: 10px 13px;
+  box-shadow: inset 0 1px 2px rgba(0, 0, 0, 0.35), inset 0 0 0 1px rgba(255, 255, 255, 0.02); color: #fff;
+}
+.form select { appearance: none; -webkit-appearance: none; padding-right: 34px;
+  background: url("data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg' width='12' height='8' viewBox='0 0 12 8'><path d='M1 1.5 6 6.5 11 1.5' fill='none' stroke='%23a3a9b4' stroke-width='1.8' stroke-linecap='round'/></svg>") no-repeat right 13px center, var(--g-fill-tief) padding-box, var(--g-rand-tief) border-box; }
+.form select option { background: #141a24; color: #fff; }
+.form input:focus, .form select:focus, .form textarea:focus {
+  border-color: transparent; box-shadow: inset 0 1px 2px rgba(0, 0, 0, 0.35), 0 0 0 2px rgba(127, 232, 255, 0.45);
+}
+.form input[type="checkbox"] {
+  appearance: none; -webkit-appearance: none; flex: none; width: 36px; height: 21px; border-radius: 999px; position: relative; cursor: pointer;
+  background: rgba(255, 255, 255, 0.12); box-shadow: inset 0 1px 2px rgba(0, 0, 0, 0.4); transition: background 0.25s;
+}
+.form input[type="checkbox"]::after {
+  content: ""; position: absolute; top: 2px; left: 2px; width: 17px; height: 17px; border-radius: 50%;
+  background: linear-gradient(160deg, #fff, #c9ced6); box-shadow: 0 1px 3px rgba(0, 0, 0, 0.45); transition: transform 0.25s var(--ease);
+}
+.form input[type="checkbox"]:checked { background: linear-gradient(155deg, #8df0ff, #3fb8d8); }
+.form input[type="checkbox"]:checked::after { transform: translateX(15px); }
+.row { gap: 10px; flex-wrap: wrap; }
+.hint { color: var(--text3); line-height: 1.45; }
+.settings details.optional { margin: 2px 0; padding: 2px 14px; border: 1px dashed rgba(255, 255, 255, 0.14); border-radius: 16px; background: rgba(255, 255, 255, 0.02); }
+.settings details.optional[open] { padding-bottom: 12px; display: flex; flex-direction: column; gap: 10px; }
+.settings details.optional > summary { color: var(--text3); font-size: 12.5px; padding: 9px 0; }
+.key-badge { font-size: 11px; }
+#settings-form > .row.end {
+  position: sticky; bottom: 0; z-index: 2; margin: 16px -18px 0; padding: 12px 18px 14px;
+  background: linear-gradient(0deg, rgba(14, 18, 26, 0.98) 65%, rgba(14, 18, 26, 0));
+}
+
+/* Start-Reiter: Schlüssel-Übersicht und Selbsttest als eigene Glaskarten */
+.settings .schluessel { margin-top: 14px; padding: 16px 18px; border: 1.5px solid transparent; border-radius: 22px; background: var(--glas); box-shadow: var(--g-glut); }
+.settings .schluessel[hidden], .settings .selbsttest[hidden] { display: none; }
+.schluessel .sch-titel { font-size: 15px; color: #fff; }
+.schluessel .sch-chip { border-radius: 999px; padding: 5px 11px; font-size: 11.5px; background: rgba(255, 255, 255, 0.03); }
+.schluessel .sch-chip.ok { background: rgba(63, 191, 127, 0.14); border-color: rgba(110, 231, 160, 0.5); }
+.settings .selbsttest {
+  display: flex; flex-direction: column; gap: 8px; margin-top: 12px; padding: 16px 18px; border: 1.5px solid transparent; border-radius: 22px;
+  background: linear-gradient(155deg, rgba(60, 130, 170, 0.32), rgba(24, 40, 60, 0.45) 55%, rgba(14, 20, 30, 0.6)) padding-box, var(--g-rand) border-box;
+  box-shadow: var(--g-glut); border-bottom: 1.5px solid transparent;
+}
+.settings .selbsttest button { align-self: flex-start; background: var(--glas-hell); border: 1px solid transparent; border-radius: 999px; padding: 10px 20px; color: #fff; font-weight: 600; font-size: 14px; cursor: pointer; box-shadow: inset 0 0 12px 1px rgba(255, 255, 255, 0.16); }
+.settings .selbsttest small { color: var(--text2); font-size: 12.5px; }
+.gehirn-stand .gs-row { border-radius: 12px; background: rgba(255, 255, 255, 0.04); }
+.hoer-bericht, .mikro-pegel { border-radius: 14px; background: rgba(0, 0, 0, 0.25); border-color: rgba(255, 255, 255, 0.08); }
+.mikro-pegel { border-radius: 999px; }
+.mikro-pegel > div { background: linear-gradient(90deg, #3fb8d8, #8df0ff); }
+
+/* Knöpfe ohne eigene Klasse in den Einstellungen (Brillen-Link, Notizbuch, Twitch …) als Glas-Pillen */
+.settings .g-body button:not([class]) {
+  align-self: stretch; padding: 10px 16px; border-radius: 999px; border: 1px solid transparent; cursor: pointer;
+  background: var(--glas-tief); color: var(--text2); box-shadow: var(--g-glut); font-size: 14px; transition: filter 0.2s, color 0.2s;
+}
+.settings .g-body button:not([class]):hover { color: #fff; filter: brightness(1.25); }
+.settings .g-body .row > button:not([class]) { align-self: auto; flex: 1; }
+.settings .ghost { font-size: 14px; }

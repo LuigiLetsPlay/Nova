@@ -2542,10 +2542,12 @@ function drawSatMap(w, h, focus, alpha, push, ts) {
   const x0 = Math.floor((c.x - Math.max(U, ext)) / 256), x1 = Math.floor((c.x + Math.max(U, ext)) / 256);
   const y0 = Math.floor((c.y - Math.max(V, ext)) / 256), y1 = Math.floor((c.y + Math.max(OH - V, ext)) / 256);
   let missing = false;
+  g.filter = "saturate(1.22) contrast(1.06) brightness(1.04)";
   for (let ty = y0; ty <= y1; ty++) for (let tx = x0; tx <= x1; tx++) {
     const t = tileImg(z, tx, ty);
     if (t && t.ok) g.drawImage(t.img, tx * 256, ty * 256, 256.5, 256.5); else missing = true;
   }
+  g.filter = "none";
   // Wie Google „Hybrid“: Straßen, Orts- und Ländernamen über dem Satellitenbild (Esri-Referenz, durchsichtig)
   if (z >= 5) for (let ty = y0; ty <= y1; ty++) for (let tx = x0; tx <= x1; tx++) {
     for (const lq of z >= 11 ? [0, 1] : [1]) { const t = labelImg(lq, z, tx, ty); if (t && t.ok) g.drawImage(t.img, tx * 256, ty * 256, 256.5, 256.5); }
@@ -2560,8 +2562,6 @@ function drawSatMap(w, h, focus, alpha, push, ts) {
     g.strokeStyle = "rgba(140,240,255,0.55)"; g.lineWidth = 1.4; g.stroke();
   }
   g.restore();
-  // Leichter Film-Look direkt auf dem Boden: warm, etwas Kontrast
-  g.fillStyle = "rgba(255,190,120,0.06)"; g.fillRect(0, 0, OW, OH);
   // andere Meldungen in Sichtweite: Ringe am Boden
   if (!ckWeatherMode) ckNews.forEach((n, i) => {
     if (!n.verortet || i === ckTour.i) return;
@@ -2711,7 +2711,7 @@ function satGlobeMosaik() {
   }
   return satGlobe.data ? S : 0;
 }
-function drawSatGlobe(g, w, h, cx, cy, R, zoom, lon0, lat0, roll, alpha) {
+function drawSatGlobe(g, w, h, cx, cy, R, zoom, lon0, lat0, roll, alpha, blau = 0) {
   const S = satGlobeMosaik();
   if (!S || alpha < 0.02) return;
   const RZ = R * zoom, k = RZ > 700 ? 3 : 2; // halbe/drittel Auflösung (schnell genug)
@@ -2742,7 +2742,13 @@ function drawSatGlobe(g, w, h, cx, cy, R, zoom, lon0, lat0, roll, alpha) {
       const my = (1 - Math.log(Math.tan(Math.PI / 4 + la / 2)) / Math.PI) / 2 * S;
       const i = ((Math.min(S - 1, my | 0) * S) + (Math.min(S - 1, mx | 0))) * 4;
       const sh = 0.45 + 0.55 * nz; // zum Rand hin dunkler (Kugel)
-      out[o] = src[i] * sh; out[o + 1] = src[i + 1] * sh; out[o + 2] = Math.min(255, src[i + 2] * sh + 10); out[o + 3] = 255;
+      let r = src[i], gg = src[i + 1], b = src[i + 2];
+      if (blau > 0) {
+        // Von weitem: das Satellitenbild in Blautönen (hell = Land, dunkel = Meer), nah: echte Farben
+        const l = r * 0.3 + gg * 0.59 + b * 0.11;
+        r += (l * 0.5 + 14 - r) * blau; gg += (l * 0.78 + 40 - gg) * blau; b += (l * 1.0 + 96 - b) * blau;
+      }
+      out[o] = r * sh; out[o + 1] = gg * sh; out[o + 2] = Math.min(255, b * sh + 10); out[o + 3] = 255;
     }
   }
   satGlobe.bctx.putImageData(satGlobe.img, 0, 0);
@@ -2806,18 +2812,20 @@ function drawGlobe(w, h) {
     if (zoom > 1.001) { g.translate(cx, cy); g.scale(zoom, zoom); g.translate(-cx, -cy); }
     // Atmosphäre: kräftiges Cyan-Leuchten
     const halo = g.createRadialGradient(cx, cy, R * 0.92, cx, cy, R * 1.28);
-    halo.addColorStop(0, "rgba(90,225,255,0.42)"); halo.addColorStop(0.35, "rgba(90,225,255,0.14)"); halo.addColorStop(1, "rgba(90,225,255,0)");
+    halo.addColorStop(0, "rgba(90,160,255,0.42)"); halo.addColorStop(0.35, "rgba(90,160,255,0.14)"); halo.addColorStop(1, "rgba(90,160,255,0)");
     g.beginPath(); g.arc(cx, cy, R * 1.28, 0, 7); g.fillStyle = halo; g.fill();
-    // Ozean: tiefes Türkis, zur Mitte heller (Glas-Look)
+    // Ozean: tiefes Blau, zur Mitte heller (Glas-Look)
     const oc = g.createRadialGradient(cx - R * 0.25, cy - R * 0.3, R * 0.1, cx, cy, R);
-    oc.addColorStop(0, "#0f5e73"); oc.addColorStop(0.65, "#073646"); oc.addColorStop(1, "#04202c");
+    oc.addColorStop(0, "#1b4f9a"); oc.addColorStop(0.65, "#0b2a62"); oc.addColorStop(1, "#061838");
     g.beginPath(); g.arc(cx, cy, R, 0, 7); g.fillStyle = oc; g.fill();
     g.save(); g.beginPath(); g.arc(cx, cy, R, 0, 7); g.clip();
     // Beim Reinzoomen: echte Erde (Satellit) statt Holo-Glas
     const satA = clamp01((zoom - 1.25) / 1.1);
-    if (satA > 0.02) drawSatGlobe(g, w, h, cx, cy, R, zoom, lon0, lat0, CK_ROLL * 0.5, satA);
+    // … erst in Blau (von außen), kurz vor dem Abtauchen in echten Farben wie bei Google Maps
+    const blauA = 1 - clamp01((zoom - 2.3) / 0.9);
+    if (satA > 0.02) drawSatGlobe(g, w, h, cx, cy, R, zoom, lon0, lat0, CK_ROLL * 0.5, satA, blauA);
     // Gitter
-    g.lineWidth = 1; g.strokeStyle = "rgba(140,240,255,0.10)";
+    g.lineWidth = 1; g.strokeStyle = "rgba(150,195,255,0.10)";
     for (let lat = -60; lat <= 60; lat += 30) { g.beginPath(); let s = false; for (let lon = -180; lon <= 180; lon += 6) { const p = pt(lat, lon); if (p.front) { s ? g.lineTo(p.x, p.y) : g.moveTo(p.x, p.y); s = true; } else s = false; } g.stroke(); }
     for (let lon = -180; lon < 180; lon += 30) { g.beginPath(); let s = false; for (let lat = -84; lat <= 84; lat += 6) { const p = pt(lat, lon); if (p.front) { s ? g.lineTo(p.x, p.y) : g.moveTo(p.x, p.y); s = true; } else s = false; } g.stroke(); }
     // Land: EIN Pfad für alles (schnell), hell-türkis gefüllt mit leuchtender Küste
@@ -2830,20 +2838,20 @@ function drawGlobe(w, h) {
           if (p.front) { open ? g.lineTo(p.x, p.y) : g.moveTo(p.x, p.y); open = true; } else open = false;
         }
       }
-      g.fillStyle = `rgba(150,235,255,${0.30 * (1 - satA)})`; g.fill();
+      g.fillStyle = `rgba(150,195,255,${0.30 * (1 - satA)})`; g.fill();
       g.lineJoin = "round";
-      g.strokeStyle = "rgba(120,235,255,0.22)"; g.lineWidth = 4 / zoom; g.stroke();
-      g.strokeStyle = "rgba(200,250,255,0.85)"; g.lineWidth = 1 / zoom; g.stroke();
+      g.strokeStyle = `rgba(120,175,255,${0.22 * (1 - satA * 0.6)})`; g.lineWidth = 4 / zoom; g.stroke();
+      g.strokeStyle = `rgba(205,225,255,${0.85 * (1 - satA * 0.7)})`; g.lineWidth = 1 / zoom; g.stroke();
     }
     // Glanz oben links + Schatten unten rechts (Kugel-Volumen)
     const sh = g.createRadialGradient(cx - R * 0.45, cy - R * 0.5, R * 0.05, cx, cy, R * 1.05);
-    sh.addColorStop(0, "rgba(220,250,255,0.16)"); sh.addColorStop(0.5, "rgba(0,0,0,0)"); sh.addColorStop(1, "rgba(0,10,20,0.45)");
+    sh.addColorStop(0, "rgba(220,235,255,0.16)"); sh.addColorStop(0.5, "rgba(0,0,0,0)"); sh.addColorStop(1, "rgba(0,8,24,0.45)");
     g.fillStyle = sh; g.fillRect(cx - R, cy - R, R * 2, R * 2);
     g.restore();
     // Rand: leuchtender Ring
     g.beginPath(); g.arc(cx, cy, R, 0, 7);
-    g.strokeStyle = "rgba(110,240,255,0.25)"; g.lineWidth = 10 / zoom; g.stroke();
-    g.strokeStyle = "rgba(170,250,255,0.95)"; g.lineWidth = 2 / zoom; g.stroke();
+    g.strokeStyle = "rgba(110,165,255,0.25)"; g.lineWidth = 10 / zoom; g.stroke();
+    g.strokeStyle = "rgba(180,215,255,0.95)"; g.lineWidth = 2 / zoom; g.stroke();
     // Linien: kräftig rot/orange leuchtend, vom Brennpunkt zu den anderen Meldungen
     const aP = focus && !ckWeatherMode ? pt(focus.lat, focus.lon) : null;
     if (aP && aP.front) {
@@ -3774,47 +3782,119 @@ async function showChatgptStatus() {
   }
 }
 
-/** Einstellungen übersichtlich: jeder Bereich zum Auf- und Zuklappen, mit einem Satz, wofür er ist. */
+/** Einstellungen übersichtlich: oben Reiter (Start, KI, Stimme, Geräte, Dienste, Verhalten), darin Glas-Karten
+ *  zum Auf- und Zuklappen, jede mit einem Satz, wofür sie ist. Dazu eine Suche über alle Reiter. */
 const SECTION_INFO = {
-  "Du": "Wie Nova dich nennt.",
+  "Du": "Wie Nova dich nennt und wo er am PC wohnt.",
   "Gehirn": "Welche KI denkt: Claude- und ChatGPT-Abo, nie Geld ohne dein Ja.",
   "Freie KIs (FreeLLMAPI)": "Kostenlose KIs (Google, Groq, NVIDIA …). Damit denkt Nova meistens.",
-  "Video-Studio": "Videos schneiden mit Remotion, FFmpeg und Co.",
-  "Zusatz-Dienste (MCP)": "Für Profis: weitere Dienste anbinden. Kann leer bleiben.",
-  "Stimme & Zuhören": "Wie Nova klingt und wann es zuhört.",
-  "Erinnerungen": "Was Nova sich merkt und wann es dich erinnert.",
-  "Selbstständigkeit": "Was Nova von sich aus tun darf.",
+  "Credits & Verbrauch": "Was Nova bei welcher KI verbraucht hat.",
+  "Was macht Nova? (KI-Protokoll)": "Jede Frage, welche KI antwortete und was blockiert hat.",
+  "Stimme": "Wie Nova klingt.",
+  "Zuhören": "Weckwort, Mikrofon und wann Nova zuhört.",
+  "Handy": "Handy koppeln und die Verbindung dazu.",
+  "Brille (Meta Ray-Ban Display)": "Nova auf deiner Meta-Brille.",
+  "Brille (MentraOS)": "Für andere Smart Glasses.",
+  "PC": "Programme und Geräte, die Nova starten darf.",
   "Discord": "Nova als Discord-Bot.",
   "E-Mail (Gmail)": "Mails lesen; senden nur auf deinen Befehl.",
-  "Handy": "Handy koppeln und die Verbindung dazu.",
+  "Welt-Karte": "Schiffe live und Google-3D auf der Karte.",
+  "Finanzen": "Dein Finanz-Cockpit in Nova.",
+  "Video-Studio": "Videos schneiden mit Remotion, FFmpeg und Co.",
+  "Stream & OBS": "Streamen mit OBS, Twitch und YouTube.",
+  "Notizbuch (wie Obsidian)": "Notizen, Pläne und Novas Tagebuch als Markdown.",
+  "OpenClaw (optional)": "Lange Aufgaben an OpenClaw weitergeben.",
+  "Zusatz-Dienste (MCP)": "Für Profis: weitere Dienste anbinden. Kann leer bleiben.",
+  "Erinnerungen": "Trinken, Mitdenken und wann Nova aktiv ist.",
+  "Selbstständigkeit": "Was Nova von sich aus tun darf.",
   "Sicherheit (Wache)": "Schutz vor fremden Zugriffen und Warnungen.",
-  "PC": "Programme, Geräte und PC-Einrichtung.",
-  "Stream & OBS": "Streamen mit OBS.",
 };
+const SET_TABS = [
+  ["start", "Start", '<path d="M4 11 12 4l8 7v8a1 1 0 0 1-1 1h-4v-6H9v6H5a1 1 0 0 1-1-1z"/>', ["Du"]],
+  ["ki", "KI", '<rect x="6" y="6" width="12" height="12" rx="3"/><path d="M9 2v4M15 2v4M9 18v4M15 18v4M2 9h4M2 15h4M18 9h4M18 15h4"/>', ["Gehirn", "Freie KIs (FreeLLMAPI)", "Credits & Verbrauch", "Was macht Nova? (KI-Protokoll)"]],
+  ["stimme", "Stimme", '<rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5 11a7 7 0 0 0 14 0M12 18v3"/>', ["Stimme", "Zuhören"]],
+  ["geraete", "Geräte", '<rect x="7" y="3" width="10" height="18" rx="2.5"/><path d="M11 18h2"/>', ["Handy", "Brille (Meta Ray-Ban Display)", "Brille (MentraOS)", "PC"]],
+  ["dienste", "Dienste", '<circle cx="6" cy="12" r="2.5"/><circle cx="18" cy="6" r="2.5"/><circle cx="18" cy="18" r="2.5"/><path d="m8.2 10.8 7.6-3.6M8.2 13.2l7.6 3.6"/>', ["Discord", "E-Mail (Gmail)", "Welt-Karte", "Finanzen", "Video-Studio", "Stream & OBS", "Notizbuch (wie Obsidian)", "OpenClaw (optional)", "Zusatz-Dienste (MCP)"]],
+  ["verhalten", "Verhalten", '<path d="M12 3 5 6v6c0 4.5 3 7.5 7 9 4-1.5 7-4.5 7-9V6z"/>', ["Erinnerungen", "Selbstständigkeit", "Sicherheit (Wache)"]],
+];
+let setTab = "start";
+function setTabFuer(title) { const t = SET_TABS.find((x) => x[3].includes(title)); return t ? t[0] : "dienste"; }
+function zeigeSetTab(tab) {
+  setTab = tab;
+  const q = ($("#set-suche") && $("#set-suche").value || "").trim().toLowerCase();
+  for (const b of document.querySelectorAll("#set-tabs button")) b.classList.toggle("an", !q && b.dataset.tab === tab);
+  const form = $("#settings-form");
+  let erste = null;
+  for (const d of form.querySelectorAll(":scope > details.group")) {
+    const zeigen = q ? d.textContent.toLowerCase().includes(q) : d.dataset.tab === tab;
+    d.hidden = !zeigen;
+    if (q && zeigen) d.open = true;
+    if (zeigen && !erste) erste = d;
+  }
+  // Start: Schlüssel-Übersicht und Selbsttest gehören dazu
+  for (const x of [$("#schluessel"), document.querySelector(".settings .selbsttest")]) if (x) x.hidden = !!q || tab !== "start";
+  const leer = $("#set-leer");
+  if (leer) leer.hidden = !q || !!erste;
+  settingsPanel.scrollTop = 0;
+}
 function groupSettings() {
   const form = $("#settings-form");
   if (form.dataset.grouped) return;
   form.dataset.grouped = "1";
-  let open = true;
+  const ersteProTab = new Set();
   for (const h of [...form.querySelectorAll(":scope > h3")]) {
     const d = document.createElement("details");
     d.className = "group";
-    if (open) d.open = true; // der erste Bereich ist offen
-    open = false;
-    const sum = document.createElement("summary");
     const title = h.textContent.trim();
+    d.dataset.tab = setTabFuer(title);
+    // in jedem Reiter ist die erste Karte offen
+    if (!ersteProTab.has(d.dataset.tab)) { d.open = true; ersteProTab.add(d.dataset.tab); }
+    const sum = document.createElement("summary");
     sum.innerHTML = `<span class="g-title"></span><span class="g-info"></span>`;
     sum.querySelector(".g-title").textContent = title;
     sum.querySelector(".g-info").textContent = SECTION_INFO[title] || "";
     d.appendChild(sum);
+    const inhalt = document.createElement("div");
+    inhalt.className = "g-body";
+    d.appendChild(inhalt);
     let n = h.nextElementSibling;
     while (n && n.tagName !== "H3" && n.type !== "submit" && !n.querySelector("[type=submit]") && n.id !== "settings-hint") {
       const next = n.nextElementSibling;
-      d.appendChild(n);
+      inhalt.appendChild(n);
       n = next;
     }
     h.replaceWith(d);
   }
+  // Reihenfolge wie in SET_TABS (das Wichtigste zuerst), unbekannte Bereiche bleiben dahinter
+  const ende = form.querySelector(":scope > .row.end");
+  const karten = new Map([...form.querySelectorAll(":scope > details.group")].map((d) => [d.querySelector(".g-title").textContent, d]));
+  for (const [, , , titel] of SET_TABS) for (const t of titel) { const d = karten.get(t); if (d && ende) form.insertBefore(d, ende); }
+  for (const d of karten.values()) if (!SET_TABS.some((x) => x[3].includes(d.querySelector(".g-title").textContent)) && ende) form.insertBefore(d, ende);
+  const leer = el("p", "hint set-leer", "Nichts gefunden. Versuch ein anderes Wort.");
+  leer.id = "set-leer"; leer.hidden = true;
+  form.prepend(leer);
+  const nav = $("#set-tabs");
+  if (nav) {
+    nav.innerHTML = "";
+    for (const [key, name, icon] of SET_TABS) {
+      const b = document.createElement("button");
+      b.type = "button"; b.dataset.tab = key; b.title = name;
+      b.innerHTML = `<svg viewBox="0 0 24 24">${icon}</svg><span></span>`;
+      b.querySelector("span").textContent = name;
+      b.onclick = () => { const su = $("#set-suche"); if (su) su.value = ""; zeigeSetTab(key); };
+      nav.append(b);
+    }
+  }
+  const su = $("#set-suche");
+  if (su) su.oninput = () => zeigeSetTab(setTab);
+  zeigeSetTab(setTab);
+}
+/** Zu einem Feld springen: richtigen Reiter zeigen, Karte aufklappen, hinscrollen. */
+function zeigeFeld(f) {
+  const g = f.closest("details.group");
+  if (g && g.dataset.tab) { const su = $("#set-suche"); if (su) su.value = ""; zeigeSetTab(g.dataset.tab); }
+  for (let d = f.closest("details"); d; d = d.parentElement && d.parentElement.closest("details")) d.open = true;
+  f.scrollIntoView({ block: "center", behavior: "smooth" }); setTimeout(() => f.focus(), 300);
 }
 
 /** Neben jedem Schlüsselfeld sichtbar: ✓ gespeichert oder noch nicht eingetragen. */
@@ -3880,6 +3960,7 @@ const SCHLUESSEL_INFO = {
   email_app_passwort: ["Gmail", "Mails lesen"],
   "obs.passwort": ["OBS", "„Clip das“"],
   "obs.youtube_client_secret": ["YouTube", "Stream-Titel"],
+  openclaw_token: ["OpenClaw", "lange Aufgaben"],
 };
 function schluesselUebersicht() {
   const box = $("#schluessel");
@@ -3895,10 +3976,7 @@ function schluesselUebersicht() {
     const chip = el("button", `sch-chip${ok ? " ok" : ""}${pflicht ? " pflicht" : ""}`, `${ok ? "✓" : pflicht ? "!" : "·"} ${name}`);
     chip.type = "button";
     chip.title = `${wofuer ? wofuer + " – " : ""}${ok ? "gespeichert" : pflicht ? "fehlt noch" : "nicht eingetragen (optional)"}`;
-    chip.onclick = () => {
-      for (let d = f.closest("details"); d; d = d.parentElement && d.parentElement.closest("details")) d.open = true;
-      f.scrollIntoView({ block: "center", behavior: "smooth" }); setTimeout(() => f.focus(), 300);
-    };
+    chip.onclick = () => zeigeFeld(f);
     (pflicht ? noetig : optional).append(chip);
     const d = f.closest("details.group");
     if (d && pflicht) { const g = proGruppe.get(d) || [0, 0]; g[0] += ok ? 1 : 0; g[1] += 1; proGruppe.set(d, g); }
