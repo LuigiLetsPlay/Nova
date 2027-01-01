@@ -19,7 +19,7 @@ const augen = $("augen"), augenknopf = $("augenknopf"), untertitel = $("untertit
 const status = $("status"), frageEl = $("frage"), antwortEl = $("antwort");
 const eingabe = $("eingabe"), form = $("form"), weiterBtn = $("weiter"), vorlesenBtn = $("vorlesen"),
   sprechenBtn = $("sprechen"), fotoBtn = $("foto"), video = $("kamera"), diktatform = $("diktatform"), diktat = $("diktat");
-const discordknopf = $("discordknopf"), dkopf = $("dkopf"), dliste = $("dliste");
+const discordknopf = $("discordknopf"), dkopf = $("dkopf"), dserver = $("dserver"), dpunkte = $("dpunkte"), dliste = $("dliste"), karte = $("karte");
 
 const params = new URLSearchParams(location.hash.slice(1));
 let token = params.get("k") || "";
@@ -397,7 +397,7 @@ async function fragen(text, extra = {}) {
   zeigeAntwort("");
   zustand("denkt", extra.bild ? "Nova schaut …" : "Nova denkt …");
   still();
-  if (direkt.an) {
+  if (direkt.an && !antwortAnPc(text)) {
     // Anzeige und Ton laufen über direktSagt / direktFertig mit
     const d = await direktFragen(text, extra);
     return d.fehler || d.antwort;
@@ -781,7 +781,7 @@ async function freiFragen(nachricht) {
   frei.denkt = true;
   ohr.taub = true;
   zustand("denkt");
-  if (direkt.an) {
+  if (direkt.an && !antwortAnPc(nachricht.text)) {
     // Anzeige und Ton laufen über direktSagt / direktFertig mit
     const d = await direktFragen(nachricht.text, nachricht);
     return d.fehler || d.antwort;
@@ -833,11 +833,16 @@ function zuAugen() {
 // Was gerade gezeigt wird: die Kanäle vom PC, welcher davon, und wohin „zurück“ führt
 const dc = { kanaele: [], i: 0, zurueck: "frei", laedt: false };
 let meldungBis = 0, meldungTimer = null;
+// Solange wartet auch der PC auf die Antwort zu „Soll ich Discord öffnen?“ (dort 45 s)
+let pcFrageBis = 0;
+/** Ein kurzes „Ja“/„Nein“ auf diese Frage gehört zum PC, nicht zu Google (das kennt die Frage nicht). */
+const antwortAnPc = (text) => pcDa && Date.now() < pcFrageBis && /^\W*(ja|jo|jap|klar|gerne?|ok|okay|bitte|öffne|zeig|mach|nein|nö|nee|nicht|später)(?![a-zäöüß])/i.test(text || "") && text.trim().split(/\s+/).length <= 6;
 
 /** Nach Novas Frage „Soll ich Discord öffnen?“ heißt Kneifen auf die Augen „ja“ (auch wenn sonst das Diktat aufginge). */
 function meldungFenster(an) {
   clearTimeout(meldungTimer);
   meldungBis = an ? Date.now() + 25000 : 0;
+  if (!an) karte.hidden = true;
   if (modus !== "frei" || sprechen !== "diktat") return;
   diktatform.hidden = an;
   augenknopf.tabIndex = an ? 0 : -1;
@@ -853,6 +858,7 @@ async function meldung(m) {
   for (let i = 0; (frei.denkt || frei.spricht || offen.size) && i < 40; i++) await new Promise((f) => setTimeout(f, 500));
   if (frei.denkt || frei.spricht || document.hidden || modus === "discord") return;
   const text = m.text || "Auf Discord gibt es etwas Neues. Soll ich Discord öffnen?";
+  pcFrageBis = Date.now() + 40000;
   if (modus === "tasten") {
     frageEl.textContent = "Discord";
     zeigeAntwort(`${text}\n(„ja“ eintippen öffnet es)`);
@@ -862,15 +868,22 @@ async function meldung(m) {
   frei.spricht = true;
   ohr.taub = true;
   zustand("spricht");
-  hinweis(text);
+  // Die Karte zeigt, wer wo geschrieben hat („Max · #allgemein“)
+  const [wer, ...wo] = String(m.kurz || "Discord").split(" · ");
+  bildVon(wer, $("kbild"));
+  $("kwer").textContent = wer;
+  $("kwo").textContent = wo.join(" · ") || "Discord";
+  $("kwie").textContent = "Öffnen?";
+  karte.hidden = false;
+  hinweis("");
   await sagen({ antwort: text, ton: m.ton, ton_art: m.ton_art });
   await new Promise((f) => setTimeout(f, 400));
   frei.spricht = false;
   ohr.taub = false;
-  if (modus !== "frei") return;
+  if (modus !== "frei") { karte.hidden = true; return; }
   zustand(ruhe());
   const wie = AM_PC ? "klicken" : "kneifen";
-  hinweis(`${m.kurz || "Discord"}. ${frei.wach ? `„Ja“ sagen oder ${wie}` : wie[0].toUpperCase() + wie.slice(1)} öffnet Discord.`, 25000);
+  hinweis(frei.wach ? `„Ja“ sagen oder ${wie}` : `${wie[0].toUpperCase() + wie.slice(1)} zum Öffnen`, 25000, true);
   meldungFenster(true);
   meldungTimer = setTimeout(() => meldungFenster(false), 25000);
 }
@@ -879,6 +892,7 @@ async function meldung(m) {
 async function discordOeffnen(leise = false) {
   if (dc.laedt) return;
   meldungFenster(false);
+  pcFrageBis = 0;
   if (!pcKann.includes("discord")) {
     const t = pcDa ? "Discord ist am PC noch nicht verbunden (Nova 0.67.6 oder neuer, Einstellungen, Discord)." : PC_AUS;
     return modus === "frei" ? hinweis(t, 8000) : zeigeAntwort(t);
@@ -888,7 +902,7 @@ async function discordOeffnen(leise = false) {
   if (!leise) {
     if (modus === "frei") { zustand("denkt"); hinweis("Discord …", 0, true); }
     else if (modus === "tasten") zustand("denkt", "Discord …");
-    else dkopf.textContent = "Discord lädt …";
+    else discordKopf("Lädt …", dserver.textContent);
   }
   const r = await frage({ art: "discord" });
   dc.laedt = false;
@@ -897,7 +911,7 @@ async function discordOeffnen(leise = false) {
   const t = r.fehler || "Discord ließ sich nicht laden.";
   if (modus === "frei") { zustand(ruhe()); hinweis(t, 9000); }
   else if (modus === "tasten") { zustand("fehler", "Fehler"); zeigeAntwort(t); }
-  else { dkopf.textContent = "Discord"; dliste.replaceChildren(leer(t)); }
+  else { dc.kanaele = []; discordKopf("Discord"); dliste.replaceChildren(leer(t)); }
 }
 
 function leer(text) {
@@ -907,23 +921,62 @@ function leer(text) {
   return p;
 }
 
+/** Rundes Bild mit dem Anfangsbuchstaben; jede Person behält ihre Farbe, die ersten acht haben verschiedene. */
+const farben = new Map();
+function bildVon(name, el = document.createElement("span")) {
+  const n = String(name || "?").trim();
+  if (!farben.has(n)) {
+    let h = 0;
+    for (const c of n) h = (h * 31 + c.codePointAt(0)) >>> 0;
+    const belegt = new Set(farben.values());
+    let f = h % 8;
+    for (let i = 0; i < 8 && belegt.has(f); i++) f = (f + 1) % 8;
+    farben.set(n, f);
+  }
+  el.className = `bild f${farben.get(n)}`;
+  el.textContent = ([...n].find((c) => /[\p{L}\p{N}]/u.test(c)) || "?").toUpperCase();
+  return el;
+}
+
+function discordKopf(titel, server = "") {
+  dkopf.textContent = titel;
+  dserver.textContent = server;
+  const n = dc.kanaele.length;
+  dpunkte.replaceChildren(...(n > 1 ? dc.kanaele.map((_, i) => {
+    const p = document.createElement("i");
+    if (i === dc.i) p.className = "an";
+    return p;
+  }) : []));
+}
+
 function discordMalen() {
   const kanal = dc.kanaele[dc.i];
   if (!kanal) {
-    dkopf.textContent = "Discord";
+    discordKopf("Discord");
     return dliste.replaceChildren(leer("Noch keine Nachrichten."));
   }
-  dkopf.textContent = `${kanal.server} · #${kanal.name}` + (dc.kanaele.length > 1 ? `  (${dc.i + 1}/${dc.kanaele.length})` : "");
+  discordKopf(kanal.name, kanal.server);
+  // Schreibt jemand mehrmals hintereinander, stehen die Nachrichten zusammen (ein Bild, ein Name)
+  const gruppen = [];
+  for (const n of kanal.nachrichten || []) {
+    const g = gruppen[gruppen.length - 1];
+    if (g && g[0].wer === n.wer) g.push(n); else gruppen.push([n]);
+  }
   // Was Leute auf Discord schreiben, kommt nur als Text ins Display (nie als HTML)
-  dliste.replaceChildren(...(kanal.nachrichten || []).map((n) => {
-    const d = document.createElement("div"), wer = document.createElement("span"), zeit = document.createElement("span"), text = document.createElement("p");
-    d.className = "dn";
-    wer.className = "dw";
-    wer.textContent = n.wer || "?";
-    zeit.className = "dz";
-    zeit.textContent = n.zeit || "";
-    text.textContent = n.text || "";
-    d.append(wer, zeit, text);
+  dliste.replaceChildren(...gruppen.map((g) => {
+    const d = document.createElement("div"), b = document.createElement("div"), k = document.createElement("p"),
+      wer = document.createElement("span"), zeit = document.createElement("span");
+    d.className = "dg"; b.className = "db"; k.className = "dk"; wer.className = "dw"; zeit.className = "dz";
+    wer.textContent = g[0].wer || "?";
+    zeit.textContent = g[g.length - 1].zeit || "";
+    k.append(wer, zeit);
+    b.append(k, ...g.map((n) => {
+      const t = document.createElement("p");
+      t.className = "dn";
+      t.textContent = n.text || "";
+      return t;
+    }));
+    d.append(bildVon(g[0].wer), b);
     return d;
   }));
   // Die neueste steht unten
@@ -1138,7 +1191,8 @@ function werkzeugAnmelden() {
     spur: () => spur.slice(),
     zustand: () => ({
       pcDa, ich, modus, status: status.textContent, antwort: antwortEl.textContent, augen: augen.className,
-      discord: { kopf: dkopf.textContent, zahl: dliste.children.length, letzte: dliste.lastElementChild?.textContent || "", knopf: !discordknopf.hidden,
+      karte: karte.hidden ? "" : karte.textContent.replace(/\s+/g, " ").trim(),
+      discord: { kopf: `${dserver.textContent} · #${dkopf.textContent}`, zahl: dliste.querySelectorAll(".dn").length, letzte: [...dliste.querySelectorAll(".dn")].pop()?.textContent || "", knopf: !discordknopf.hidden,
         scroll: Math.round(dliste.scrollTop), ueber: Math.round(dliste.scrollHeight - dliste.clientHeight) },
       untertitel: untertitel.textContent, wach: frei.wach, denkt: frei.denkt, spricht: frei.spricht, saetze: frei.zaehler,
       direkt: { an: direkt.an, steht: direkt.bereit, modell: direkt.modell, kaputt: direkt.kaputt, zug: !!direkt.zug },
