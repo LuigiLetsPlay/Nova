@@ -241,11 +241,13 @@ try { direkt.setze(JSON.parse(localStorage.getItem(DIREKT_MERK) || "null")); } c
 const amPcAbgeschaltet = () => { try { return localStorage.getItem(DIREKT_AUS) === "1"; } catch { return false; } };
 
 /** Handy oder PC geben Schlüssel, Stimme und Gedächtnis herüber (oder der PC sagt, dass der direkte Weg aus ist). */
-let direktGeholt = 0, kalenderGeholt = false;
+let direktTimer = null, direktGeholt = 0, kalenderGeholt = false;
 async function direktHolen() {
   // Das Gedächtnis höchstens alle zehn Minuten auffrischen
   if (direkt.paket && Date.now() - direktGeholt < 600000) return;
-  if (offen.size || frei.denkt || frei.spricht) return;
+  // Gerade beschäftigt: gleich nochmal. Auf einen PC, der nicht antwortet, wird nicht gewartet.
+  clearTimeout(direktTimer);
+  if ((offen.size && pcDa) || frei.denkt || frei.spricht) { direktTimer = setTimeout(direktHolen, 1500); return; }
   direktGeholt = Date.now();
   const amPc = pcDa && pcKann.includes("direkt");
   const vomHandy = handyDa() && handy.info.direkt && !amPcAbgeschaltet();
@@ -935,7 +937,7 @@ function karteZeigen({ app, oben, unten, knopf, frage = false }) {
 async function chatsHolen({ app = "", von = "" } = {}) {
   const botDabei = pcDa && pcKann.includes("discord") && !von && (!app || /discord/i.test(app));
   if (!handyDa() && !botDabei) return { fehler: handyDa() || !pcDa || (app && !/discord/i.test(app)) ? HANDY_WEG : "Discord ist am PC noch nicht verbunden (Einstellungen, Discord)." };
-  const [h, p] = await Promise.all([handyDa() ? handy.frage({ art: "nachrichten", app, von }) : null, botDabei ? frage({ art: "discord" }) : null]);
+  const [h, p] = await Promise.all([handyDa() ? handy.frage({ art: "nachrichten", app, wer: von }) : null, botDabei ? frage({ art: "discord" }) : null]);
   const kanaele = [...(h?.kanaele || []), ...(p?.discord?.kanaele || [])];
   const fehler = h?.fehler || p?.fehler;
   return !kanaele.length && fehler ? { fehler } : { kanaele };

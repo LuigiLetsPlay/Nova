@@ -182,13 +182,13 @@
           <input name="google_maps_key" type="password" autocomplete="off"></label>
 
         <h3>Brille (Meta Ray-Ban Display)</h3>
-        <p class="hint">Nova als eigene App auf deiner Meta-Brille: nur die Augen, du sagst „Hey Nova …“ und Nova antwortet. Link kopieren und in der Meta-AI-App unter Menü → Geräteeinstellungen → Apps → Verwalten → „Verknüpfung hinzufügen“ einfügen. Der Link ist dein Schlüssel: nicht weitergeben. Nova am PC muss laufen.</p>
+        <p class="hint">Nova als eigene App auf deiner Meta-Brille: nur die Augen, du sagst „Hey Nova …“ und Nova antwortet. Link kopieren und in der Meta-AI-App unter Menü → Geräteeinstellungen → Apps → Verwalten → „Verknüpfung hinzufügen“ einfügen. Der Link ist dein Schlüssel: nicht weitergeben. Unterwegs hilft die Nova-App am Handy (ab 0.67.10), der PC darf aus sein. Den Schlüssel bekommt das gekoppelte Handy von selbst.</p>
         <button type="button" id="brille-web-link">Brillen-Link kopieren</button>
         <button type="button" class="ghost" id="brille-web-vorschau" title="Zeigt am PC genau das, was die Brille zeigt">Vorschau am PC öffnen</button>
         <button type="button" class="ghost" id="brille-web-neu" title="Der alte Link geht danach sofort nicht mehr">Neuen Link machen</button>
         <label>Eigene Adresse der Brillen-App <small>(nur wenn du sie selbst woanders hochgeladen hast; leer = GitHub Pages)</small>
           <input name="brille_web_url" type="url" placeholder="https://…" autocomplete="off"></label>
-        <label>Schnelle Antworten auf der Brille <small>(Die Brille spricht direkt mit Google Gemini, mit deinem Google-Schlüssel aus „Freie KIs“. Nova antwortet dann in etwa einer Sekunde und auch, wenn der PC aus ist. Der Schlüssel wird dafür verschlüsselt an die Brille gegeben und dort gespeichert. Alles am PC, etwa Programme, Kalender oder Discord, geht weiter nur mit laufendem PC.)</small>
+        <label>Schnelle Antworten auf der Brille <small>(Die Brille spricht direkt mit Google Gemini, mit deinem Google-Schlüssel aus „Freie KIs“. Nova antwortet dann in etwa einer Sekunde und auch, wenn der PC aus ist. Der Schlüssel wird dafür verschlüsselt an die Brille gegeben und dort gespeichert. Nachrichten, Kalender, Gedächtnis und Musik laufen über die Nova-App am Handy. Nur was am PC passieren muss, braucht den PC.)</small>
           <select name="brille_direkt">
             <option value="an">An (schnell, auch ohne PC)</option>
             <option value="aus">Aus (alles über den PC, Schlüssel wird von der Brille gelöscht)</option>

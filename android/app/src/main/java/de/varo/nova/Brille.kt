@@ -147,15 +147,15 @@ class Brille(
                 "hallo" -> JSONObject().put("typ", "da").put("geraet", "handy").put("direkt", prefs.freiGoogle.isNotBlank())
                     .put("nachrichten", Messages.isEnabled(context))
                 "direkt" -> direkt()
-                "nachrichten" -> nachrichten(req.optString("app"), req.optString("von"))
+                "nachrichten" -> nachrichten(req.optString("app"), req.optString("wer"))
                 "empfaenger" -> {
                     val (m, grund) = BrilleAnsicht.empfaenger(Messages.list(), req.optString("an"), req.optString("app"))
                     if (m == null) fehler(grund) else JSONObject().put("typ", "empfaenger").put("ziel", ziel(m)).put("chat", m.chat).put("app", m.app)
                 }
                 "senden" -> senden(req.optString("ziel"), req.optString("text").trim())
                 "merken" -> {
-                    req.optString("du").trim().takeIf { it.isNotEmpty() }?.let { shared.logTurn("${prefs.userName} (Brille)", it.take(2000)) }
-                    req.optString("nova").trim().takeIf { it.isNotEmpty() }?.let { shared.logTurn("Nova (Brille)", it.take(2000)) }
+                    req.optString("du").trim().takeIf { it.isNotEmpty() }?.let { shared.logTurn(prefs.userName, it) }
+                    req.optString("nova").trim().takeIf { it.isNotEmpty() }?.let { shared.logTurn("nova", it) }
                     null
                 }
                 "frage" -> JSONObject().put("typ", "antwort").put("antwort", auftrag(req.optString("text").trim()))

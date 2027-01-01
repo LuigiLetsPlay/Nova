@@ -736,6 +736,8 @@ impl Link {
                 "frei_groq_key": s.frei_groq_key,
                 "frei_openrouter_key": s.frei_openrouter_key,
                 "azure_speech_region": s.azure_speech_region,
+                // damit das Handy in der Tasche der Brille hilft, auch wenn der PC aus ist
+                "brille_schluessel": self.brille_web_schluessel(false).unwrap_or_default(),
             },
         }))
     }
@@ -1388,6 +1390,8 @@ pub(crate) mod tests {
         assert!(link.phone_context().unwrap().contains("Sonnig."));
         let r = link.handle(&host, "GET", "/kontext", Some(&auth), &Value::Null).await;
         assert_eq!(r.body["verlauf"].as_array().unwrap().len(), 2);
+        // Das Handy bekommt den Brillen-Schlüssel, damit es der Brille ohne PC helfen kann
+        assert_eq!(r.body["schluessel"]["brille_schluessel"].as_str().unwrap(), link.brille_web_schluessel(false).unwrap());
         // nur freigegebene Werkzeuge gehen ans Handy
         assert_eq!(r.body["werkzeuge"].as_array().unwrap().len(), 1);
         let r = link.handle(&host, "POST", "/werkzeug", Some(&auth), &json!({"name": "computer", "input": {}})).await;

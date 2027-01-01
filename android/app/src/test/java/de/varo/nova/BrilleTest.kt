@@ -85,7 +85,7 @@ class BrilleTest {
                 "hallo" -> JSONObject().put("typ", "da").put("geraet", "handy").put("direkt", System.getenv("NOVA_BRILLE_OHNE_KEY") == null).put("nachrichten", true)
                 "direkt" -> JSONObject().put("typ", "direkt").put("key", "testkey").put("name", "Test").put("fakten", org.json.JSONArray(listOf("Trinkt gern Eistee")))
                     .put("termine", org.json.JSONArray(listOf("2027-01-02 18:00 Zahnarzt"))).put("stand", "01.01., 20:00")
-                "nachrichten" -> JSONObject().put("typ", "chats").put("kanaele", BrilleAnsicht.alsJson(BrilleAnsicht.chats(alle, r.optString("app"), r.optString("von"))))
+                "nachrichten" -> JSONObject().put("typ", "chats").put("kanaele", BrilleAnsicht.alsJson(BrilleAnsicht.chats(alle, r.optString("app"), r.optString("wer"))))
                 "empfaenger" -> BrilleAnsicht.empfaenger(alle, r.optString("an"), r.optString("app")) { true }.let { (x, grund) ->
                     if (x == null) JSONObject().put("typ", "fehler").put("fehler", grund) else JSONObject().put("typ", "empfaenger").put("ziel", x.key).put("chat", x.chat).put("app", x.app)
                 }

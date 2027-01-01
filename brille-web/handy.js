@@ -64,7 +64,7 @@ export class Handy {
   sage(nachricht) { return this.#senden(nachricht, zufall(10)).catch(() => {}); }
 
   async #senden(nachricht, id) {
-    const text = JSON.stringify({ id, zeit: Math.floor(Date.now() / 1000), von: this.ich, ...nachricht });
+    const text = JSON.stringify({ id, zeit: Math.floor(Date.now() / 1000), ...nachricht, von: this.ich });
     await this.leitung.senden(await seal(this.k.key, text));
   }
 
