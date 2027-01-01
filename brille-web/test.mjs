@@ -32,3 +32,14 @@ const { b64: b64gross, unb64: unb64gross } = await import("./freihand.js");
 const viel = Uint8Array.from({ length: 300000 }, (_, i) => i % 251);
 assert.deepEqual(unb64gross(b64gross(viel)), viel);
 console.log("Brille rechnet wie der PC: ok");
+
+// Wetter: Codes und Satz für Nova
+{
+  const { art, inWorten } = await import("./wetter.js");
+  const gleich = (a, b) => { if (a !== b) throw new Error(`Wetter: ${a} statt ${b}`); };
+  gleich(art(0)[0], "klar"); gleich(art(65)[0], "regen"); gleich(art(86)[0], "schnee"); gleich(art(99)[0], "gewitter");
+  const w = { ort: "Bozen", jetzt: { code: 3, grad: 4, gefuehlt: 1 }, tage: [{ name: "Heute", code: 3, hoch: 7, tief: -3, regen: null }, { name: "Morgen", code: 61, hoch: 5, tief: 0, regen: 80 }] };
+  const s = inWorten(w, 1);
+  if (!/Gefragt war: Morgen/.test(s) || !/Morgen: Regen, 0 bis 5 Grad, Regen 80 %/.test(s) || /null/.test(s)) throw new Error("Wetter-Satz: " + s);
+  console.log("ok: Wetter");
+}
