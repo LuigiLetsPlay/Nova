@@ -191,6 +191,39 @@ impl Relay {
         self.link.settings.read().map(|s| s.extra_text("brille_discord") == "aus").unwrap_or(false)
     }
 
+    /// Der schnelle Weg: Die Brille spricht selbst mit Google (Gemini Live) und braucht den PC nur noch für das,
+    /// was am PC passiert. Dafür bekommt sie (verschlüsselt über die Leitung) den Google-Schlüssel, den Namen, die
+    /// Stimme und das, was Nova über ihn weiß. `None` = aus: kein Schlüssel eingetragen, in den Einstellungen
+    /// abgeschaltet („brille_direkt“ = „aus“) oder die Sicherheitssperre gilt.
+    fn direkt_paket(&self) -> Option<Value> {
+        if crate::wache::wache().is_lockdown() {
+            return None;
+        }
+        let (key, name, stimme) = {
+            let s = self.link.settings.read().ok()?;
+            if s.extra_text("brille_direkt") == "aus" {
+                return None;
+            }
+            (s.frei_google_key.trim().to_string(), s.user_name.clone(), s.google_stimme.clone())
+        };
+        if key.is_empty() {
+            return None;
+        }
+        // Die neuesten 60 Dinge, die Nova über ihn weiß (kurz gehalten: Das steht bei jeder Verbindung in der Anweisung)
+        let mut fakten: Vec<String> = self
+            .link
+            .memory
+            .facts()
+            .unwrap_or_default()
+            .into_iter()
+            .map(|f| format!("[{}] {}", f.category, f.content.chars().take(200).collect::<String>()))
+            .collect();
+        if fakten.len() > 60 {
+            fakten.drain(..fakten.len() - 60);
+        }
+        Some(json!({"key": key, "name": name, "stimme": stimme, "fakten": fakten}))
+    }
+
     /// Die Discord-Ansicht für die Brille, oder in Worten, warum es nicht geht.
     async fn discord_ansicht(&self, id: &str) -> Value {
         let token = self.discord_token();
@@ -546,7 +579,36 @@ impl Relay {
                 if !self.discord_token().is_empty() {
                     kann.push("discord");
                 }
-                json!({"typ": "da", "id": id, "pc": std::env::var("COMPUTERNAME").unwrap_or_default(), "kann": kann})
+                // „direkt“: Die Brille darf selbst mit Google sprechen (schnell, auch ohne PC). Steht hier ausdrücklich
+                // „direkt: false“, löscht die Brille einen früher erhaltenen Schlüssel wieder.
+                let direkt = self.direkt_paket().is_some();
+                if direkt {
+                    kann.push("direkt");
+                }
+                json!({"typ": "da", "id": id, "pc": std::env::var("COMPUTERNAME").unwrap_or_default(), "kann": kann, "direkt": direkt})
+            }
+            // Die Brille holt sich, was sie für den direkten Weg braucht
+            "direkt" => match self.direkt_paket() {
+                Some(mut p) => {
+                    p["typ"] = json!("direkt");
+                    p["id"] = json!(id);
+                    p
+                }
+                None => json!({"typ": "direkt", "id": id, "aus": true}),
+            },
+            // Was auf dem direkten Weg geredet wurde, merkt sich Nova am PC (keine Antwort nötig)
+            "merken" => {
+                let kurz = |v: &Value| v.as_str().unwrap_or("").trim().chars().take(2000).collect::<String>();
+                let (du, nova) = (kurz(&req["du"]), kurz(&req["nova"]));
+                let name = self.link.settings.read().map(|s| s.user_name.clone()).unwrap_or_default();
+                if !du.is_empty() {
+                    let _ = self.link.memory.log(&format!("{name} (Brille)"), &du);
+                }
+                if !nova.is_empty() {
+                    let _ = self.link.memory.log("Nova (Brille)", &nova);
+                    *self.brille_letzte.lock().unwrap_or_else(|e| e.into_inner()) = nova;
+                }
+                return;
             }
             // Die Brille möchte Discord zeigen (Knopf, oder Kneifen nach Novas Ansage)
             "discord" => {
@@ -1268,6 +1330,95 @@ mod tests {
         assert_ne!(neu, url);
     }
 
+    /// Der direkte Weg: Die Brille bekommt Schlüssel, Stimme und Gedächtnis; abgeschaltet oder ohne Schlüssel nicht.
+    #[tokio::test]
+    async fn brille_direkt() {
+        let _serial = crate::link::tests::SERIAL.lock().await;
+        use crate::db::Db;
+        use crate::handy::Device;
+        use crate::memory::Memory;
+        use crate::settings::Settings;
+        use async_trait::async_trait;
+        use std::sync::RwLock;
+        struct Host;
+        #[async_trait]
+        impl LinkHost for Host {
+            fn location(&self) -> Device {
+                Device::Pc
+            }
+            fn since(&self) -> i64 {
+                0
+            }
+            async fn switch(&self, _: Device) -> String {
+                String::new()
+            }
+            async fn ask(&self, t: &str) -> String {
+                format!("ECHO {}", t.lines().last().unwrap_or(""))
+            }
+            fn tool_definitions(&self) -> Vec<Value> {
+                vec![]
+            }
+            async fn tool(&self, _: &str, _: &Value) -> (String, bool) {
+                (String::new(), false)
+            }
+            fn calendar(&self, _: i64) -> Value {
+                json!([])
+            }
+        }
+        let rohr = fake_rohr().await;
+        let dir = tempfile::tempdir().unwrap();
+        let settings = Arc::new(RwLock::new(Settings { user_name: "Varo".into(), ..Default::default() }));
+        let link = Arc::new(Link::new(settings.clone(), dir.path().join("s.json"), Memory::new(Db::in_memory().unwrap())));
+        for i in 0..70 {
+            link.memory.remember(&format!("Merksatz {i}"), "über ihn").unwrap();
+        }
+        let token = link.brille_web_schluessel(false).unwrap();
+        let relay = Relay::mit_rohr("http://127.0.0.1:9", &rohr, link.clone());
+        tokio::spawn(relay.clone().run_brille(Arc::new(Host)));
+        let b = Brille::neu(&rohr, &token, "brille1");
+        let now = chrono::Utc::now().timestamp();
+        // Ohne Google-Schlüssel: kein direkter Weg, und das steht ausdrücklich da
+        b.send(json!({"id": "h1", "zeit": now, "art": "hallo"})).await;
+        let da = b.next().await;
+        assert!(!da["kann"].as_array().unwrap().contains(&json!("direkt")), "{da}");
+        assert_eq!(da["direkt"], false);
+        b.send(json!({"id": "d0", "zeit": now, "art": "direkt"})).await;
+        let m = b.next().await;
+        assert_eq!((m["typ"].as_str(), m["aus"].as_bool()), (Some("direkt"), Some(true)));
+        assert!(m.get("key").is_none());
+        // Mit Schlüssel: Die Brille bekommt ihn samt Name, Stimme und den neuesten 60 Merksätzen
+        settings.write().unwrap().frei_google_key = " AIza-test ".into();
+        b.send(json!({"id": "h2", "zeit": now, "art": "hallo"})).await;
+        let da = b.next().await;
+        assert!(da["kann"].as_array().unwrap().contains(&json!("direkt")), "{da}");
+        assert_eq!(da["direkt"], true);
+        b.send(json!({"id": "d1", "zeit": now, "art": "direkt"})).await;
+        let m = b.next().await;
+        assert_eq!((m["typ"].as_str(), m["id"].as_str(), m["key"].as_str()), (Some("direkt"), Some("d1"), Some("AIza-test")));
+        assert_eq!((m["name"].as_str(), m["stimme"].as_str()), (Some("Varo"), Some("Charon")));
+        let fakten = m["fakten"].as_array().unwrap();
+        assert_eq!(fakten.len(), 60);
+        assert_eq!(fakten[59], "[über ihn] Merksatz 69");
+        assert_eq!(fakten[0], "[über ihn] Merksatz 10");
+        // Was auf dem direkten Weg geredet wurde, landet im Gedächtnis am PC (ohne Antwort an die Brille)
+        b.send(json!({"id": "m1", "zeit": now, "art": "merken", "du": "Hey Nova, wie spät ist es?", "nova": "Kurz nach acht."})).await;
+        b.send(json!({"id": "f1", "zeit": now, "art": "frage", "text": "Hallo"})).await;
+        assert_eq!(b.next().await["typ"], "angekommen");
+        assert_eq!(b.next().await["antwort"], "ECHO Hallo");
+        let log = link.memory.log_since(0, 10).unwrap();
+        let zeilen: Vec<String> = log.iter().map(|l| format!("{}: {}", l.role, l.text)).collect();
+        assert!(zeilen.contains(&"Varo (Brille): Hey Nova, wie spät ist es?".to_string()), "{zeilen:?}");
+        assert!(zeilen.contains(&"Nova (Brille): Kurz nach acht.".to_string()), "{zeilen:?}");
+        // In den Einstellungen abgeschaltet: kein Schlüssel mehr, die Brille soll ihren löschen
+        settings.write().unwrap().extra.insert("brille_direkt".into(), json!("aus"));
+        b.send(json!({"id": "h3", "zeit": now, "art": "hallo"})).await;
+        assert_eq!(b.next().await["direkt"], false);
+        b.send(json!({"id": "d2", "zeit": now, "art": "direkt"})).await;
+        let m = b.next().await;
+        assert_eq!(m["aus"], true);
+        assert!(m.get("key").is_none());
+    }
+
     /// Discord auf der Brille: Nova sagt Neues an, „Ja“ öffnet die Ansicht, „Öffne Discord“ und der Knopf auch.
     #[tokio::test]
     async fn brille_discord() {
@@ -1554,6 +1705,11 @@ mod tests {
             Memory::new(Db::in_memory().unwrap()),
         ));
         std::fs::write(dir.join("link.txt"), link.brille_web_link(false).unwrap()).unwrap();
+        // Der direkte Weg zum Anfassen: $NOVA_BRILLE_GOOGLE = Schlüssel, den die Brille bekommt
+        if let Ok(key) = std::env::var("NOVA_BRILLE_GOOGLE") {
+            link.settings.write().unwrap().frei_google_key = key;
+            let _ = link.memory.remember("Er trinkt seinen Kaffee schwarz.", "über ihn");
+        }
         let relay = Relay::mit_rohr("http://127.0.0.1:9", &rohr, link.clone());
         // Discord zum Anfassen: $NOVA_BRILLE_DISCORD = nach so vielen Sekunden schreibt dort jemand etwas Neues
         if let Some(nach) = std::env::var("NOVA_BRILLE_DISCORD").ok().and_then(|s| s.parse::<u64>().ok()) {

@@ -4006,6 +4006,7 @@ $("#settings-form").addEventListener("submit", async (e) => {
     ...(f.openclaw_url ? { openclaw_url: f.openclaw_url.value.trim() } : {}),
     ...(f.brille_web_url ? { brille_web_url: f.brille_web_url.value.trim() } : {}),
     ...(f.brille_discord ? { brille_discord: f.brille_discord.value } : {}),
+    ...(f.brille_direkt ? { brille_direkt: f.brille_direkt.value } : {}),
     ...(f.openclaw_token ? { openclaw_token: f.openclaw_token.value.trim() } : {}),
     model: f.model.value.trim() || "claude-opus-5-5",
     effort: f.effort.value,
