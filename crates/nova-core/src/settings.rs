@@ -86,10 +86,13 @@ pub struct Settings {
     pub claude_zugang: String,
     /// Sein ChatGPT-Abo (über Codex am PC) als zweites starkes Modell nutzen
     pub chatgpt_abo: bool,
-    /// Welches Abo zuerst: "claude" oder "chatgpt" (ist eins im Limit, nimmt Nova das andere)
-    pub abo_zuerst: String,
-    /// Vor jedem Claude-Einsatz fragen (mit ungefähren Tokens), damit sein Claude-Kontingent für Wichtiges bleibt
-    pub claude_fragen: bool,
+    /// Welches Abo zuerst, wenn es kostenlos nicht geht: "auto" (Nova entscheidet: ChatGPT vor Claude, weil er sein
+    /// Claude-Kontingent für eigene Projekte braucht), "claude" oder "chatgpt". Ist eins im Limit, kommt das andere.
+    /// (Bis 0.67.7 hieß das abo_zuerst; der alte Wert gilt absichtlich nicht weiter.)
+    pub abo_reihe: String,
+    /// Vor jedem Claude-Einsatz fragen (mit ungefähren Tokens). Aus, seit er am 1.1.2027 sagte, dass ihn das nervt.
+    /// (Bis 0.67.7 claude_fragen, war von Haus aus an.)
+    pub vor_claude_fragen: bool,
     /// Kostenlose KI-Schlüssel für das Handy, wenn der PC aus ist (Google AI Studio, Groq, OpenRouter)
     pub frei_google_key: String,
     pub frei_groq_key: String,
@@ -274,8 +277,8 @@ impl Default for Settings {
             freellm_mode: "zuerst".into(),
             claude_zugang: "abo".into(),
             chatgpt_abo: true,
-            abo_zuerst: "claude".into(),
-            claude_fragen: true,
+            abo_reihe: "auto".into(),
+            vor_claude_fragen: false,
             frei_google_key: String::new(),
             frei_groq_key: String::new(),
             frei_openrouter_key: String::new(),

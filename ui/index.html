@@ -103,7 +103,7 @@
             <option value="api">Bezahlte API (Guthaben)</option>
           </select>
         </label>
-        <small>Normales läuft über die freien KIs. Schweres (Programmieren, Bildschirm) macht Claude über dein Abo. Die bezahlte API nimmt Nova beim Abo nur, wenn du vorher „ja“ sagst.</small>
+        <small>Normales läuft über die freien KIs. Nur was die nicht schaffen (Programmieren, Bildschirm), geht über deine Abos. Die bezahlte API nimmt Nova beim Abo nur, wenn du vorher „ja“ sagst.</small>
         <div class="row"><b style="font-size:13px">Gerade aktiv</b><button type="button" class="ghost" id="btn-gehirn-stand">Aktualisieren</button></div>
         <div id="gehirn-stand" class="gehirn-stand"><small>…</small></div>
         <div class="row">
@@ -114,10 +114,11 @@
           <span id="chatgpt-status">ChatGPT (Codex): wird geprüft …</span>
           <button type="button" class="ghost" id="btn-chatgpt">ChatGPT-Abo verbinden</button>
         </div>
-        <label class="check"><input type="checkbox" name="claude_fragen"> Vor Claude erst fragen (sagt, wie viele Tokens es ungefähr kostet)</label>
+        <label class="check"><input type="checkbox" name="vor_claude_fragen"> Vor Claude erst fragen (aus: Nova wählt selbst, kostenlos zuerst)</label>
         <label class="check"><input type="checkbox" name="chatgpt_abo"> Mein ChatGPT-Abo auch nutzen (ist ein Abo im Limit, nimmt Nova das andere)</label>
-        <label>Zuerst fragen
-          <select name="abo_zuerst">
+        <label>Welches Abo zuerst, wenn es kostenlos nicht geht
+          <select name="abo_reihe">
+            <option value="auto">Nova entscheidet (ChatGPT vor Claude)</option>
             <option value="claude">Claude</option>
             <option value="chatgpt">ChatGPT</option>
           </select>

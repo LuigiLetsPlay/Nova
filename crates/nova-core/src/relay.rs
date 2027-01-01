@@ -277,6 +277,10 @@ impl Relay {
         }
         let (sag, kurz) = crate::brille_discord::ansage(&st.wartend);
         let mut meldung = json!({"typ": "meldung", "id": format!("m{jetzt}"), "quelle": "discord", "text": sag, "kurz": kurz});
+        // Alles vom selben Server: dessen Namen fürs Display mitgeben
+        if st.wartend.iter().all(|n| n.server == st.wartend[0].server) {
+            meldung["server"] = json!(st.wartend[0].server);
+        }
         if let Some((ton, art)) = self.link.brille_ton(&sag).await {
             meldung["ton"] = json!(ton);
             meldung["ton_art"] = json!(art);

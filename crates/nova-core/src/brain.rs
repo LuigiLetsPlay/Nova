@@ -554,9 +554,26 @@ fn claude_estimate(prompt: &str) -> (usize, usize) {
     (lo.div_ceil(5) * 5, hi.max(lo + 20))
 }
 
+/// Der Auftrag selbst, ohne den Vorspann in eckigen Klammern („[… spricht über seine Smart-Glasses …]“).
+fn kern(task: &str) -> &str {
+    if task.starts_with('[') {
+        if let Some((_, rest)) = task.split_once("]\n") {
+            return rest.trim();
+        }
+    }
+    task
+}
+
+/// Kommt der Auftrag von der Brille? Dort zählt vor allem Tempo.
+fn von_brille(task: &str) -> bool {
+    task.starts_with('[') && task.split_once("]\n").is_some_and(|(v, _)| v.contains("Smart-Glasses"))
+}
+
 /// Lohnt sich für diesen Auftrag überhaupt das starke (teure) Modell? Für Geplauder und kurze Sachen nicht –
 /// dann nervt Nova nicht mit der Claude-Kostenfrage, sondern nimmt still die freie KI bzw. ChatGPT.
 fn is_heavy(task: &str) -> bool {
+    // Der Vorspann der Brille allein ist schon über 160 Zeichen lang: ohne ihn messen
+    let task = kern(task);
     let l = task.to_lowercase();
     let heavy_word = [
         "programmier", "code", "coden", "bug", "fehler beheb", "compil", "kompil", "skript", "script", "website",
@@ -671,15 +688,23 @@ impl McpHandler for Brain {
     }
 }
 
+/// Nimmt das zurückgewiesene Abgeben wieder aus dem Verlauf (das starke Modell soll davon nichts sehen).
+fn zurueck_weg(messages: &mut Vec<Value>, wo: &mut Option<usize>) {
+    if let Some(i) = wo.take() {
+        messages.drain(i..i + 2);
+    }
+}
+
 /// Werkzeug, mit dem ein freies Modell an Claude abgibt.
 const HANDOFF: &str = "an_claude_uebergeben";
 
 const FREE_NOTE: &str = "Du läufst gerade auf einem kostenlosen KI-Modell. Für alles Normale (Antworten, Fragen, \
-Merken, Listen, Kalender, Nachrichten) antwortest du selbst. Du hast aber auch starke Modelle: Claude (über sein \
+Merken, Listen, Kalender, Nachrichten, Programme, Musik) antwortest du selbst und benutzt deine Werkzeuge. Du hast aber auch starke Modelle: Claude (über sein \
 Claude-Abo mit Claude Code) und ChatGPT (über sein ChatGPT-Abo mit Codex). Rufe SOFORT an_claude_uebergeben auf \
 (statt selbst zu antworten), wenn er ausdrücklich Claude oder ChatGPT will, wenn die Aufgabe den Bildschirm sehen \
-oder Maus/Tastatur bedienen muss, eine neue Fähigkeit oder Code braucht, viele schwierige Schritte hat, oder wenn du \
-unsicher bist. Behaupte nie, du hättest keinen Zugang zu Claude oder ChatGPT, und sag nie, dass du etwas nicht \
+oder Maus/Tastatur bedienen muss, eine neue Fähigkeit oder Code braucht, viele schwierige Schritte hat. Alles andere \
+machst du selbst, das ist schneller und kostet ihn nichts. Frag ihn NIE, welche KI oder welches Abo du nehmen sollst, \
+und rede nicht über Tokens: Entscheide das selbst. Behaupte nie, du hättest keinen Zugang zu Claude oder ChatGPT, und sag nie, dass du etwas nicht \
 kannst, bevor du übergeben hast.";
 
 /// Für freie Modelle: nur Text, Werkzeugaufrufe und -ergebnisse (keine Thinking-Blöcke, keine Bilder).
@@ -771,6 +796,8 @@ pub struct Brain {
     tone: std::sync::Mutex<String>,
     /// Wann zuletzt nach dem Claude-Abo gefragt (gegen ständiges Nachfragen)
     claude_asked_at: std::sync::Mutex<Option<std::time::Instant>>,
+    /// Wann welches Abo zuletzt im Limit war
+    abo_pause: std::sync::Mutex<std::collections::HashMap<&'static str, std::time::Instant>>,
     /// Was er zuletzt gesagt hat (für die Rückfrage zur bezahlten API)
     last_task: std::sync::Mutex<String>,
     /// Satz-für-Satz-Sprechen: jeder fertige Satz geht sofort an die Oberfläche
@@ -792,6 +819,7 @@ const MAX_TOOL_ROUNDS: usize = 12;
 const MAX_COMPUTER_ROUNDS: usize = 60;
 const SESSION_IDLE: Duration = Duration::from_secs(45 * 60);
 const FREE_TIMEOUT: Duration = Duration::from_secs(25);
+const ABO_PAUSE: Duration = Duration::from_secs(30 * 60);
 const SESSION_MAX_MESSAGES: usize = 60;
 
 impl Brain {
@@ -829,6 +857,7 @@ impl Brain {
             claude_ok_once: Default::default(),
             tone: Default::default(),
             claude_asked_at: Default::default(),
+            abo_pause: Default::default(),
             last_task: Default::default(),
             say: None,
         }
@@ -1183,7 +1212,7 @@ impl Brain {
         };
         *self.last_task.lock().unwrap_or_else(|e| e.into_inner()) = text.to_string();
         // „Frag Claude …“ / „mach das mit ChatGPT“: gleich das starke Modell nehmen
-        *self.prefer.lock().unwrap_or_else(|e| e.into_inner()) = wants_model(text);
+        *self.prefer.lock().unwrap_or_else(|e| e.into_inner()) = wants_model(kern(text));
         let stale = session
             .last_activity
             .is_none_or(|t| t.elapsed() > SESSION_IDLE);
@@ -1423,7 +1452,7 @@ impl Brain {
         body
     }
 
-    fn free_body(&self, messages: &[Value], system: &[Value]) -> Value {
+    fn free_body(&self, messages: &[Value], system: &[Value], model: &str) -> Value {
         let mut tools: Vec<Value> = self.tool_list().into_iter().filter(|t| t["name"] != "andere_ki_fragen").collect();
         tools.push(crate::tools::tool(
             HANDOFF,
@@ -1437,7 +1466,7 @@ impl Brain {
             .collect();
         sys.push(json!({"type": "text", "text": FREE_NOTE}));
         json!({
-            "model": "auto",
+            "model": model,
             "max_tokens": 4000,
             "system": sys,
             "tools": tools,
@@ -1464,9 +1493,9 @@ impl Brain {
         // Er hat ausdrücklich Claude verlangt oder eben „ja“ gesagt: nicht nochmal fragen
         let claude_ok = self.claude_ok_once.swap(false, Ordering::SeqCst)
             || wish == Some("Claude")
-            || !s.claude_fragen
+            || !s.vor_claude_fragen
             || self.auftrag.load(Ordering::SeqCst);
-        let first = wish.unwrap_or(if s.abo_zuerst == "chatgpt" { "ChatGPT" } else { "Claude" });
+        let first = wish.unwrap_or(if s.abo_reihe == "claude" { "Claude" } else { "ChatGPT" });
         let mut list: Vec<(&'static str, Arc<dyn AboRunner>)> = self
             .abo
             .iter()
@@ -1475,6 +1504,11 @@ impl Brain {
             .cloned()
             .collect();
         list.sort_by_key(|(name, _)| *name != first);
+        // Ein Abo, das eben erst im Limit war, kommt zuletzt dran (jeder vergebliche Anlauf kostet Sekunden)
+        if wish.is_none() {
+            let pause = self.abo_pause.lock().unwrap_or_else(|e| e.into_inner()).clone();
+            list.sort_by_key(|(name, _)| pause.get(name).is_some_and(|t| t.elapsed() < ABO_PAUSE));
+        }
         let mut problems: Vec<(&str, AboError)> = vec![];
         for (name, abo) in list {
             let prompt = abo_prompt(&s.user_name, system, messages, owner);
@@ -1540,6 +1574,7 @@ impl Brain {
                 Err(e) => {
                     if matches!(e, AboError::Limit(_)) {
                         crate::nutzung::limit(&format!("{name}-Abo"));
+                        self.abo_pause.lock().unwrap_or_else(|e| e.into_inner()).insert(name, std::time::Instant::now());
                     }
                     log::warn!("{name}-Abo: {e}");
                     problems.push((name, e));
@@ -1651,6 +1686,12 @@ impl Brain {
         // Solange Nova den PC steuert, existiert dieser Wächter; am Ende (auch bei Fehlern) gibt er die Steuerung ab.
         let mut control: Option<ControlGuard> = None;
         let mut round = 0;
+        let (leicht, mut schnell) = {
+            let t = self.last_task.lock().unwrap_or_else(|e| e.into_inner());
+            (!is_heavy(&t), von_brille(&t) && !is_heavy(&t))
+        };
+        // Wo im Verlauf steht, dass die freie KI es erst selbst versuchen soll
+        let mut zurueck: Option<usize> = None;
         loop {
             round += 1;
             let limit = if control.is_some() {
@@ -1669,7 +1710,7 @@ impl Brain {
                 // Freie KIs dürfen nicht lange warten lassen: nach 15 s übernimmt Claude
                 let sent = tokio::time::timeout(
                     FREE_TIMEOUT,
-                    free.send_stream(&s.freellm_key, None, &self.free_body(messages, system), &on_text),
+                    free.send_stream(&s.freellm_key, None, &self.free_body(messages, system, crate::tools::ki::model_for(if schnell { "schnell" } else { "" })), &on_text),
                 )
                 .await
                 .unwrap_or_else(|_| Err(ApiError::Connection("zu langsam".into())));
@@ -1697,9 +1738,22 @@ impl Brain {
                             })
                             .collect();
                         let handoff = blocks.iter().any(|b| b["name"] == HANDOFF);
+                        // Kleinigkeiten macht die freie KI selbst: das erste Abgeben geht zurück (schont die Abos und
+                        // ist schneller als Claude Code oder Codex zu starten). Gibt sie nochmal ab, braucht sie es wirklich.
+                        if handoff && leicht && zurueck.is_none() {
+                            log::info!("Freie KI soll es erst selbst versuchen");
+                            zurueck = Some(messages.len());
+                            let ab: Vec<Value> = blocks.iter().filter(|b| b["name"] == HANDOFF).take(1).cloned().collect();
+                            let id = ab[0]["id"].clone();
+                            messages.push(json!({"role": "assistant", "content": ab}));
+                            messages.push(json!({"role": "user", "content": [{"type": "tool_result", "tool_use_id": id, "content":
+                                "Das ist eine Kleinigkeit: Mach es jetzt selbst mit deinen Werkzeugen. Nur wenn es ohne Bildschirm oder Code wirklich nicht geht, gib noch einmal ab."}]}));
+                            continue;
+                        }
                         if handoff || blocks.is_empty() {
-                            log::info!("Freie KI gibt an Claude ab");
+                            log::info!("Freie KI gibt an ein Abo ab");
                             use_free = false;
+                            zurueck_weg(messages, &mut zurueck);
                             if let Some(r) = self.claude_weg(s, messages, system).await {
                                 return r;
                             }
@@ -1733,8 +1787,14 @@ impl Brain {
                         continue;
                     }
                     Err(e) => {
-                        log::warn!("Freie KI nicht verfügbar ({e}), Claude übernimmt");
+                        if std::mem::take(&mut schnell) && !matches!(e, ApiError::Auth) {
+                            log::warn!("Schnelles freies Modell geht gerade nicht ({e}), nehme ein normales freies");
+                            round -= 1;
+                            continue;
+                        }
+                        log::warn!("Freie KI nicht verfügbar ({e}), ein Abo übernimmt");
                         use_free = false;
+                        zurueck_weg(messages, &mut zurueck);
                         if let Some(r) = self.claude_weg(s, messages, system).await {
                             return r;
                         }
@@ -2048,12 +2108,14 @@ mod tests {
 
     #[tokio::test]
     async fn free_model_hands_off_or_fails_over_to_claude() {
-        let handoff = Ok(json!({
+        let handoff = || Ok(json!({
             "content": [{"type": "tool_use", "id": "h", "name": HANDOFF, "input": {}}],
             "stop_reason": "tool_use"
         }));
-        let (brain, claude, _, _) = setup_free(vec![text("Mach ich, Sir.")], vec![handoff]);
+        // Eine Kleinigkeit geht einmal zurück an die freie KI, erst beim zweiten Abgeben kommt das starke Modell
+        let (brain, claude, free, _) = setup_free(vec![text("Mach ich, Sir.")], vec![handoff(), handoff()]);
         assert_eq!(brain.ask("Öffne Discord", true).await, "Mach ich, Sir.");
+        assert!(free.calls.lock().unwrap()[1].1["messages"].to_string().contains("Mach es jetzt selbst"));
         let calls = claude.calls.lock().unwrap();
         // Die Übergabe selbst landet nicht im Verlauf
         assert_eq!(calls[0].1["messages"].as_array().unwrap().len(), 1);
@@ -2082,7 +2144,7 @@ mod tests {
     ) -> (Brain, Arc<Fake>, Arc<FakeAbo>) {
         let (brain, claude, _, _) = setup_free(vec![text("Hier die bezahlte API.")], free);
         brain.settings.write().unwrap().claude_zugang = "abo".into();
-        brain.settings.write().unwrap().claude_fragen = false;
+        brain.settings.write().unwrap().abo_reihe = "claude".into();
         let a = Arc::new(FakeAbo { answers: StdMutex::new(abo), prompts: StdMutex::new(vec![]) });
         (brain.with_abo(a.clone()), claude, a)
     }
@@ -2108,7 +2170,7 @@ mod tests {
             "stop_reason": "tool_use"
         }));
         let (brain, claude, abo) = setup_abo(vec![handoff()], vec![Ok("Fertig programmiert.".into())]);
-        brain.settings.write().unwrap().claude_fragen = true;
+        brain.settings.write().unwrap().vor_claude_fragen = true;
         let r = brain.ask("Bau mir eine neue Fähigkeit", true).await;
         assert!(r.contains("Tausend Tokens") && r.contains('?'), "{r}");
         assert!(abo.prompts.lock().unwrap().is_empty(), "erst fragen");
@@ -2117,6 +2179,41 @@ mod tests {
         assert!(claude.calls.lock().unwrap().is_empty());
         let (lo, hi) = claude_estimate("kurz");
         assert!(lo >= 20 && hi > lo);
+    }
+
+    #[tokio::test]
+    async fn von_der_brille_ohne_rueckfrage_und_kostenlos_zuerst() {
+        let handoff = || Ok(json!({
+            "content": [{"type": "tool_use", "id": "h", "name": HANDOFF, "input": {}}],
+            "stop_reason": "tool_use"
+        }));
+        let brille = |t: &str| format!("[Varo spricht über seine Smart-Glasses (Brille). {} ]\n{t}", "Antworte sehr kurz. ".repeat(12));
+        assert!(!is_heavy(&brille("Mach Spotify an")), "der lange Vorspann zählt nicht");
+        assert!(is_heavy(&brille("Programmier mir ein Skript")));
+        assert!(von_brille(&brille("x")) && !von_brille("Mach Spotify an"));
+
+        // Kleinigkeit: Die freie KI will abgeben, macht es dann aber selbst. Kein Abo, keine Frage.
+        let (brain, _, free, _) = setup_free(vec![], vec![handoff(), text("Spotify läuft.")]);
+        brain.settings.write().unwrap().claude_zugang = "abo".into();
+        assert_eq!(brain.ask(&brille("Mach Spotify an"), true).await, "Spotify läuft.");
+        assert_eq!(free.calls.lock().unwrap()[0].1["model"], "auto:fast");
+
+        // Das schnelle freie Modell geht nicht: ein normales freies, nicht gleich ein Abo
+        let (brain, _, free, _) = setup_free(vec![], vec![Err(ApiError::RateLimit), text("Geht doch.")]);
+        assert_eq!(brain.ask(&brille("Mach Spotify an"), true).await, "Geht doch.");
+        assert_eq!(free.calls.lock().unwrap()[1].1["model"], "auto");
+
+        // Echte Arbeit: ohne Rückfrage, ChatGPT vor Claude; im Limit kommt Claude und ChatGPT pausiert
+        let (brain, _, claude_abo) = setup_abo(vec![handoff(), handoff()], vec![Ok("Claude hier.".into()), Ok("Claude nochmal.".into())]);
+        brain.settings.write().unwrap().abo_reihe = "auto".into();
+        let gpt = Arc::new(FakeAbo { answers: StdMutex::new(vec![Err(AboError::Limit("usage limit".into()))]), prompts: StdMutex::new(vec![]) });
+        let brain = brain.with_chatgpt(gpt.clone());
+        assert_eq!(brain.ask(&brille("Programmier mir ein Skript"), true).await, "Claude hier.");
+        assert_eq!(brain.ask(&brille("Programmier mir noch ein Skript"), true).await, "Claude nochmal.");
+        assert_eq!(gpt.prompts.lock().unwrap().len(), 1, "im Limit nicht gleich wieder probieren");
+        assert_eq!(claude_abo.prompts.lock().unwrap().len(), 2);
+        let st = Settings::default();
+        assert!(!st.vor_claude_fragen && st.abo_reihe == "auto");
     }
 
     #[tokio::test]
