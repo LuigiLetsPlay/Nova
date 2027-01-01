@@ -387,7 +387,7 @@ async function direktWerkzeug(name, args) {
       if (modus === "frei") { wetterMalen($("wetter"), w, tag); karteAn("wetter"); }
       return inWorten(w, tag);
     } catch (e) {
-      return `Das Wetter ließ sich nicht holen: ${e?.name === "AbortError" ? "Der Wetterdienst antwortet nicht" : e?.message || e}. Sag ihm das ehrlich.`;
+      return `Das Wetter ließ sich nicht holen: ${e?.name === "AbortError" ? "Der Wetterdienst antwortet nicht" : e?.message || e}. Sag ihm in einem kurzen Satz, dass die Karte gerade nicht geht. Wenn du die Google-Suche hast, such das Wetter damit und sag es ihm; sonst erfinde keine Werte.`;
     }
   }
   if (name === "kamera_foto") {

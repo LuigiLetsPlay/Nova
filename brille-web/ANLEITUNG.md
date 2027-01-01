@@ -83,7 +83,7 @@ Nova aufs Display legen geht auch ohne Entwicklermodus. Für Mikrofon und Kamera
 Danach die Meta-AI-App ganz schließen und neu öffnen, die Brille neu starten.
 
 ## Wetter-Karte
-„Hey Nova, wie wird das Wetter morgen?“ oder „… in Rom?“: Die Augen rücken nach oben und darunter erscheint die Karte mit den nächsten Tagen. Ohne Ort gilt Bozen. Sie verschwindet nach 20 Sekunden, bei der nächsten Frage oder wenn du kneifst. Die Karte gibt es nur auf dem direkten Weg (Google-Schlüssel), dafür auch ohne PC.
+„Hey Nova, wie wird das Wetter morgen?“ oder „… in Rom?“: Die Augen rücken nach oben und darunter erscheint die Karte mit den nächsten Tagen. Ohne Ort gilt Bozen. Sie verschwindet nach 20 Sekunden, bei der nächsten Frage oder wenn du kneifst. Antwortet der Wetterdienst nicht, zeigt Nova die letzten Werte (höchstens 3 Stunden alt, mit „Stand 20:15“) oder sagt, dass die Karte gerade nicht geht. Die Karte gibt es nur auf dem direkten Weg (Google-Schlüssel), dafür auch ohne PC.
 
 ## Grenzen (heute)
 - Nova hört nur, solange die App auf der Brille offen und vorne ist. Ein Weckwort bei geschlossener App geht nicht, dort gilt weiter nur „Hey Meta“.

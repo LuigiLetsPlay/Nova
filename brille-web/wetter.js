@@ -26,14 +26,36 @@ async function holen(url) {
   const ab = new AbortController(), t = setTimeout(() => ab.abort(), 7000);
   try {
     const r = await fetch(url, { signal: ab.signal, referrerPolicy: "no-referrer" });
+    // 429 = Tageslimit für diese Internetadresse; die teilt man sich im Mobilfunk mit anderen
+    if (r.status === 429) throw new Error("Der Wetterdienst nimmt über diese Internetverbindung gerade nichts mehr an");
     if (!r.ok) throw new Error(`Wetterdienst meldet ${r.status}`);
     return await r.json();
   } finally { clearTimeout(t); }
 }
 
-/** → {ort, jetzt: {...}, tage: [{name, code, hoch, tief, regen, wind}]} */
+// Zuletzt geholtes Wetter: 15 Minuten lang sofort wieder da; fällt der Dienst aus, bis 3 Stunden mit ehrlichem „Stand“.
+const merkzettel = () => { try { return JSON.parse(localStorage.getItem("nova-wetter")) || {}; } catch { return {}; } };
+const heute = () => new Date().toDateString();
+
+/** → {ort, zeit, alt, jetzt: {...}, tage: [{name, code, hoch, tief, regen, wind}]} */
 export async function wetter(ort) {
   ort = String(ort || "").trim();
+  const wo = ort.toLowerCase(), da = merkzettel()[wo], alter = da && da.tag === heute() ? Date.now() - da.zeit : Infinity;
+  if (alter < 15 * 60e3) return { ...da.w, zeit: da.zeit };
+  try {
+    const w = await frisch(ort), zeit = Date.now();
+    try {
+      const alle = Object.entries({ ...merkzettel(), [wo]: { zeit, tag: heute(), w } }).sort((a, b) => b[1].zeit - a[1].zeit).slice(0, 5);
+      localStorage.setItem("nova-wetter", JSON.stringify(Object.fromEntries(alle)));
+    } catch {}
+    return { ...w, zeit };
+  } catch (e) {
+    if (alter < 3 * 3600e3) return { ...da.w, zeit: da.zeit, alt: true };
+    throw e;
+  }
+}
+
+async function frisch(ort) {
   let o = ZUHAUSE;
   if (ort && !/^(bozen|südtirol|hier|zu ?hause|daheim)$/i.test(ort)) {
     o = (await holen(ORT_URL + encodeURIComponent(ort))).results?.[0];
@@ -51,11 +73,13 @@ export async function wetter(ort) {
   return { ort: o.name, jetzt: { code: c.weather_code, grad: rund(c.temperature_2m), gefuehlt: rund(c.apparent_temperature), wind: rund(c.wind_speed_10m), tag: c.is_day !== 0 }, tage };
 }
 
+const uhr = (t) => new Date(t).toLocaleTimeString("de-DE", { hour: "2-digit", minute: "2-digit" });
+
 /** Dasselbe in Worten, damit Nova es sagen kann. */
 export function inWorten(w, tag = 0) {
   const t = w.tage[tag] || w.tage[0];
   const tage = w.tage.map((x) => `${x.name}: ${art(x.code)[1]}, ${x.tief} bis ${x.hoch} Grad${x.regen == null ? "" : `, Regen ${x.regen} %`}`).join("; ");
-  return `Die Wetter-Karte für ${w.ort} ist jetzt im Display. Gefragt war: ${t.name}. Jetzt ${w.jetzt.grad} Grad, ${art(w.jetzt.code)[1]}, gefühlt ${w.jetzt.gefuehlt}. ${tage}. Sag dazu nur einen kurzen Satz.`;
+  return `Die Wetter-Karte für ${w.ort} ist jetzt im Display.${w.alt ? ` Achtung: Die Werte sind von ${uhr(w.zeit)} Uhr, neuere gibt es gerade nicht. Sag das dazu.` : ""} Gefragt war: ${t.name}. Jetzt ${w.jetzt.grad} Grad, ${art(w.jetzt.code)[1]}, gefühlt ${w.jetzt.gefuehlt}. ${tage}. Sag dazu nur einen kurzen Satz.`;
 }
 
 // ---------- Zeichnen ----------
@@ -117,5 +141,5 @@ export function malen(ziel, w, tag = 0) {
     s.append(neu("small", "", x.kurz), icon(art(x.code)[0]), g);
     reihe.append(s);
   });
-  ziel.replaceChildren(kopf, fakten, reihe, neu("p", "wq", "Open-Meteo"));
+  ziel.replaceChildren(kopf, fakten, reihe, neu("p", "wq", `Open-Meteo${w.alt ? ` · Stand ${uhr(w.zeit)}` : ""}`));
 }
