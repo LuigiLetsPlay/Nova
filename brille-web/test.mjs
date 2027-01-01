@@ -24,4 +24,11 @@ const zurueck = ulawDecode(ulawEncode(klein));
 let kreuz = 0;
 for (let i = 1; i < zurueck.length; i++) if (zurueck[i - 1] < 0 !== zurueck[i] < 0) kreuz++;
 assert.ok(kreuz >= 860 && kreuz <= 900, `${kreuz}`);
+// Große Nachrichten (ein langer Satz, ein Foto, Novas Stimme): 400 000 Zeichen müssen durch seal/open gehen.
+// Früher sprengte das Verpacken ab etwa 120 000 Bytes den Aufrufstapel; die Brille zeigte dann „Kein Internet“.
+const gross = "x".repeat(400000);
+assert.equal(await open(k.key, await seal(k.key, gross)), gross);
+const { b64: b64gross, unb64: unb64gross } = await import("./freihand.js");
+const viel = Uint8Array.from({ length: 300000 }, (_, i) => i % 251);
+assert.deepEqual(unb64gross(b64gross(viel)), viel);
 console.log("Brille rechnet wie der PC: ok");
