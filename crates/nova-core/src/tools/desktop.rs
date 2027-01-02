@@ -11,6 +11,7 @@
 //! Echte Maus/Tastatur (`--headed`) und Gewalt (`--force`) sind gesperrt: Nova bedient nur im Hintergrund.
 
 use super::{arg_str, tool, Plugin, ToolError};
+use crate::medien::{self, Bericht, Laeuft};
 use serde_json::{json, Value};
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
@@ -88,6 +89,19 @@ pub struct DesktopPlugin {
     letzte_app: Mutex<String>,
     /// Öffnet eine Adresse wie `spotify:search:…`
     oeffnen: Arc<dyn Fn(&str) -> Result<(), String> + Send + Sync>,
+    /// Was läuft wirklich, und der eigene Weg zum Abspielknopf (nur in der Windows-App gesetzt)
+    musik: Option<MusikHaken>,
+}
+
+/// Die Verbindung zur echten Welt für Musik: nachsehen, was läuft, und den passenden Abspielknopf drücken.
+#[derive(Clone)]
+pub struct MusikHaken {
+    /// Was läuft gerade? Ok(None) = nichts, Err = nicht lesbar
+    pub laeuft: Arc<dyn Fn() -> Result<Option<Laeuft>, String> + Send + Sync>,
+    /// Drückt im Spotify-Fenster den Abspielknopf, der zum Wunsch gehört (ohne Maus); gibt seine Beschriftung zurück
+    pub starten: Arc<dyn Fn(&str) -> Result<String, String> + Send + Sync>,
+    /// Wie lange höchstens auf den Wechsel des Liedes gewartet wird
+    pub geduld: Duration,
 }
 
 /// Ein Schritt: Befehl + Argumente.
@@ -151,7 +165,7 @@ fn fehlgeschlagen(ausgabe: &str) -> bool {
 
 impl DesktopPlugin {
     pub fn new(runner: Arc<dyn DesktopRunner>, oeffnen: Arc<dyn Fn(&str) -> Result<(), String> + Send + Sync>) -> Self {
-        Self { runner, letzte_app: Mutex::new(String::new()), oeffnen }
+        Self { runner, letzte_app: Mutex::new(String::new()), oeffnen, musik: None }
     }
 
     fn merke_app(&self, args: &[String]) {
@@ -237,40 +251,92 @@ impl DesktopPlugin {
         }
     }
 
-    /// Musik in Spotify: Suche öffnen und das erste Ergebnis starten – ein Aufruf, keine KI-Runden dazwischen.
-    pub fn musik(&self, suche: &str) -> Result<String, ToolError> {
+    /// Mit den Haken der Windows-App: nachsehen, was läuft, und den passenden Abspielknopf selbst drücken.
+    pub fn mit_musik(mut self, haken: MusikHaken) -> Self {
+        self.musik = Some(haken);
+        self
+    }
+
+    /// Was läuft gerade wirklich? (Titel, Künstler, Programm – nur Ausgelesenes)
+    pub fn musik_laeuft(&self) -> String {
+        match &self.musik {
+            Some(h) => medien::stand_text(&(h.laeuft)()),
+            None => medien::stand_text(&Err("hier gibt es keine Medienanzeige".into())),
+        }
+    }
+
+    /// Musik in Spotify – in einem Aufruf, und ehrlich: Suche öffnen, den Abspielknopf drücken, der zum Wunsch gehört
+    /// (nie irgendeinen „Play“-Knopf), und dann NACHSEHEN, was wirklich läuft. Nur das steht im Bericht.
+    pub fn musik_bericht(&self, suche: &str) -> Result<Bericht, ToolError> {
         let suche = suche.trim();
         if suche.is_empty() {
             return Err(ToolError::new("Sag mir, was laufen soll (Song, Künstler oder Playlist)."));
         }
+        let vorher = self.musik.as_ref().map(|h| (h.laeuft)());
+        let vor: Option<Laeuft> = vorher.as_ref().and_then(|r| r.as_ref().ok().cloned().flatten());
+        // Läuft das Gewünschte schon? Dann nichts anfassen (sonst finge das Lied von vorn an).
+        if let Some(l) = vor.as_ref().filter(|l| l.spielt && medien::passt(suche, l)) {
+            return Ok(Bericht {
+                ok: true,
+                geprueft: true,
+                text: format!("GEPRÜFT: {} läuft schon ({}). Sag ihm das kurz.", l.satz(), if l.app.is_empty() { "im Player" } else { l.app.as_str() }),
+                sagen: format!("Das läuft schon: {}.", l.satz().replace(['„', '“'], "")),
+            });
+        }
         let ziel: String = suche.bytes().map(|b| if b.is_ascii_alphanumeric() { (b as char).to_string() } else { format!("%{b:02X}") }).collect();
         (self.oeffnen)(&format!("spotify:search:{ziel}")).map_err(|e| ToolError::new(format!("Spotify ließ sich nicht öffnen: {e}")))?;
         *self.letzte_app.lock().unwrap_or_else(|e| e.into_inner()) = "Spotify".into();
-        // Auf den Abspielknopf des obersten Treffers warten (Spotify braucht kurz zum Laden)
-        let find: Vec<String> = ["find", "--app", "Spotify", "--role", "button", "--name", "Play", "--limit", "3", "--timeout-ms", "6000"]
+        let Some(h) = &self.musik else {
+            // Ohne Medienanzeige (nicht in der Windows-App): der alte Weg über agent-desktop, aber nie ein nackter
+            // „Play“-Knopf und nie „läuft“ ohne Prüfung.
+            let gedrueckt = self.knopf_ueber_agent(suche);
+            return Ok(medien::bericht(suche, None, &Err("hier gibt es keine Medienanzeige".into()), gedrueckt.as_deref()));
+        };
+        // Der eigene Weg: den Abspielknopf drücken, dessen Beschriftung zum Wunsch passt (wartet selbst auf die Treffer)
+        let gedrueckt = (h.starten)(suche).ok();
+        // Nachsehen, was jetzt läuft. Nach einem Druck kurz warten, bis Windows das neue Lied meldet.
+        let anfang = std::time::Instant::now();
+        let mut nachher = (h.laeuft)();
+        while gedrueckt.is_some() && anfang.elapsed() < h.geduld {
+            let da = match &nachher {
+                Ok(Some(l)) => l.spielt && (medien::passt(suche, l) || vor.as_ref().is_none_or(|v| !v.gleich(l))),
+                Ok(None) => false,
+                Err(_) => true, // nicht lesbar: Warten bringt nichts
+            };
+            if da {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(250));
+            nachher = (h.laeuft)();
+        }
+        Ok(medien::bericht(suche, vor.as_ref(), &nachher, gedrueckt.as_deref()))
+    }
+
+    /// Der alte Weg: agent-desktop sucht Abspielknöpfe in Spotify. Gedrückt wird nur einer, der zum Wunsch gehört.
+    fn knopf_ueber_agent(&self, suche: &str) -> Option<String> {
+        let find: Vec<String> = ["find", "--app", "Spotify", "--role", "button", "--name", "Play", "--limit", "40", "--timeout-ms", "6000"]
             .iter()
             .map(|s| s.to_string())
             .collect();
-        let hinweis = format!(
-            "Spotify zeigt die Suche „{suche}“, aber ich habe keinen Abspielknopf gefunden. Nimm desktop_sehen mit \
-             [\"--app\",\"Spotify\"] und starte das erste passende Ergebnis mit desktop_bedienen."
-        );
-        let gefunden = self.runner.run(&find, Duration::from_secs(20)).map_err(|_| ToolError::new(hinweis.clone()))?;
+        let gefunden = self.runner.run(&find, Duration::from_secs(20)).ok()?;
         let v: Value = serde_json::from_str(gefunden.trim()).unwrap_or(Value::Null);
         let treffer = v["data"]["matches"].as_array().cloned().unwrap_or_default();
-        let Some(knopf) = treffer.iter().find_map(|m| m["ref"].as_str().or_else(|| m["ref_id"].as_str())) else {
-            return Err(ToolError::new(hinweis));
-        };
-        let name = treffer.first().and_then(|m| m["name"].as_str()).unwrap_or("Play").to_string();
-        match self.runner.run(&["click".to_string(), knopf.to_string()], Duration::from_secs(15)) {
-            Ok(o) if !fehlgeschlagen(&o) => Ok(format!("Läuft in Spotify: {name} (Suche „{suche}“). Sag ihm kurz, was jetzt läuft.")),
-            Ok(o) => Err(ToolError::new(format!(
-                "Spotify-Suche „{suche}“ ist offen, aber der Klick auf „{name}“ ging nicht: {}\nNimm desktop_sehen/desktop_bedienen (--app Spotify).",
-                o.trim().chars().take(400).collect::<String>()
-            ))),
-            Err(e) => Err(ToolError::new(format!(
-                "Spotify-Suche „{suche}“ ist offen, aber der Klick auf „{name}“ ging nicht: {e}\nNimm desktop_sehen/desktop_bedienen (--app Spotify)."
-            ))),
+        let namen: Vec<String> = treffer.iter().map(|m| m["name"].as_str().unwrap_or("").to_string()).collect();
+        let i = medien::bester_knopf(suche, &namen)?;
+        let knopf = treffer[i]["ref"].as_str().or_else(|| treffer[i]["ref_id"].as_str())?.to_string();
+        match self.runner.run(&["click".to_string(), knopf], Duration::from_secs(15)) {
+            Ok(o) if !fehlgeschlagen(&o) => Some(namen[i].clone()),
+            _ => None,
+        }
+    }
+
+    /// Wie `musik_bericht`, als Werkzeug-Ergebnis: Ok nur, wenn wirklich etwas Neues oder das Gewünschte läuft.
+    pub fn musik(&self, suche: &str) -> Result<String, ToolError> {
+        let b = self.musik_bericht(suche)?;
+        if b.ok {
+            Ok(b.text)
+        } else {
+            Err(ToolError::new(b.text))
         }
     }
 }
@@ -286,10 +352,20 @@ impl Plugin for DesktopPlugin {
             tool(
                 "musik_abspielen",
                 "Spielt Musik in Spotify ab – in EINEM Schritt und schnell: Song, Künstler, Album oder Playlist suchen und \
-                 das beste Ergebnis starten (z. B. „lass in Spotify eine GTA 6 Playlist laufen“ → suche \"GTA 6 Playlist\"). \
-                 Immer zuerst dieses Werkzeug nehmen statt Spotify selbst zu bedienen.",
+                 den passenden Treffer starten (z. B. „lass in Spotify eine GTA 6 Playlist laufen“ → suche \"GTA 6 Playlist\"). \
+                 Immer zuerst dieses Werkzeug nehmen statt Spotify selbst zu bedienen. Das Ergebnis sagt, was danach WIRKLICH \
+                 läuft (aus Windows ausgelesen): Sag ihm nur das. Steht dort NICHT GESTARTET, läuft es nicht – dann nicht \
+                 „läuft“ sagen, sondern den Weg aus dem Ergebnis gehen.",
                 json!({"suche": {"type": "string", "description": "wonach gesucht wird, z. B. \"GTA 6 Playlist\" oder \"Drake\""}}),
                 &["suche"],
+            ),
+            tool(
+                "musik_laeuft",
+                "Sagt, was gerade WIRKLICH läuft: Titel, Künstler und Programm, ausgelesen aus der Medienanzeige von Windows. \
+                 Aufrufen, wenn er fragt „was läuft gerade?“, und IMMER bevor du behauptest, dass ein bestimmtes Lied läuft \
+                 (z. B. nachdem du in Spotify selbst etwas angeklickt hast).",
+                json!({}),
+                &[],
             ),
             tool(
                 "desktop_sehen",
@@ -331,6 +407,7 @@ impl Plugin for DesktopPlugin {
             "desktop_sehen" => self.sehen(args),
             "desktop_bedienen" => self.bedienen(args),
             "musik_abspielen" => self.musik(arg_str(args, "suche").unwrap_or("")),
+            "musik_laeuft" => Ok(self.musik_laeuft()),
             _ => Err(ToolError::new(format!("unbekanntes Werkzeug {tool}"))),
         }
     }
@@ -445,15 +522,81 @@ mod tests {
 
     #[test]
     fn musik_in_einem_schritt() {
-        let f = Fake::neu(&[("find", "{\"ok\":true,\"data\":{\"matches\":[{\"ref\":\"@s9:e3\",\"name\":\"Play GTA 6 Playlist\"}]}}")]);
+        // Ohne Medienanzeige (nicht unter Windows): nur ein Knopf, der zum Wunsch gehört, und ehrlich „nicht geprüft“
+        let f = Fake::neu(&[("find", "{\"ok\":true,\"data\":{\"matches\":[{\"ref\":\"@s9:e1\",\"name\":\"Play Liked Songs\"},{\"ref\":\"@s9:e3\",\"name\":\"Play GTA 6 Playlist\"}]}}")]);
         let (p, offen) = plugin(f.clone());
         let out = p.handle("musik_abspielen", &json!({"suche": "GTA 6 Playlist"})).unwrap();
         assert_eq!(offen.lock().unwrap()[0], "spotify:search:GTA%206%20Playlist");
-        assert!(out.starts_with("Läuft in Spotify: Play GTA 6 Playlist"));
-        assert_eq!(f.rufe()[1], "click @s9:e3");
-        // Kein Knopf gefunden: ehrlich sagen und den Weg nennen
-        let (p, _) = plugin(Fake::neu(&[("find", "{\"ok\":true,\"data\":{\"matches\":[]}}")]));
-        assert!(p.handle("musik_abspielen", &json!({"suche": "Drake"})).unwrap_err().to_string().contains("keinen Abspielknopf"));
+        assert!(out.starts_with("NICHT GEPRÜFT") && out.contains("Play GTA 6 Playlist"), "{out}");
+        assert_eq!(f.rufe()[1], "click @s9:e3", "nicht der erste Play-Knopf, sondern der passende");
+        // Nur ein nackter Play-Knopf: nichts drücken, ehrlich sagen
+        let f = Fake::neu(&[("find", "{\"ok\":true,\"data\":{\"matches\":[{\"ref\":\"@s9:e1\",\"name\":\"Play\"}]}}")]);
+        let (p, _) = plugin(f.clone());
+        let e = p.handle("musik_abspielen", &json!({"suche": "Drake"})).unwrap_err().to_string();
+        assert!(e.starts_with("NICHT GESTARTET") && e.contains("musik_laeuft"), "{e}");
+        assert_eq!(f.rufe().len(), 1, "kein Klick auf irgendeinen Play-Knopf");
         assert!(p.handle("musik_abspielen", &json!({"suche": " "})).is_err());
+    }
+
+    /// Eine Medienanzeige, die nacheinander vorbereitete Stände liefert (der letzte bleibt), und ein Abspielknopf.
+    fn mit_anzeige(staende: Vec<Result<Option<Laeuft>, String>>, knopf: Result<String, String>) -> (DesktopPlugin, Arc<Mutex<Vec<String>>>, Arc<Mutex<usize>>) {
+        let (offen, gedrueckt) = (Arc::new(Mutex::new(vec![])), Arc::new(Mutex::new(0usize)));
+        let (o, g) = (offen.clone(), gedrueckt.clone());
+        let lage = Arc::new(Mutex::new(staende));
+        let p = DesktopPlugin::new(Fake::neu(&[]), Arc::new(move |a: &str| {
+            o.lock().unwrap().push(a.to_string());
+            Ok(())
+        }))
+        .mit_musik(MusikHaken {
+            laeuft: Arc::new(move || {
+                let mut l = lage.lock().unwrap();
+                if l.len() > 1 { l.remove(0) } else { l[0].clone() }
+            }),
+            starten: Arc::new(move |_: &str| {
+                *g.lock().unwrap() += 1;
+                knopf.clone()
+            }),
+            geduld: Duration::from_millis(900),
+        });
+        (p, offen, gedrueckt)
+    }
+
+    fn lied(titel: &str, kuenstler: &str, spielt: bool) -> Laeuft {
+        Laeuft { app: "Spotify".into(), titel: titel.into(), kuenstler: kuenstler.into(), spielt }
+    }
+
+    #[test]
+    fn musik_meldet_nur_was_wirklich_laeuft() {
+        let alt = lied("Alter Song", "Irgendwer", true);
+        let neu = lied("Blinding Lights", "The Weeknd", true);
+        // Gedrückt, Windows meldet kurz noch das alte Lied, dann das neue: geprüft und richtig
+        let (p, offen, _) = mit_anzeige(vec![Ok(Some(alt.clone())), Ok(Some(alt.clone())), Ok(Some(neu.clone()))], Ok("Play Blinding Lights by The Weeknd".into()));
+        let out = p.handle("musik_abspielen", &json!({"suche": "Blinding Lights"})).unwrap();
+        assert!(out.starts_with("GEPRÜFT") && out.contains("„Blinding Lights“ von The Weeknd"), "{out}");
+        assert_eq!(offen.lock().unwrap()[0], "spotify:search:Blinding%20Lights");
+        // Gedrückt, aber es läuft einfach das Alte weiter: Fehler statt „läuft“ (genau sein Fall)
+        let (p, _, _) = mit_anzeige(vec![Ok(Some(alt.clone()))], Ok("Play".into()));
+        let e = p.handle("musik_abspielen", &json!({"suche": "Blinding Lights"})).unwrap_err().to_string();
+        assert!(e.starts_with("NICHT GESTARTET") && e.contains("Alter Song") && !e.contains("GEPRÜFT: In"), "{e}");
+        // Kein passender Knopf: nichts gedrückt, nicht gewartet, ehrlich
+        let (p, _, _) = mit_anzeige(vec![Ok(None)], Err("kein Knopf".into()));
+        let t = std::time::Instant::now();
+        let b = p.musik_bericht("Drake").unwrap();
+        assert!(!b.ok && b.geprueft && b.sagen.contains("nicht geklappt"));
+        assert!(t.elapsed() < Duration::from_millis(500), "ohne Druck wird nicht auf einen Wechsel gewartet");
+        // Das Gewünschte läuft schon: nichts öffnen, nichts drücken
+        let (p, offen, gedrueckt) = mit_anzeige(vec![Ok(Some(neu.clone()))], Ok("x".into()));
+        let b = p.musik_bericht("the weeknd").unwrap();
+        assert!(b.ok && b.sagen.starts_with("Das läuft schon"));
+        assert!(offen.lock().unwrap().is_empty() && *gedrueckt.lock().unwrap() == 0);
+        // Anzeige nicht lesbar, aber der passende Knopf wurde gedrückt: „gestartet, nicht geprüft“
+        let (p, _, _) = mit_anzeige(vec![Err("aus".into())], Ok("Play Drake".into()));
+        let out = p.handle("musik_abspielen", &json!({"suche": "Drake"})).unwrap();
+        assert!(out.starts_with("NICHT GEPRÜFT"), "{out}");
+        // Was läuft gerade?
+        let (p, _, _) = mit_anzeige(vec![Ok(Some(lied("A", "B", false)))], Err(String::new()));
+        assert!(p.handle("musik_laeuft", &json!({})).unwrap().contains("pausiert"));
+        let (p, _) = plugin(Fake::neu(&[]));
+        assert!(p.handle("musik_laeuft", &json!({})).unwrap().contains("nicht auslesen"));
     }
 }

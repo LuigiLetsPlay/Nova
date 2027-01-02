@@ -11,6 +11,7 @@ mod herzschlag;
 mod hintergrund;
 mod laufwerk;
 mod leerlauf;
+mod medien;
 mod mikro;
 mod pcsetup;
 mod schnell;
@@ -437,14 +438,51 @@ fn err(e: impl std::fmt::Display) -> String {
 }
 
 #[tauri::command]
-async fn ask(app: tauri::AppHandle, state: State<'_, AppState>, text: String) -> CmdResult<String> {
+async fn ask(app: tauri::AppHandle, state: State<'_, AppState>, text: String, haende: Option<bool>) -> CmdResult<String> {
     if let Some(device) = handy::switch_command(&text) {
         return Ok(switch_to(&app, device).await);
     }
     if state.handy.device() == Device::Handy {
         return Ok(AWAY.into());
     }
-    Ok(state.brain.ask(&text, true).await)
+    // `haende` = der Auftrag kommt aus dem Live-Gespräch, das Maus und Tastatur selbst bedient: Dann nimmt das Gehirn
+    // den Bildschirm nicht (kein Abo mit Bildschirmsteuerung, Nova verschwindet nicht)
+    let ab = std::time::Instant::now();
+    let sek = |ab: &std::time::Instant| format!("{:.1}", ab.elapsed().as_secs_f32()).replace('.', ",");
+    let antwort = if haende == Some(true) { state.brain.ask_mit_haenden(&text, true).await } else { state.brain.ask(&text, true).await };
+    if haende == Some(true) && antwort.trim_start().starts_with("HAENDE:") {
+        schnell::protokoll("werkzeug", &format!("Gehirn: gibt nach {} s an die Hände des Live-Gesprächs zurück (kein Abo, Nova bleibt sichtbar)", sek(&ab)));
+    }
+    // Ein Auftrag aus dem Live-Gespräch (nur das gibt `haende` mit): aufschreiben, womit die zweite KI ihre Zeit
+    // verbracht hat – so sieht man im Protokoll, welche Stelle bremst.
+    if haende.is_some() {
+        let spur = state.brain.spur_nehmen();
+        schnell::protokoll("werkzeug", &format!("Tempo Gehirn: {} s{}", sek(&ab), if spur.is_empty() { String::new() } else { format!(" – {spur}") }));
+    }
+    Ok(antwort)
+}
+
+/// Die Werkzeuge, die das Live-Modell selbst aufrufen darf (Gedächtnis, Kalender, Listen, Notizbuch, Discord,
+/// Finanzen, Musik) – fertig als Gemini-Funktionsdeklarationen.
+#[tauri::command]
+fn live_werkzeuge(state: State<'_, AppState>) -> Vec<serde_json::Value> {
+    state.brain.live_werkzeuge()
+}
+
+/// Das Live-Modell ruft eins dieser Werkzeuge direkt auf: kein zweites Modell dazwischen, die Wache gilt trotzdem.
+/// `neu` = er hat eben selbst einen neuen Satz gesagt.
+#[tauri::command]
+async fn werkzeug_direkt(state: State<'_, AppState>, name: String, eingabe: serde_json::Value, neu: bool) -> CmdResult<String> {
+    if state.handy.device() == Device::Handy {
+        return Ok(AWAY.into());
+    }
+    let start = std::time::Instant::now();
+    let (text, fehler) = state.brain.werkzeug_direkt(&name, &eingabe, neu).await;
+    schnell::protokoll(
+        "werkzeug",
+        &format!("{name} direkt vom Live-Modell, {} ms{}", start.elapsed().as_millis(), if fehler { " – ging nicht" } else { "" }),
+    );
+    Ok(if fehler { format!("Ging nicht: {text}") } else { text })
 }
 
 /// Ist das ein „switch“-Befehl? ("handy" / "pc" / null) – damit Nova sofort „bis gleich“ sagen kann.
@@ -1349,6 +1387,7 @@ fn main() {
             schnell::ki_protokoll,
             schnell::schnellbefehl,
             schnell::musik_direkt,
+            schnell::musik_laeuft,
             finanz::cockpit_lesen,
             finanz::cockpit_schreiben,
             finanz::cockpit_auswertung,
@@ -1380,6 +1419,8 @@ fn main() {
             stand::brain_overview,
             stand::ki_nutzung,
             stand::stimmen_stand,
+            live_werkzeuge,
+            werkzeug_direkt,
             stand::echtzeit_zugang,
             stand::echtzeit_merken,
             stand::karten_zugang,

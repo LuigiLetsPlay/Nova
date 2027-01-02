@@ -186,6 +186,18 @@ pub fn bedienen(fenster: &str, element: &str, aktion: &str, text: &str) -> Resul
     in_com_thread(move || imp::operate(&w, &e, &a, &t)).map_err(|e| e.0)
 }
 
+/// Sucht in diesen Fenstern einen Knopf aus und drückt ihn, ohne Maus und ohne das Fenster nach vorne zu holen.
+/// `wahl` bekommt die Beschriftungen aller Knöpfe und nennt den richtigen (oder None: dann wird weitergesucht, bis
+/// `grenze_ms` um ist – Treffer und Rückfragen brauchen einen Moment). Gibt die Beschriftung des gedrückten zurück.
+pub fn knopf_waehlen(fenster: Vec<isize>, grenze_ms: u64, wahl: impl Fn(&[String]) -> Option<usize> + Send + 'static) -> Result<String, String> {
+    std::thread::spawn(move || imp::press_chosen(&fenster, grenze_ms, &wahl)).join().map_err(|_| "UI Automation ist abgestürzt".to_string())?
+}
+
+/// Die Beschriftungen aller Knöpfe in diesen Fenstern (zum Nachsehen, ob ein Programm gerade etwas fragt).
+pub fn knopf_namen(fenster: Vec<isize>) -> Vec<String> {
+    std::thread::spawn(move || imp::button_names(&fenster)).join().unwrap_or_default()
+}
+
 /// UI Automation braucht COM; jede Anfrage in einem eigenen kurzen Thread (stört Tokio und das Fenster nicht).
 fn in_com_thread(f: impl FnOnce() -> Result<String, String> + Send + 'static) -> Result<String, ToolError> {
     std::thread::spawn(f).join().map_err(|_| ToolError::new("UI Automation ist abgestürzt"))?.map_err(ToolError::new)
@@ -457,6 +469,49 @@ mod imp {
         ))
     }
 
+    /// Alle beschrifteten Knöpfe eines Fensters. Fragt Windows gezielt nach Knöpfen (das geht auch bei Fenstern mit
+    /// tausenden Elementen wie Spotify schnell) statt den ganzen Baum abzulaufen.
+    fn knoepfe_in(auto: &UIAutomation, hwnd: isize) -> Vec<(String, UIElement)> {
+        let Ok(root) = auto.element_from_handle(Handle::from(hwnd)) else { return vec![] };
+        // 50000 = Button
+        let Ok(bed) = auto.create_property_condition(uiautomation::types::UIProperty::ControlType, uiautomation::variants::Variant::from(50000i32), None) else {
+            return vec![];
+        };
+        root.find_all(uiautomation::types::TreeScope::Descendants, &bed)
+            .unwrap_or_default()
+            .into_iter()
+            .filter_map(|e| {
+                let n = label(&e).split_whitespace().collect::<Vec<_>>().join(" ");
+                (!n.is_empty()).then_some((n, e))
+            })
+            .collect()
+    }
+
+    pub fn button_names(fenster: &[isize]) -> Vec<String> {
+        let Ok(auto) = UIAutomation::new() else { return vec![] };
+        fenster.iter().flat_map(|&h| knoepfe_in(&auto, h)).map(|(n, _)| n).collect()
+    }
+
+    pub fn press_chosen(fenster: &[isize], grenze_ms: u64, wahl: &dyn Fn(&[String]) -> Option<usize>) -> Result<String, String> {
+        let auto = UIAutomation::new().map_err(|e| e.to_string())?;
+        let bis = std::time::Instant::now() + std::time::Duration::from_millis(grenze_ms);
+        loop {
+            for &h in fenster {
+                let k = knoepfe_in(&auto, h);
+                let namen: Vec<String> = k.iter().map(|(n, _)| n.clone()).collect();
+                let Some(i) = wahl(&namen).filter(|&i| i < k.len()) else { continue };
+                let e = &k[i].1;
+                let gedrueckt = e.get_pattern::<UIInvokePattern>().is_ok_and(|p| p.invoke().is_ok())
+                    || e.get_pattern::<UILegacyIAccessiblePattern>().is_ok_and(|p| p.do_default_action().is_ok());
+                return if gedrueckt { Ok(namen[i].clone()) } else { Err(format!("„{}“ ließ sich nicht drücken.", namen[i])) };
+            }
+            if std::time::Instant::now() >= bis {
+                return Err("kein passender Knopf gefunden".into());
+            }
+            std::thread::sleep(std::time::Duration::from_millis(300));
+        }
+    }
+
     pub fn post_keys(window: &str, text: &str, key: &str) -> Result<String, String> {
         let w = find_window(window)?;
         let hwnd = w.id as HWND;
@@ -497,6 +552,12 @@ mod imp {
     }
     pub fn elements_lage(_: isize, _: u64) -> Vec<super::Element> {
         vec![]
+    }
+    pub fn button_names(_: &[isize]) -> Vec<String> {
+        vec![]
+    }
+    pub fn press_chosen(_: &[isize], _: u64, _: &dyn Fn(&[String]) -> Option<usize>) -> Result<String, String> {
+        Err("Nur unter Windows.".into())
     }
     pub fn element_centre(_: &str, _: &str) -> Result<(i32, i32), String> {
         Err("Nur unter Windows.".into())

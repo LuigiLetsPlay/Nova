@@ -3125,7 +3125,7 @@ dependencies = [
 
 [[package]]
 name = "nova"
-version = "0.67.10"
+version = "0.67.11"
 dependencies = [
  "async-trait",
  "base64 0.22.1",
@@ -3145,6 +3145,7 @@ dependencies = [
  "tokio",
  "uiautomation",
  "webview2-com",
+ "windows 0.62.2",
  "windows-core 0.62.2",
  "windows-sys 0.59.0",
  "xcap",
@@ -3152,7 +3153,7 @@ dependencies = [
 
 [[package]]
 name = "nova-core"
-version = "0.67.10"
+version = "0.67.11"
 dependencies = [
  "aes-gcm",
  "anyhow",

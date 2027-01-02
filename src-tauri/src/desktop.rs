@@ -299,6 +299,71 @@ pub fn schon_offen(wunsch: &str, nova: isize) -> Option<WindowInfo> {
     imp::windows(&monitors()).into_iter().find(|w| w.id != nova && passt_zum_programm(&w.app, &w.title, wunsch))
 }
 
+/// Wartet, bis ein Fenster weg ist (höchstens `ms`).
+fn warte_weg(id: isize, ms: u64) -> bool {
+    let bis = std::time::Instant::now() + std::time::Duration::from_millis(ms);
+    loop {
+        if !imp::exists(id) {
+            return true;
+        }
+        if std::time::Instant::now() >= bis {
+            return false;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(60));
+    }
+}
+
+/// Schließt ein Fenster und bringt es zu Ende: Fragt das Programm, ob gespeichert werden soll, drückt Nova den Knopf,
+/// den er genannt hat (`wahl`). Hat er nichts dazu gesagt, fragt Nova ihn – weggeworfen wird nie von allein.
+fn fenster_schliessen(win: &WindowInfo, wahl: nova_core::rueckfrage::Wahl) -> Result<String, String> {
+    use nova_core::rueckfrage::{finden, Wahl};
+    let app = &win.app;
+    // Die Rückfrage sitzt im Fenster selbst oder in einem kleinen Fenster, das ihm gehört
+    let fenster = || {
+        let mut f = vec![win.id];
+        f.extend(imp::owned(win.id));
+        f
+    };
+    let frage_da = || finden(&crate::hintergrund::knopf_namen(fenster())).is_some();
+    // Steht die Rückfrage schon da (er antwortet gerade darauf)? Dann nicht noch einmal schließen.
+    let mut gefragt = wahl != Wahl::Fragen && frage_da();
+    if !gefragt {
+        imp::close(win.id)?;
+        // Die meisten Fenster sind sofort weg. Bleibt es, alle 300 ms nachsehen, ob es etwas fragt.
+        let anfang = std::time::Instant::now();
+        loop {
+            if warte_weg(win.id, 300) {
+                return Ok(format!("{app} ist zu."));
+            }
+            if frage_da() {
+                gefragt = true;
+                break;
+            }
+            if anfang.elapsed() > std::time::Duration::from_millis(2500) {
+                break;
+            }
+        }
+    }
+    if !gefragt {
+        return Ok(format!("{app} ist noch offen und schließt nicht von allein. Vermutlich fragt es etwas: schau hin (pc_schauen) oder sag ihm das."));
+    }
+    if wahl == Wahl::Fragen {
+        return Ok(format!("{app} ist noch offen und fragt, ob es speichern soll. Speichern oder verwerfen?"));
+    }
+    let gedrueckt = crate::hintergrund::knopf_waehlen(fenster(), 1500, move |namen| finden(namen).and_then(|f| f.knopf(wahl)));
+    let knopf = match gedrueckt {
+        Ok(k) => k,
+        Err(e) => return Ok(format!("{app} fragt nach dem Speichern, aber ich konnte den Knopf nicht drücken ({e}). Schau hin (pc_schauen) und drück ihn mit pc_element.")),
+    };
+    Ok(match wahl {
+        Wahl::Abbrechen => format!("{app} bleibt offen (ich habe „{knopf}“ gedrückt)."),
+        Wahl::Verwerfen if warte_weg(win.id, 2500) => format!("{app} ist zu, ohne zu speichern."),
+        Wahl::Sichern if warte_weg(win.id, 2500) => format!("{app} ist gespeichert und zu."),
+        Wahl::Sichern => format!("{app} will noch wissen, wohin es speichern soll: Das Speichern-Fenster ist offen. Frag ihn nach dem Namen oder schau hin (pc_schauen)."),
+        _ => format!("Ich habe „{knopf}“ gedrückt, aber {app} ist noch offen. Schau hin (pc_schauen)."),
+    })
+}
+
 /// Bewegt ein Fenster direkt über Windows, ohne Maus: auf einen Bildschirm legen, groß/klein machen, nach vorne
 /// holen, schließen. `bildschirm`: „haupt“, „zweit“, „links“, „mitte“, „rechts“, „hochformat“ oder Nummer.
 /// Prüft danach, ob es wirklich dort liegt, und gibt (Satz, Bildschirm-Nummer) zurück.
@@ -357,11 +422,9 @@ pub fn fenster_tun(fenster: &str, aktion: &str, bildschirm: &str, bereich: &str,
             };
             Ok((format!("{} ist jetzt {wort} ({nb}x{nh} Punkte auf Bildschirm {nr}).", win.app), nr))
         }
-        "schliessen" => {
-            imp::close(win.id)?;
-            std::thread::sleep(std::time::Duration::from_millis(350));
-            let noch = imp::windows(&mons).iter().any(|w| w.id == win.id);
-            Ok((if noch { format!("{} wurde gebeten zu schließen, ist aber noch offen (fragt vielleicht nach dem Speichern: schau hin).", win.app) } else { format!("{} ist zu.", win.app) }, win.monitor))
+        "schliessen" | "schliessen_verwerfen" | "schliessen_speichern" | "schliessen_abbrechen" => {
+            let wahl = nova_core::rueckfrage::Wahl::aus_aktion(aktion).unwrap_or(nova_core::rueckfrage::Wahl::Fragen);
+            Ok((fenster_schliessen(&win, wahl)?, win.monitor))
         }
         "vorne" => {
             imp::activate(win.id).map_err(|e| e.to_string())?;
@@ -505,6 +568,39 @@ pub mod imp {
         Ok(())
     }
 
+    /// Gibt es das Fenster noch (sichtbar)?
+    pub fn exists(id: isize) -> bool {
+        use windows_sys::Win32::UI::WindowsAndMessaging::IsWindow;
+        unsafe { IsWindow(id as HWND) != 0 && IsWindowVisible(id as HWND) != 0 }
+    }
+
+    /// Sichtbare Fenster, die diesem Fenster gehören (Rückfragen wie „Speichern?“ sind oft eigene kleine Fenster).
+    pub fn owned(id: isize) -> Vec<isize> {
+        let mut handles: Vec<HWND> = Vec::new();
+        unsafe { EnumWindows(Some(collect), &mut handles as *mut _ as LPARAM) };
+        handles
+            .into_iter()
+            .filter(|&h| unsafe {
+                if h as isize == id || IsWindowVisible(h) == 0 {
+                    return false;
+                }
+                // bis zu drei Stufen hoch: Rückfrage → Dialog → Fenster
+                let mut besitzer = GetWindow(h, GW_OWNER);
+                for _ in 0..3 {
+                    if besitzer.is_null() {
+                        return false;
+                    }
+                    if besitzer as isize == id {
+                        return true;
+                    }
+                    besitzer = GetWindow(besitzer, GW_OWNER);
+                }
+                false
+            })
+            .map(|h| h as isize)
+            .collect()
+    }
+
     /// Arbeitsfläche eines Bildschirms (ohne Taskleiste).
     pub fn work_area(m: &MonitorInfo) -> (i32, i32, i32, i32) {
         use windows_sys::Win32::Foundation::POINT;
@@ -629,6 +725,12 @@ pub mod imp {
     pub fn maximize(_: isize, _: bool) {}
     pub fn close(_: isize) -> Result<(), String> {
         Err("Nur unter Windows.".into())
+    }
+    pub fn exists(_: isize) -> bool {
+        false
+    }
+    pub fn owned(_: isize) -> Vec<isize> {
+        vec![]
     }
     pub fn work_area(m: &MonitorInfo) -> (i32, i32, i32, i32) {
         (m.x, m.y, m.width as i32, m.height as i32)

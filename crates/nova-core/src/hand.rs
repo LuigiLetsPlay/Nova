@@ -410,7 +410,8 @@ pub fn plan(name: &str, args: &Value, bild_b: u32, bild_h: u32, geheim: &[String
                 "kleiner" | "verkleinern" | "klein" | "schrumpfen" => "kleiner",
                 "groesser" | "größer" | "vergrößern" | "vergroessern" => "groesser",
                 "normal" | "wiederherstellen" | "fenster" => "normal",
-                "schliessen" | "schließen" | "zu" | "beenden" => "schliessen",
+                // Fragt das Programm nach dem Speichern, entscheidet seine Ansage (speichern: ja/nein/abbrechen)
+                "schliessen" | "schließen" | "zu" | "beenden" => crate::rueckfrage::Wahl::aus_angabe(args.get("speichern")).aktion(),
                 "vorne" | "zeigen" | "aktivieren" | "wechseln" => "vorne",
                 andere => return Err(format!("aktion „{andere}“ kenne ich nicht (verschieben, maximieren, minimieren, kleiner, groesser, normal, schliessen, vorne).")),
             };
@@ -788,6 +789,16 @@ mod tests {
             Ok(Schritt::Fenster { fenster: String::new(), aktion: "schliessen", bildschirm: "2".into(), bereich: String::new() })
         );
         assert!(p("pc_fenster", json!({"fenster": "Spotify"})).is_err(), "verschieben ohne Ziel");
+        // Schließen mit seiner Ansage zum Speichern
+        let zu = |speichern: Value| match p("pc_fenster", json!({"fenster": "Paint", "aktion": "schliessen", "speichern": speichern})) {
+            Ok(Schritt::Fenster { aktion, .. }) => aktion,
+            andere => panic!("{andere:?}"),
+        };
+        assert_eq!(zu(json!("nein")), "schliessen_verwerfen");
+        assert_eq!(zu(json!(false)), "schliessen_verwerfen");
+        assert_eq!(zu(json!("ja")), "schliessen_speichern");
+        assert_eq!(zu(json!("abbrechen")), "schliessen_abbrechen");
+        assert_eq!(zu(Value::Null), "schliessen", "ohne Ansage fragt Nova nach");
         assert!(!p("pc_fenster", json!({"fenster": "Spotify", "bildschirm": "haupt"})).unwrap().greift_ein(), "Fenster bewegen braucht keine Maus");
         let f = p("pc_folge", json!({"schritte": [
             {"was": "klick", "x": 500, "y": 500},
