@@ -277,3 +277,22 @@ body.bb-gross .cockpit.dive .ck-body::after { opacity: 1; transform: translate(-
 /* Bühne (Karte, Diagramme): Inhalt auf einer großen dunklen Glasscheibe, drumherum frei */
 body.bb-gross .stage-body { margin: 0 26px 26px; border: 1.5px solid transparent; border-radius: 30px; background: var(--g-dunkel); box-shadow: var(--g-glut), 0 24px 60px rgba(0, 0, 0, 0.5); }
 body.bb-gross .brain-hint { padding: 8px 14px; border-radius: 999px; background: var(--g-dunkel); }
+
+/* Feedback-Knöpfe (👍 👎 Feedback) oben im Welt-Netz/Gehirn: varo braucht sie nicht (2.1.2027). Der leere Platzhalter
+   bleibt, damit das ✕ rechts bleibt. */
+.fb > * { display: none !important; }
+
+/* Einstellungen im Begleiter: kein Seitenfenster mehr, sondern eine schwebende Glasscheibe mitten auf dem Bildschirm
+   (der Begleiter geht dafür in den großen, durchsichtigen Modus – wie Kugel und Finanz-Cockpit). */
+body.bb-gross .settings, body.bb-gross.buddy-on .settings {
+  top: 7vh; bottom: 7vh; right: auto; left: 50%; width: min(860px, 92vw);
+  transform: translate(-50%, 24px) scale(0.985); opacity: 0; pointer-events: none;
+  transition: transform 0.45s var(--ease), opacity 0.35s var(--ease);
+  border: 1.5px solid transparent; border-radius: 32px; background: var(--g-dunkel);
+  box-shadow: var(--g-glut), 0 30px 80px rgba(0, 0, 0, 0.55);
+}
+body.bb-gross .settings.open { transform: translate(-50%, 0); opacity: 1; pointer-events: auto; }
+body.bb-gross .settings .settings-top { background: linear-gradient(180deg, rgba(16, 20, 32, 0.96) 70%, rgba(16, 20, 32, 0)); }
+body.bb-gross #settings-form > .row.end { background: linear-gradient(0deg, rgba(16, 20, 32, 0.96) 60%, rgba(16, 20, 32, 0)); }
+/* Solange die Einstellungen offen sind, ist vom großen Fenster sonst nichts zu sehen (nur der Desktop dahinter). */
+body.bb-gross .app:has(> .settings.open) > :not(.settings, .toast) { visibility: hidden; }

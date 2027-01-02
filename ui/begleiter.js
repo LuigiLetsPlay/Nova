@@ -79,7 +79,7 @@
   function gewuenscht(blaseAuf) {
     const c = appEl.classList;
     if (c.contains("brain-open") || c.contains("cockpit-open") || c.contains("stage-open")) return "gross";
-    if ($("#settings").classList.contains("open")) return "panel";
+    if ($("#settings").classList.contains("open")) return "gross";
     if ([...$("#cards").children].some((k) => !k.classList.contains("leaving"))) return "panel";
     if ($("#pair-ask")) return "panel";
     if (blaseAuf || hover || schreiben) return "blase";

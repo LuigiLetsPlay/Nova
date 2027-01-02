@@ -88,32 +88,40 @@ function k3Bauen() {
   return K3.laden;
 }
 
-// Pfeil: Schaft + Spitze nach unten, wippt über dem Ort; dazu ein pulsierender Ring am Boden und das Etikett
+// Ort-Markierung: schwebende Glas-Nadel (wie eine Karten-Stecknadel), wippt leicht; am Boden zwei weiche Ringe und
+// darüber das Etikett als Glas-Pille. Früher ein 3D-Pfeil aus Zylindern – varo fand ihn hässlich (2.1.2027).
+const K3_NADEL = "data:image/svg+xml;charset=utf-8," + encodeURIComponent(`<svg xmlns="http://www.w3.org/2000/svg" width="120" height="150" viewBox="0 0 120 150">
+<defs><linearGradient id="f" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#9fe6ff" stop-opacity=".95"/><stop offset=".55" stop-color="#3f8dff" stop-opacity=".88"/><stop offset="1" stop-color="#1b3f9e" stop-opacity=".92"/></linearGradient>
+<linearGradient id="r" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#fff" stop-opacity=".95"/><stop offset="1" stop-color="#fff" stop-opacity=".25"/></linearGradient>
+<radialGradient id="g" cx=".35" cy=".28" r=".5"><stop offset="0" stop-color="#fff" stop-opacity=".7"/><stop offset="1" stop-color="#fff" stop-opacity="0"/></radialGradient>
+<filter id="s" x="-40%" y="-40%" width="180%" height="180%"><feGaussianBlur stdDeviation="5"/></filter></defs>
+<path d="M60 8C35 8 16 27 16 51c0 30 44 82 44 82s44-52 44-82C104 27 85 8 60 8z" fill="#3f8dff" opacity=".45" filter="url(#s)"/>
+<path d="M60 8C35 8 16 27 16 51c0 30 44 82 44 82s44-52 44-82C104 27 85 8 60 8z" fill="url(#f)" stroke="url(#r)" stroke-width="2.5"/>
+<path d="M60 8C35 8 16 27 16 51c0 30 44 82 44 82s44-52 44-82C104 27 85 8 60 8z" fill="url(#g)"/>
+<circle cx="60" cy="50" r="15" fill="#fff" fill-opacity=".92"/><circle cx="60" cy="50" r="7" fill="#2f6fe0"/></svg>`);
 function k3Pfeil(ziel, groesse) {
   const { C, viewer } = K3;
   for (const e of K3.pfeil) viewer.entities.remove(e);
   K3.pfeil = [];
-  const L = groesse, r = L * 0.09;
-  const farbe = C.Color.fromCssColorString("#5ff0ff");
-  const wippen = () => Math.sin(performance.now() / 420) * L * 0.08;
-  const pos = (h) => new C.CallbackPositionProperty(() => C.Cartesian3.fromDegrees(ziel.lon, ziel.lat, h() + wippen()), false);
-  const spitze = L * 0.38, schaft = L * 0.62, luft = L * 0.12;
-  K3.pfeil.push(viewer.entities.add({ position: pos(() => luft + spitze / 2), cylinder: { length: spitze, topRadius: r * 2.4, bottomRadius: 0, material: farbe.withAlpha(0.95), heightReference: C.HeightReference.RELATIVE_TO_GROUND, slices: 24 } }));
-  K3.pfeil.push(viewer.entities.add({ position: pos(() => luft + spitze + schaft / 2), cylinder: { length: schaft, topRadius: r, bottomRadius: r, material: farbe.withAlpha(0.85), heightReference: C.HeightReference.RELATIVE_TO_GROUND, slices: 20 } }));
-  K3.pfeil.push(viewer.entities.add({
-    position: C.Cartesian3.fromDegrees(ziel.lon, ziel.lat),
-    ellipse: {
-      semiMajorAxis: new C.CallbackProperty(() => L * (0.35 + 0.25 * ((performance.now() / 1600) % 1)), false),
-      semiMinorAxis: new C.CallbackProperty(() => L * (0.35 + 0.25 * ((performance.now() / 1600) % 1)), false),
-      material: new C.ColorMaterialProperty(new C.CallbackProperty(() => farbe.withAlpha(0.45 * (1 - ((performance.now() / 1600) % 1))), false)),
-    },
-  }));
-  if (ziel.region) K3.pfeil.push(viewer.entities.add({
-    position: pos(() => luft + spitze + schaft + L * 0.3),
-    label: { text: String(ziel.region).toUpperCase(), font: "600 15px 'Segoe UI', sans-serif", fillColor: C.Color.fromCssColorString("#e9fbff"),
-      showBackground: true, backgroundColor: C.Color.fromCssColorString("rgba(4,12,18,0.8)"), backgroundPadding: new C.Cartesian2(10, 6),
-      verticalOrigin: C.VerticalOrigin.BOTTOM, heightReference: C.HeightReference.RELATIVE_TO_GROUND, disableDepthTestDistance: Number.POSITIVE_INFINITY },
-  }));
+  const L = groesse;
+  const farbe = C.Color.fromCssColorString("#7fc4ff");
+  const boden = C.Cartesian3.fromDegrees(ziel.lon, ziel.lat);
+  const oben = C.Cartesian3.fromDegrees(ziel.lon, ziel.lat, L * 0.03);
+  const wippen = new C.CallbackProperty(() => new C.Cartesian2(0, -6 - Math.sin(performance.now() / 520) * 5), false);
+  for (const versatz of [0, 0.5]) {
+    const t = () => ((performance.now() / 2200) + versatz) % 1;
+    const radius = new C.CallbackProperty(() => L * (0.12 + 0.5 * t()), false);
+    K3.pfeil.push(viewer.entities.add({ position: boden, ellipse: { semiMajorAxis: radius, semiMinorAxis: radius,
+      material: new C.ColorMaterialProperty(new C.CallbackProperty(() => farbe.withAlpha(0.38 * (1 - t()) ** 1.5), false)) } }));
+  }
+  K3.pfeil.push(viewer.entities.add({ position: oben,
+    billboard: { image: K3_NADEL, width: 46, height: 58, verticalOrigin: C.VerticalOrigin.BOTTOM, pixelOffset: wippen,
+      heightReference: C.HeightReference.RELATIVE_TO_GROUND, disableDepthTestDistance: Number.POSITIVE_INFINITY } }));
+  if (ziel.region) K3.pfeil.push(viewer.entities.add({ position: oben,
+    label: { text: String(ziel.region), font: "600 15px 'Segoe UI', sans-serif", fillColor: C.Color.fromCssColorString("#f2f8ff"),
+      showBackground: true, backgroundColor: C.Color.fromCssColorString("rgba(14,22,40,0.82)"), backgroundPadding: new C.Cartesian2(14, 8),
+      pixelOffset: new C.Cartesian2(0, -78), verticalOrigin: C.VerticalOrigin.BOTTOM,
+      heightReference: C.HeightReference.RELATIVE_TO_GROUND, disableDepthTestDistance: Number.POSITIVE_INFINITY } }));
 }
 
 function k3Weg(o) { for (const e of [o.e, o.linie]) if (e) K3.viewer.entities.remove(e); }
