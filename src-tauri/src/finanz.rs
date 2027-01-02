@@ -61,9 +61,14 @@ pub fn cockpit_oeffnen(app: tauri::AppHandle) -> Result<(), String> {
     }
     WebviewWindowBuilder::new(&app, "finanzen", WebviewUrl::App("finanzen.html".into()))
         .title("Finanz-Cockpit")
+        // Frei auf dem Hauptbildschirm: ohne Rahmen, durchsichtig, die Glaskarten liegen direkt auf dem Desktop
         .inner_size(1180.0, 820.0)
         .min_inner_size(420.0, 560.0)
-        .background_color(tauri::window::Color(10, 12, 16, 255))
+        .decorations(false)
+        .transparent(true)
+        .shadow(false)
+        .maximized(true)
+        .background_color(tauri::window::Color(0, 0, 0, 0))
         .build()
         .map(|_| ())
         .map_err(|e| e.to_string())

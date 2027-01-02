@@ -2838,7 +2838,10 @@ function drawSatGlobe(g, w, h, cx, cy, R, zoom, lon0, lat0, roll, alpha, blau = 
 
 function drawGlobe(w, h) {
   const g = ckCtx, now = performance.now(), ts = now / 1000;
-  const cx = w * 0.42, cy = h * 0.53, R = Math.min(w, h) * 0.58;
+  // Frei auf dem Bildschirm (Begleiter): die ganze Kugel sichtbar, etwas kleiner; die Glas-Linse beim Abtauchen folgt ihr
+  const frei = document.body.classList.contains("bb-gross");
+  const cx = w * (frei ? 0.5 : 0.42), cy = h * (frei ? 0.5 : 0.53), R = Math.min(w, h) * (frei ? 0.4 : 0.58);
+  if (frei) { ckEl.style.setProperty("--lx", `${cx}px`); ckEl.style.setProperty("--ly", `${cy}px`); ckEl.style.setProperty("--lr", `${R}px`); }
   const geo = ckWeatherMode || ckPlaneMode || ckSatMode || ckRakMode ? [] : ckNews.map((n, i) => ({ n, i })).filter((o) => o.n.verortet);
   // --- Tour: drehen → reinzoomen → abtauchen → halten → raus → nächste ---
   let focus = null, zoom = 1, dive = 0, push = 0;
@@ -2926,6 +2929,11 @@ function drawGlobe(w, h) {
     // Rand: leuchtender Ring
     g.beginPath(); g.arc(cx, cy, R, 0, 7);
     g.strokeStyle = "rgba(110,165,255,0.25)"; g.lineWidth = 10 / zoom; g.stroke();
+    // Glasring um die Kugel: oben links hell (Licht), unten rechts fast durchsichtig
+    const gr = g.createLinearGradient(cx - R, cy - R, cx + R, cy + R);
+    gr.addColorStop(0, "rgba(255,255,255,0.5)"); gr.addColorStop(0.35, "rgba(200,220,255,0.12)"); gr.addColorStop(0.7, "rgba(160,200,255,0.06)"); gr.addColorStop(1, "rgba(255,255,255,0.28)");
+    g.beginPath(); g.arc(cx, cy, R + 11 / zoom, 0, 7); g.strokeStyle = gr; g.lineWidth = 14 / zoom; g.stroke();
+    g.beginPath(); g.arc(cx, cy, R, 0, 7);
     g.strokeStyle = "rgba(180,215,255,0.95)"; g.lineWidth = 2 / zoom; g.stroke();
     // Linien: kräftig rot/orange leuchtend, vom Brennpunkt zu den anderen Meldungen
     const aP = focus && !ckWeatherMode ? pt(focus.lat, focus.lon) : null;

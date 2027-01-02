@@ -6,6 +6,20 @@
   const invoke = (c, a) => T.core.invoke(c, a);
   document.documentElement.classList.add("in-nova");
   document.addEventListener("DOMContentLoaded", () => document.body.classList.add("in-nova"));
+  // Frei auf dem Bildschirm (das Fenster ist durchsichtig und ohne Rahmen): Glas-Look, Schließen-Knopf, Esc
+  (function frei() {
+    const css = document.createElement("link"); css.rel = "stylesheet"; css.href = "finanzen-glas.css";
+    document.head.append(css);
+    document.documentElement.classList.add("frei");
+    const zu = () => { try { T.window.getCurrentWindow().close(); } catch { window.close(); } };
+    const knopf = () => {
+      const b = document.createElement("button");
+      b.type = "button"; b.className = "frei-zu"; b.title = "Schließen (Esc)"; b.setAttribute("aria-label", "Schließen"); b.textContent = "✕";
+      b.onclick = zu; document.body.append(b);
+    };
+    if (document.body) knopf(); else document.addEventListener("DOMContentLoaded", knopf);
+    document.addEventListener("keydown", (e) => { if (e.key === "Escape" && !document.querySelector("dialog[open], .modal.open")) zu(); });
+  })();
 
   let stand = null;            // ganzer Speicher {sammlung: {id: daten}}
   const hoerer = new Set();    // alle onSnapshot-Abos

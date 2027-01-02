@@ -3,5 +3,5 @@
   "identifier": "default",
   "description": "Rechte für das Hauptfenster, die Stopp-Leiste, das Finanz-Cockpit und das Zeige-Fenster",
   "windows": ["main", "control", "finanzen", "zeiger"],
-  "permissions": ["core:default"]
+  "permissions": ["core:default", "core:window:allow-close"]
 }

@@ -93,6 +93,8 @@
     body.classList.toggle("buddy", neu === "klein" || neu === "blase");
     body.classList.toggle("bb-hover", hover && (neu === "blase"));
     body.classList.toggle("bb-schreiben", schreiben && neu === "blase");
+    // Kugel, Gehirn, Bühne: frei auf dem Hauptbildschirm, ohne dunklen Fensterkasten
+    body.classList.toggle("bb-gross", neu === "gross");
     if (neu !== modus) {
       modus = neu;
       invoke("begleiter_modus", { modus: neu }).catch(() => {});

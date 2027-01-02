@@ -1,0 +1,42 @@
+/* Finanz-Cockpit frei auf dem Hauptbildschirm (0.67.12): kein Fenster, kein Hintergrund. Die Karten liegen als
+   dunkles Glas direkt auf dem Desktop, oben rechts ein runder Schließen-Knopf (Esc geht auch). */
+html.frei, html.frei body { background: transparent !important; }
+html.frei body::before, html.frei .ambient { display: none !important; }
+/* Auf dem Desktop immer die dunkle Variante (helle Schrift auf dunklem Glas), egal ob Windows hell oder dunkel ist */
+:root.frei.frei {
+  --bg: #05060B; --line-3: rgba(255, 255, 255, 0.34);
+  --fg: #F5F6FA; --muted: #A4AABD; --faint: #6A7086;
+  --accent: #FFFFFF; --accent-ink: #0B0C12; --accent-2: #9DB8FF;
+  --good: #5FE3A1; --bad: #FF5F6D; --warn: #FFC86B;
+  --sel-bg: #12162A; --sel-fg: #F5F6FA;
+  color-scheme: dark;
+  --panel: rgba(20, 24, 33, 0.84); --panel-2: rgba(28, 33, 44, 0.88); --panel-3: rgba(40, 46, 60, 0.92);
+  --line: rgba(255, 255, 255, 0.14); --line-2: rgba(255, 255, 255, 0.22);
+  --shadow: 0 24px 60px rgba(0, 0, 0, 0.5), inset 0 1px 0 rgba(255, 255, 255, 0.12);
+}
+:root.frei.frei select { color-scheme: dark; }
+html.frei .topbar { background: transparent !important; border: 0 !important; box-shadow: none !important; }
+html.frei .topbar .in {
+  border-radius: 999px; border: 1px solid transparent; margin-top: 10px;
+  background: linear-gradient(155deg, rgba(60, 66, 80, 0.9), rgba(22, 25, 33, 0.92)) padding-box,
+    linear-gradient(155deg, rgba(255, 255, 255, 0.5), rgba(255, 255, 255, 0.06) 45%, rgba(255, 255, 255, 0.2)) border-box;
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.14), 0 12px 30px rgba(0, 0, 0, 0.45);
+}
+.frei-zu {
+  position: fixed; top: 16px; right: 18px; z-index: 100; width: 44px; height: 44px; border-radius: 50%;
+  display: grid; place-items: center; cursor: pointer; color: #fff; font-size: 18px; border: 1px solid transparent;
+  background: linear-gradient(155deg, rgba(86, 94, 108, 0.92), rgba(24, 26, 32, 0.94)) padding-box,
+    linear-gradient(155deg, rgba(255, 255, 255, 0.6), rgba(255, 255, 255, 0.08) 50%, rgba(255, 255, 255, 0.25)) border-box;
+  box-shadow: inset 0 0 12px rgba(255, 255, 255, 0.1), 0 8px 22px rgba(0, 0, 0, 0.45);
+}
+.frei-zu:hover { filter: brightness(1.2); }
+/* Begrüßung: Ring und „Willkommen“ schweben direkt auf dem Desktop */
+html.frei #intro { background: transparent !important; }
+html.frei #intro .aur { display: none !important; }
+html.frei #intro .word h1, html.frei #intro .word { text-shadow: 0 4px 24px rgba(0, 0, 0, 0.55); }
+/* Die große Karte oben (Tacho): dunkles Glas mit Licht oben links statt fast durchsichtig */
+html.frei .hero {
+  background: linear-gradient(155deg, rgba(70, 78, 96, 0.9) 0%, rgba(26, 30, 40, 0.92) 45%, rgba(12, 14, 20, 0.94) 100%) !important;
+  border-color: rgba(255, 255, 255, 0.24) !important;
+}
+html.frei main h1, html.frei h1, html.frei .eyebrow { text-shadow: 0 2px 14px rgba(0, 0, 0, 0.55); }

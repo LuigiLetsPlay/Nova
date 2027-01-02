@@ -22,7 +22,7 @@ pub enum Modus {
     Blase,
     /// Einstellungen oder Karten neben dem Kopf
     Panel,
-    /// Gehirn, Welt-Netz, Bühne: groß in der Bildschirmmitte
+    /// Gehirn, Welt-Netz, Bühne: frei auf dem ganzen Hauptbildschirm (durchsichtig, ohne Fensterrahmen)
     Gross,
 }
 
@@ -48,6 +48,8 @@ impl Modus {
 
 /// Kantenlänge des Fensters, wenn nur der Kopf zu sehen ist (Kopf 76 px + Rand für den Schein)
 pub const KOPF: f64 = 104.0;
+/// Höhe der Windows-Taskleiste (logisch), die der große Modus frei lässt
+pub const TASKLEISTE: f64 = 48.0;
 
 struct Zustand {
     modus: Modus,
@@ -86,7 +88,9 @@ pub fn platz(modus: Modus, anker: (i32, i32), m: &desktop::MonitorInfo, scale: f
     let h = ((lh * scale) as i32).min(m.height as i32);
     let (mx, my, mw, mh) = (m.x, m.y, m.width as i32, m.height as i32);
     if modus == Modus::Gross {
-        return (mx + (mw - w) / 2, my + (mh - h) / 2, w, h);
+        // Der ganze Bildschirm, nur die Taskleiste unten bleibt frei: Die Kugel schwebt direkt auf dem Desktop
+        let leiste = ((TASKLEISTE * scale) as i32).min(mh / 4);
+        return (mx, my, mw, mh - leiste);
     }
     // Kopf bleibt, wo er ist: linke untere Ecke = Anker. Ist rechts oder oben kein Platz, rückt das Fenster in den Bildschirm.
     let x = anker.0.clamp(mx, (mx + mw - w).max(mx));
@@ -149,7 +153,13 @@ fn setzen(app: &tauri::AppHandle, modus: Modus) {
         z.anker.or_else(|| standard_anker(&mons, scale))
     };
     let Some(anker) = anker else { return };
-    let Some(m) = bildschirm_bei(&mons, (anker.0, anker.1 - 1)) else { return };
+    // Groß immer auf dem Hauptbildschirm, sonst dort, wo der Kopf sitzt
+    let m = if modus == Modus::Gross {
+        mons.iter().find(|m| m.primary).or_else(|| mons.first()).cloned()
+    } else {
+        bildschirm_bei(&mons, (anker.0, anker.1 - 1))
+    };
+    let Some(m) = m else { return };
     let (x, y, w, h) = platz(modus, anker, &m, scale);
     // erst schrumpfen/wachsen, dann an die Stelle (sonst springt der Kopf kurz)
     let _ = main.set_size(tauri::PhysicalSize::new(w as u32, h as u32));
@@ -266,12 +276,11 @@ mod tests {
     }
 
     #[test]
-    fn gross_in_der_mitte_mit_skalierung() {
+    fn gross_fuellt_den_bildschirm_ausser_taskleiste() {
         let m = mon(1920, 0, 2560, 1440);
         let (x, y, w, h) = platz(Modus::Gross, (1940, 1400), &m, 1.5);
-        assert_eq!((w, h), (1770, 1140));
-        assert_eq!(x, 1920 + (2560 - 1770) / 2);
-        assert_eq!(y, (1440 - 1140) / 2);
+        assert_eq!((x, y, w), (1920, 0, 2560));
+        assert_eq!(h, 1440 - 72);
     }
 
     #[test]
