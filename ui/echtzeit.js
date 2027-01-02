@@ -115,8 +115,12 @@ async function liveAnweisung(name) {
     `Du selbst siehst seine Bildschirme NICHT und hörst den PC-Ton (Calls, Videos) NICHT. Fragen wie „was ist auf meinem (zweiten) Monitor“, „mit wem bin ich im Call“, „wer ist da“, „hörst du die Leute“, „was sagen die“ IMMER über nova_auftrag (seinen Satz wörtlich weitergeben) – nie selbst antworten, nie Namen erfinden oder aus dem Gedächtnis nehmen. ` +
     `Fragen zu Wissen, Welt, Promis, Sport, Erklärungen beantwortest du SELBST (oder mit der Google-Suche) – dafür nie nova_auftrag. ` +
     `Antworte sofort und kurz (1–3 Sätze), außer er will mehr. ` +
-    `WICHTIG – du hörst ständig mit: Antworte NUR, wenn er „Nova“ sagt (oder direkt auf eine Frage antwortet, die du ihm ` +
-    `gerade gestellt hast). Ohne „Nova“ ist er NICHT mit dir am Reden – auch wenn es wie eine Frage klingt. Redet er mit jemand anderem, telefoniert er, läuft ein Video, Fernsehen oder Musik, oder ist es ` +
+    `KEINE allgemeinen Fragen: nie „Was steht heute noch an?“, „Was hast du vor?“, „Kann ich sonst noch was tun?“, „Wie war dein Tag?“ – eine Antwort endet normal OHNE Frage. ` +
+    `Seid ihr gerade an einem Thema (z. B. Finanzen, Stream, ein Programm), denk dort mit: Fehlt etwas, sieht etwas komisch aus, sollte er etwas nachkontrollieren? Dann sag das KONKRET in einem Satz ` +
+    `(z. B. „Die Miete für Januar fehlt noch – schaust du da nach?“). Steht in einem Ergebnis ein Abschnitt „Auffällig“, nimm dessen wichtigsten Punkt. Fällt dir nichts Konkretes auf, sag nichts dazu. ` +
+    `WICHTIG – du hörst ständig mit: Antworte NUR, wenn er „Nova“ sagt (oder ganz kurz direkt auf eine Frage antwortet, die du ihm ` +
+    `gerade gestellt hast). Ohne „Nova“ ist er NICHT mit dir am Reden – auch wenn es wie eine Frage klingt und auch wenn ihr eben noch zusammen am PC gearbeitet habt. ` +
+    `Sagt er „du bist nicht gemeint“, „nicht du“ o. ä., sag nur „still“. Redet er mit jemand anderem, telefoniert er, läuft ein Video, Fernsehen oder Musik, oder ist es ` +
     `nur ein Selbstgespräch, singt er oder singen mehrere zusammen, reden mehrere Leute miteinander, dann sag ausschließlich das eine ` +
     `Wort „still“ und sonst nichts. Im Zweifel: „still“. Lieber einmal zu wenig reden als dazwischenquatschen. ` +
     `Will er den Echtzeit-Modus beenden, ruf echtzeit_beenden auf.` +
@@ -130,8 +134,8 @@ const HAND_WERKZEUGE = [
     parameters: { type: "OBJECT", properties: { name: { type: "STRING" } }, required: ["name"] } },
   { name: "pc_url", description: "Öffnet eine Webadresse direkt im Browser. Am schnellsten für Suchen: die Suchadresse selbst bauen (YouTube, Google, Amazon …). Auch ms-settings:… für Windows-Einstellungen.",
     parameters: { type: "OBJECT", properties: { url: { type: "STRING" } }, required: ["url"] } },
-  { name: "pc_schauen", description: "Zeigt dir, was er gerade vor sich hat: ein aktuelles Bild des vorderen Fensters (groß herangeholt) und die Liste seiner Knöpfe und Felder mit ihrer Lage. ganz=true zeigt den ganzen Bildschirm (z. B. um Fenster zu finden oder die Taskleiste zu sehen). bildschirm: einen bestimmten Bildschirm ansehen (1 = ganz links). elemente=true liefert eine längere Liste der Knöpfe/Felder.",
-    parameters: { type: "OBJECT", properties: { ganz: { type: "BOOLEAN" }, bildschirm: { type: "INTEGER" }, elemente: { type: "BOOLEAN" } } } },
+  { name: "pc_schauen", description: "Zeigt dir, was er gerade vor sich hat: ein aktuelles Bild des vorderen Fensters (groß herangeholt) und die Liste seiner Knöpfe und Felder mit ihrer Lage. ganz=true zeigt den ganzen Bildschirm (z. B. um Fenster zu finden oder die Taskleiste zu sehen). bildschirm: einen bestimmten Bildschirm ansehen – haupt, zweit (sein Zweitbildschirm), hochformat, links, mitte, rechts oder eine Nummer (1 = ganz links). elemente=true liefert eine längere Liste der Knöpfe/Felder.",
+    parameters: { type: "OBJECT", properties: { ganz: { type: "BOOLEAN" }, bildschirm: { type: "STRING" }, elemente: { type: "BOOLEAN" } } } },
   { name: "pc_klick", description: "Klickt mit der Maus auf eine Stelle im letzten Bild. art: links (Standard), rechts, doppel.",
     parameters: { type: "OBJECT", properties: { ...HAND_XY, art: { type: "STRING" } }, required: ["x", "y"] } },
   { name: "pc_element", description: "Drückt einen Knopf, Reiter, Eintrag oder ein Feld des vorderen Fensters über seinen Namen oder seine Nummer aus der Liste der Bedienelemente. Das ist der SICHERSTE Weg zu klicken: Nimm ihn immer, wenn das Gesuchte in der Liste steht. Mit text wird der Text in das Feld geschrieben.",
@@ -159,7 +163,7 @@ const HAND_WERKZEUGE = [
 ];
 // Dieser Satz der Grund-Anweisung gilt mit Händen nicht mehr (dann sieht Nova den Bildschirm selbst)
 const HAND_ALT = "Du selbst siehst seine Bildschirme NICHT und hörst den PC-Ton (Calls, Videos) NICHT. Fragen wie „was ist auf meinem (zweiten) Monitor“, „mit wem bin ich im Call“, „wer ist da“, „hörst du die Leute“, „was sagen die“ IMMER über nova_auftrag (seinen Satz wörtlich weitergeben) – nie selbst antworten, nie Namen erfinden oder aus dem Gedächtnis nehmen. ";
-const HAND_SEHEN = "Seine Bildschirme siehst du mit pc_schauen (bildschirm=2 für den zweiten Monitor) – schau nach, bevor du sagst, was dort ist, und erfinde nichts. Den PC-Ton (Calls, Videos) hörst du NICHT: Fragen wie „hörst du die Leute“, „was sagen die“ gehen über nova_auftrag (seinen Satz wörtlich weitergeben). ";
+const HAND_SEHEN = "Seine Bildschirme siehst du mit pc_schauen – schau nach, bevor du sagst, was dort ist, und erfinde nichts. Meint er seinen zweiten Monitor / Zweitbildschirm / den im Hochformat, nimm bildschirm=\"zweit\" (bzw. \"hochformat\"), für den Hauptbildschirm \"haupt\" – NICHT die Zahl 2: Die Zahlen zählen von links, und sein Zweitbildschirm muss nicht Nummer 2 sein. Nach dem ersten Bild weißt du, welcher welcher ist; danach arbeitest du auf diesem Bildschirm weiter, bis er etwas anderes will. Den PC-Ton (Calls, Videos) hörst du NICHT: Fragen wie „hörst du die Leute“, „was sagen die“ gehen über nova_auftrag (seinen Satz wörtlich weitergeben). ";
 const HAND_ANWEISUNG = "\n\nDEINE HÄNDE AM PC (schnell und direkt): Will er, dass du seinen PC bedienst – Programm oder Webseite öffnen, klicken, tippen, etwas suchen, scrollen, zeichnen, Fenster verschieben, wechseln oder schließen, etwas in einem Programm einstellen, „benutz meine Maus“, „mach das für mich“ –, dann nimm dafür SOFORT die pc_-Werkzeuge und NICHT nova_auftrag. " +
   "ER BEFIEHLT, DU MACHST: Sagt er dir, du sollst etwas am PC tun, dann tust du es sofort – auch wenn er gerade spielt, streamt oder etwas im Vollbild läuft. Frag NICHT, ob du die Maus haben darfst, und sag nie „du zockst gerade“. Er kann dich jederzeit mit Esc oder einer eigenen Mausbewegung stoppen. " +
   "EHRLICH BLEIBEN (das Wichtigste): Ruf ZUERST das Werkzeug auf und rede erst DANACH. Sag niemals „erledigt“, „ist jetzt da“, „hab ich gemacht“ oder „sollte jetzt …“, bevor das Ergebnis des Werkzeugs da ist und du im neuen Bild GESEHEN hast, dass es stimmt. Ohne Werkzeug-Aufruf ist am PC NICHTS passiert – behaupte dann auch nichts. Steht im Ergebnis „Ging nicht“, „NICHT FERTIG“ oder ein Fehler, dann sag ehrlich in einem Satz, dass es nicht geklappt hat, und versuch gleich einen anderen Weg. Siehst du im Bild nicht, was du erwartet hast (z. B. kein Strich in Paint), dann ist es nicht gelungen: nochmal anders probieren, nicht schönreden. " +
@@ -444,6 +448,8 @@ function liveVerbinden() {
         live.du = ""; window.novaStopp ? window.novaStopp() : liveStille(); return;
       }
       if (RX_LIVE_AUS.test(live.du)) { live.offenBis = 0; live.du = ""; liveStille(); liveNeuerZug(); live.verwerfen = true; return; }
+      // „Nova, du bist nicht gemeint“ → sofort still, Ohr zu (wartet wieder auf „Nova“)
+      if (liveNichtGemeint(live.du)) { live.offenBis = 0; live.verwerfen = true; live.puffer = []; liveStille(); invoke("log_ereignis", { text: `Live: er sagt, Nova ist nicht gemeint – still („${live.du.trim().slice(0, 80)}“)` }).catch(() => {}); }
       if (RX_RUHE_AUS.test(live.du) && ruheAktiv()) ruheSetzen(false);
       else if (RX_RUHE_AN.test(live.du)) { ruheSetzen(true); live.offenBis = 0; live.verwerfen = true; live.puffer = []; liveStille(); return; }
     }
@@ -572,8 +578,13 @@ function liveDarf() {
   const er = live.zugWer !== "fremd" && live.zugWer !== "gast";
   // Antwort auf Novas eigene Frage: nur von IHM (andere im Raum, die zufällig danach reden, zählen nicht)
   // Nova hat gefragt (Fragezeichen irgendwo in den letzten Sätzen, z. B. „Soll ich Claude fragen? Sag Bescheid.“) →
-  // seine Antwort gilt bis 20 s nach Novas Ende, auch ohne „Nova“
-  const gefragt = er && jetzt - (live.antwortEnde || 0) < 20000 && liveNovaFragte(live.vorigeNova || live.letzteNova || "");
+  // seine Antwort gilt kurz nach Novas Ende auch ohne „Nova“
+  // Seit 0.67.12 streng (sein Wunsch: „wirklich nur auf das Kommando“): nur eine KURZE Antwort (bis 8 Wörter) in den
+  // ersten 10 s – längeres Reden ohne „Nova“ ist Gerede mit anderen
+  const kurzeAntwort = live.du.trim().split(/\s+/).filter(Boolean).length <= 8;
+  const gefragt = er && kurzeAntwort && jetzt - (live.antwortEnde || 0) < 10000 && liveNovaFragte(live.vorigeNova || live.letzteNova || "");
+  // „Nein, Nova, du bist nicht gemeint“ → auch mit Namen NICHT antworten
+  if (liveNichtGemeint(live.du)) return false;
   // Das lokale Ohr allein reicht nur, wenn es sich sicher war – sonst muss „Nova“ auch in der Abschrift stehen
   // … und nur, wenn „Nova“ am ANFANG kam (bis ~2 s nach Sprechbeginn) und die Abschrift nicht zeigt, dass er nur ÜBER
   // Nova redet (Name mitten im Satz, z. B. beim Diktieren eines Prompts)
@@ -588,13 +599,13 @@ function liveDarf() {
   const eigenes = jetzt < (live.erlaubtBis || 0) && !live.du.trim();
   // Ergebnis eines Auftrags, den er gegeben hat: IMMER sagen – auch wenn er inzwischen (z. B. im Stream) weiterredet
   const ergebnis = !!live.ergebnis && jetzt < (live.erlaubtBis || 0);
-  // Sie arbeiten gerade zusammen am PC (Nova hat in den letzten 45 s etwas bedient): Dann gilt seine nächste Ansage
-  // auch ohne „Nova“ („kleiner“, „weiter nach oben“, „nee, das andere“) – wie in einem Gespräch
-  const zusammen = er && liveAmPc() && !nurErwaehnt;
-  return liveMeintNova(live.du) || geweckt || gefragt || zusammen || !!live.manuellWach || eigenes || ergebnis;
+  // Früher galt nach gemeinsamer Arbeit am PC (45 s) jeder Satz auch ohne „Nova“ – dabei redete Nova rein, wenn er mit
+  // jemand anderem sprach. Jetzt braucht auch „kleiner“ / „weiter nach oben“ ein „Nova“ (sein ausdrücklicher Wunsch).
+  return liveMeintNova(live.du) || geweckt || gefragt || !!live.manuellWach || eigenes || ergebnis;
 }
-// Hat Nova gerade eben an seinem PC gearbeitet (Hände oder Fenster verschoben)?
-function liveAmPc() { return Date.now() - Math.max(live.handAm || 0, window.novaPcAm || 0) < 45000; }
+// „Du bist nicht gemeint“, „nicht du“, „ich rede nicht mit dir“ – er sagt Nova ausdrücklich, dass sie still sein soll
+const RX_NICHT_GEMEINT = /\b(du\s+bist\s+(doch\s+|gar\s+|jetzt\s+|hier\s+)?nicht\s+gemeint|bist\s+du\s+nicht\s+gemeint|nicht\s+du\s+bist\s+gemeint|(ich\s+)?(rede|red|spreche|sprech)\s+(doch\s+|gar\s+)?nicht\s+mit\s+dir|dich\s+mein\w*\s+ich\s+(doch\s+|gar\s+)?nicht|ich\s+mein\w*\s+(doch\s+)?nicht\s+dich|nicht\s+(mit\s+)?dir\s*,?\s*nova|(nein|nee|ne),?\s+nova,?\s+(nicht\s+du|du\s+nicht))\b/i;
+function liveNichtGemeint(t) { return RX_NICHT_GEMEINT.test(String(t || "")); }
 // „Nova“ in der Abschrift – aber nur als ANREDE wie bei Alexa/Siri: am Satzanfang („Nova, mach …“, „Hey Nova …“)
 // oder ganz am Ende („… aus, Nova“). Redet er ÜBER Nova („dass Nova nicht reagiert“, „Nova hört immer noch …“,
 // z. B. beim Diktieren eines Prompts), zählt das nicht. Google schreibt den Namen oft anders (Nowa, Noah, Nuova …).
@@ -893,7 +904,7 @@ async function liveMicAn() {
         const anker = Math.max(live.weckAm || 0, live.antwortEnde || 0);
         if (jetzt < live.offenBis && ohr.vad > 0.5 && jetzt - anker < 20000) live.offenBis = Math.max(live.offenBis, jetzt + 4000);
         // Nur auf „Nova“: nach Novas Antwort bleibt das Ohr NUR offen, wenn Nova ihn selbst etwas gefragt hat
-        if (live.quellen.length) { live.antwortEnde = jetzt; if (!ruheAktiv() && (liveNovaFragte(live.letzteNova || "") || liveAmPc())) live.offenBis = Math.max(live.offenBis, jetzt + 15000); }
+        if (live.quellen.length) { live.antwortEnde = jetzt; if (!ruheAktiv() && liveNovaFragte(live.letzteNova || "")) live.offenBis = Math.max(live.offenBis, jetzt + 10000); }
         if (jetzt >= live.offenBis) {
           const k = new Int16Array(f.length);
           for (let i = 0; i < f.length; i++) { const v = Math.max(-1, Math.min(1, f[i])); k[i] = v < 0 ? v * 0x8000 : v * 0x7fff; }
@@ -1211,7 +1222,7 @@ window.liveVomSchnellweg = (text) => !!live.an && !!live.schnellText && String(t
 window.liveUebergeben = (hinweis) => {
   if (!live.an || !live.haende || !live.ws || live.ws.readyState !== 1) return false;
   invoke("log_ereignis", { text: `Live: übernimmt mit den Händen – ${String(hinweis).slice(0, 110)}` }).catch(() => {});
-  // Die Antwort darauf gehört zu seinem Auftrag: Sie darf gesprochen werden, und Folgesätze gelten kurz ohne „Nova“
+  // Die Antwort darauf gehört zu seinem Auftrag: Sie darf gesprochen werden, (Folgesätze brauchen wieder „Nova“)
   live.erlaubtBis = Date.now() + 25000; window.novaPcAm = Date.now();
   live.uebergebenText = (live.schnellText || live.du || "").trim(); live.uebergebenBis = Date.now() + 30000;
   return window.liveSchreiben(`[Hinweis von Novas System, nicht von ihm] ${hinweis}`);

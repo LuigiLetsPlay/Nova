@@ -865,7 +865,7 @@ async function fensterSchliessen(fenster, aktion) {
 }
 // Führt so einen Wunsch aus und gibt den Satz zurück, den Nova sagt. Ist das Programm noch zu, öffnet Nova es erst.
 async function fensterVerschieben(w) {
-  window.novaPcAm = Date.now(); // sie arbeiten gerade zusammen am PC: Nachfragen gelten kurz auch ohne „Nova“
+  window.novaPcAm = Date.now(); // zuletzt am PC gearbeitet (Nachfragen brauchen seit 0.67.12 trotzdem „Nova“)
   const setzen = () => invoke("fenster_setzen", { fenster: w.fenster, bildschirm: w.bildschirm, aktion: "verschieben" });
   const kurz = (r) => String(r).replace(/\s*Geprüft:.*$/, "");
   try { return kurz(await setzen()); }
@@ -907,7 +907,11 @@ async function localIntent(text, owner = true) {
       catch (e) { if (!/kein Fenster/i.test(String(e))) return String(e).replace(/\s*\(.*$/, ""); }
     } }
   if (owner && RX_FIN_COCKPIT.test(t) && !/wie (steh|sieht)|wie viel|ausgegeben/i.test(t)) {
-    try { await invoke("cockpit_oeffnen"); return "Dein Finanz-Cockpit ist offen."; } catch (e) { return `Cockpit ging nicht auf: ${e}`; }
+    try { await invoke("cockpit_oeffnen"); } catch (e) { return `Cockpit ging nicht auf: ${e}`; }
+    // Statt einer allgemeinen Frage: was in SEINEN Buchungen gerade fehlt oder komisch aussieht (geprüft, nicht geraten)
+    let hinweis = [];
+    try { hinweis = (await invoke("finanz_hinweise")) || []; } catch {}
+    return hinweis.length ? `Dein Finanz-Cockpit ist offen. Mir fällt auf: ${hinweis[0]}` : "Dein Finanz-Cockpit ist offen.";
   }
   const brainOpen = brainEl.classList.contains("open"), ckOpen = $("#cockpit").classList.contains("open");
   if (owner && typeof RX_LIVE_AN !== "undefined" && RX_LIVE_AN.test(t) && !(window.echtzeitAktiv && window.echtzeitAktiv())) { setTimeout(startEchtzeit, 50); return ""; }

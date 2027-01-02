@@ -69,10 +69,11 @@ fn sortiert(schirme: &[Schirm]) -> Vec<(usize, Schirm)> {
     l.into_iter().enumerate().map(|(i, s)| (i + 1, s)).collect()
 }
 
-/// Die Nebenbildschirme, der größte zuerst (bei Gleichstand der linke): Der erste ist sein „Zweitbildschirm“.
+/// Die Nebenbildschirme: einer im Hochformat zuerst (wer einen hochkant stellt, meint den mit „Zweitbildschirm“),
+/// sonst der größte (bei Gleichstand der linke). Der erste ist sein „Zweitbildschirm“.
 fn neben(schirme: &[Schirm]) -> Vec<usize> {
     let mut l: Vec<(usize, Schirm)> = sortiert(schirme).into_iter().filter(|(_, s)| !s.haupt).collect();
-    l.sort_by_key(|(nr, s)| (std::cmp::Reverse(s.b as u64 * s.h as u64), *nr));
+    l.sort_by_key(|(nr, s)| (s.h <= s.b, std::cmp::Reverse(s.b as u64 * s.h as u64), *nr));
     l.into_iter().map(|(nr, _)| nr).collect()
 }
 
@@ -110,24 +111,51 @@ pub fn bildschirm_finden(wort: &str, schirme: &[Schirm]) -> Option<usize> {
     }
 }
 
+/// Hat das Modell bei pc_schauen einen Bildschirm genannt (Zahl oder Wort wie „zweit“)?
+fn bildschirm_angegeben(args: &Value) -> bool {
+    match args.get("bildschirm") {
+        Some(Value::Number(_)) => true,
+        Some(Value::String(t)) => !t.trim().is_empty(),
+        _ => false,
+    }
+}
+
+/// Welchen Bildschirm will das Modell bei pc_schauen sehen? Zahl (1 = ganz links) oder Wort („zweit“, „haupt“,
+/// „hochformat“ …). None = keiner genannt oder unbekannt.
+pub fn bildschirm_wunsch(args: &Value, schirme: &[Schirm]) -> Option<usize> {
+    let n = schirme.len().max(1);
+    match args.get("bildschirm")? {
+        Value::Number(z) => z.as_f64().map(|z| z as usize).filter(|z| (1..=n).contains(z)),
+        Value::String(t) => bildschirm_finden(t, schirme),
+        _ => None,
+    }
+}
+
+/// Ein Bildschirm beschrieben: „2 (Mitte, 2560x1440, sein HAUPTBILDSCHIRM)“.
+fn beschreibung(nr: usize, s: &Schirm, anzahl: usize, zweit: Option<usize>) -> String {
+    let lage = if anzahl == 1 { "" } else if nr == 1 { "ganz links, " } else if nr == anzahl { "ganz rechts, " } else { "Mitte, " };
+    let mut extra = String::new();
+    if s.haupt {
+        extra.push_str(", sein HAUPTBILDSCHIRM");
+    } else if Some(nr) == zweit && anzahl > 1 {
+        extra.push_str(", sein Zweitbildschirm");
+    }
+    format!("{nr} ({lage}{}{}x{}{extra})", if s.h > s.b { "Hochformat " } else { "" }, s.b, s.h)
+}
+
 /// Die Bildschirme in einem Satz, damit das Modell „Hauptbildschirm“ und „der linke“ richtig zuordnet.
 pub fn bildschirme_text(schirme: &[Schirm]) -> String {
     let l = sortiert(schirme);
     let zweit = neben(schirme).first().copied();
-    let teile: Vec<String> = l
-        .iter()
-        .map(|(nr, s)| {
-            let lage = if l.len() == 1 { "" } else if *nr == 1 { "ganz links, " } else if *nr == l.len() { "ganz rechts, " } else { "Mitte, " };
-            let mut extra = String::new();
-            if s.haupt {
-                extra.push_str(", sein HAUPTBILDSCHIRM");
-            } else if Some(*nr) == zweit && l.len() > 1 {
-                extra.push_str(", sein Zweitbildschirm");
-            }
-            format!("{nr} ({lage}{}{}x{}{extra})", if s.h > s.b { "Hochformat " } else { "" }, s.b, s.h)
-        })
-        .collect();
+    let teile: Vec<String> = l.iter().map(|(nr, s)| beschreibung(*nr, s, l.len(), zweit)).collect();
     format!("Bildschirme von links nach rechts: {}.", teile.join("; "))
+}
+
+/// Ein einzelner Bildschirm (Nummer 1 = ganz links) beschrieben, z. B. für die Bildunterschrift eines Fotos.
+pub fn bildschirm_name(nr: usize, schirme: &[Schirm]) -> String {
+    let l = sortiert(schirme);
+    let zweit = neben(schirme).first().copied();
+    l.iter().find(|(n, _)| *n == nr).map(|(n, s)| format!("Bildschirm {}", beschreibung(*n, s, l.len(), zweit))).unwrap_or_else(|| format!("Bildschirm {nr}"))
 }
 
 /// Der Weg des Mauszeigers von `von` nach `nach` (echte Bildschirm-Punkte): weich anfahren und abbremsen, damit es
@@ -387,7 +415,7 @@ pub fn plan(name: &str, args: &Value, bild_b: u32, bild_h: u32, geheim: &[String
         "pc_schauen" => Ok(Schritt::Schauen {
             bildschirm: zahl(args, "bildschirm").filter(|n| *n >= 1.0 && *n <= 8.0).map(|n| n as usize),
             elemente: wahr(args, "elemente"),
-            ganz: wahr(args, "ganz") || zahl(args, "bildschirm").is_some(),
+            ganz: wahr(args, "ganz") || bildschirm_angegeben(args),
         }),
         "pc_zeigen" => {
             let striche = match args.get("striche").filter(|v| !v.is_null() && v.as_str() != Some("")) {
@@ -716,6 +744,7 @@ mod tests {
         assert_eq!(p("pc_zeigen", json!({"x": 1200, "y": 40, "text": "Hier klicken"})), Ok(Schritt::Zeigen { x: 1000.0, y: 40.0, text: "Hier klicken".into(), striche: vec![] }));
         assert!(!p("pc_zeigen", json!({"x": 1, "y": 1})).unwrap().greift_ein());
         assert_eq!(p("pc_schauen", json!({"bildschirm": 2, "elemente": true})), Ok(Schritt::Schauen { bildschirm: Some(2), elemente: true, ganz: true }));
+        assert_eq!(p("pc_schauen", json!({"bildschirm": "zweit"})), Ok(Schritt::Schauen { bildschirm: None, elemente: false, ganz: true }));
         let mut b = Budget::default();
         for _ in 0..MAX_SCHRITTE {
             assert!(b.naechster(true).is_ok());
@@ -758,6 +787,15 @@ mod tests {
         assert_eq!(bildschirm_finden("7", &s), None);
         assert_eq!(bildschirm_finden("irgendwo", &s), None);
         assert_eq!(bildschirm_finden("haupt", &[]), None);
+        // Der Hochformat-Bildschirm ist sein Zweitbildschirm, auch wenn der dritte größer ist
+        let gross = [s[0], s[1], Schirm { x: 2560, y: 0, b: 3440, h: 1440, haupt: false }];
+        assert_eq!(bildschirm_finden("zweit", &gross), Some(1));
+        assert_eq!(bildschirm_wunsch(&json!({"bildschirm": "Zweitbildschirm"}), &gross), Some(1));
+        assert_eq!(bildschirm_wunsch(&json!({"bildschirm": "hauptbildschirm"}), &gross), Some(2));
+        assert_eq!(bildschirm_wunsch(&json!({"bildschirm": 3}), &gross), Some(3));
+        assert_eq!(bildschirm_wunsch(&json!({"bildschirm": 9}), &gross), None);
+        assert_eq!(bildschirm_wunsch(&json!({}), &gross), None);
+        assert_eq!(bildschirm_name(1, &gross), "Bildschirm 1 (ganz links, Hochformat 1080x1920, sein Zweitbildschirm)");
         let t = bildschirme_text(&s);
         assert!(t.contains("1 (ganz links, Hochformat 1080x1920, sein Zweitbildschirm)"), "{t}");
         assert!(t.contains("2 (Mitte, 2560x1440, sein HAUPTBILDSCHIRM)"), "{t}");

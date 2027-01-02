@@ -70,6 +70,95 @@ fn buchungen(stand: &Value, monat: &str) -> Vec<(String, Value)> {
     l
 }
 
+/// Der Monat davor („2026-12“ → „2026-11“).
+fn vormonat(monat: &str) -> String {
+    let (j, m) = (monat.get(..4).and_then(|x| x.parse::<i32>().ok()).unwrap_or(2000), monat.get(5..7).and_then(|x| x.parse::<u32>().ok()).unwrap_or(1));
+    if m <= 1 { format!("{:04}-12", j - 1) } else { format!("{j:04}-{:02}", m - 1) }
+}
+
+/// Woran man eine Buchung wiedererkennt: Notiz (klein, ohne Zahlen), sonst Kategorie + Betrag.
+fn merkmal(e: &Value) -> String {
+    let n: String = e["note"].as_str().unwrap_or("").to_lowercase().chars().filter(|c| c.is_alphabetic() || *c == ' ').collect();
+    let n = n.split_whitespace().collect::<Vec<_>>().join(" ");
+    if n.chars().count() >= 3 { n } else { format!("{}|{:.2}", e["cat"].as_str().unwrap_or("sonstiges"), betrag(&e["amount"])) }
+}
+
+fn tag(e: &Value) -> u32 {
+    e["date"].as_str().and_then(|d| d.get(8..10)).and_then(|d| d.parse().ok()).unwrap_or(0)
+}
+
+/// Was in diesem Monat fehlt oder komisch aussieht – NUR aus seinen echten Buchungen berechnet, nichts geschätzt.
+/// Jeder Punkt ist ein kurzer Satz, den Nova ihm sagen kann, damit er es nachkontrolliert. `heute` = JJJJ-MM-TT.
+pub fn auffaelligkeiten(stand: &Value, monat: &str, heute: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    let b = buchungen(stand, monat);
+    let aus: Vec<&Value> = b.iter().map(|(_, e)| e).filter(|e| e["type"] != "in").collect();
+    let laufend = heute.starts_with(monat);
+    let heute_tag: u32 = if laufend { heute.get(8..10).and_then(|d| d.parse().ok()).unwrap_or(31) } else { 31 };
+    // 1. Doppelt eingetragen? Gleicher Tag, gleicher Betrag, gleiche Kategorie
+    let mut gesehen: BTreeMap<(String, String, String), usize> = BTreeMap::new();
+    for e in &aus {
+        let k = (e["date"].as_str().unwrap_or("").to_string(), format!("{:.2}", betrag(&e["amount"])), e["cat"].as_str().unwrap_or("sonstiges").to_string());
+        *gesehen.entry(k).or_default() += 1;
+    }
+    for ((datum, summe, cat), n) in gesehen.iter().filter(|(_, n)| **n >= 2).take(2) {
+        out.push(format!("{}× {} € bei {} am {datum} – vielleicht doppelt eingetragen?", n, summe.replace('.', ","), kat_name(stand, cat)));
+    }
+    // 2. Was die letzten zwei Monate jeden Monat kam (Miete, Abos …), fehlt diesmal – und der übliche Tag ist vorbei
+    let (v1, v2) = (vormonat(monat), vormonat(&vormonat(monat)));
+    let (b1, b2) = (buchungen(stand, &v1), buchungen(stand, &v2));
+    let jetzt: std::collections::BTreeSet<String> = aus.iter().map(|e| merkmal(e)).collect();
+    let jetzt_cat: std::collections::BTreeSet<String> = aus.iter().map(|e| e["cat"].as_str().unwrap_or("").to_string()).collect();
+    let mut fehlend = 0;
+    for (_, e) in b1.iter().filter(|(_, e)| e["type"] != "in") {
+        let m = merkmal(e);
+        let auch_davor = b2.iter().any(|(_, x)| x["type"] != "in" && merkmal(x) == m);
+        let faellig = tag(e).max(1) + 3 <= heute_tag;
+        // Nur mit eigener Notiz eindeutig; ohne Notiz reicht es, wenn die Kategorie diesen Monat ganz fehlt
+        let ohne_notiz = m.contains('|');
+        if auch_davor && faellig && !jetzt.contains(&m) && (!ohne_notiz || !jetzt_cat.contains(e["cat"].as_str().unwrap_or(""))) && fehlend < 3 {
+            let name = e["note"].as_str().filter(|n| !n.trim().is_empty()).map(|n| format!("„{}“", n.trim())).unwrap_or_else(|| kat_name(stand, e["cat"].as_str().unwrap_or("")));
+            out.push(format!("{name} ({} €) war in {v2} und {v1} da, für {monat} steht es noch nicht drin – fehlt das?", format!("{:.2}", betrag(&e["amount"])).replace('.', ",")));
+            fehlend += 1;
+        }
+    }
+    // 3. Ungewöhnlich hoch: mehr als dreimal so viel wie sonst in dieser Kategorie (und über 50 €)
+    let mut frueher: BTreeMap<String, Vec<f64>> = BTreeMap::new();
+    for (_, e) in b1.iter().chain(b2.iter()).chain(buchungen(stand, &vormonat(&v2)).iter()).filter(|(_, e)| e["type"] != "in") {
+        frueher.entry(e["cat"].as_str().unwrap_or("sonstiges").to_string()).or_default().push(betrag(&e["amount"]));
+    }
+    let mut hoch = 0;
+    for e in &aus {
+        let x = betrag(&e["amount"]);
+        let cat = e["cat"].as_str().unwrap_or("sonstiges");
+        if let Some(l) = frueher.get(cat).filter(|l| l.len() >= 3) {
+            let mut l = l.clone();
+            l.sort_by(f64::total_cmp);
+            let mitte = l[l.len() / 2];
+            if x > 50.0 && mitte > 0.0 && x > mitte * 3.0 && hoch < 2 {
+                let notiz = e["note"].as_str().filter(|n| !n.trim().is_empty()).map(|n| format!(" („{}“)", n.trim())).unwrap_or_default();
+                out.push(format!("{} € bei {}{notiz} am {} – sonst sind es dort eher {} €. Stimmt der Betrag?", format!("{x:.2}").replace('.', ","), kat_name(stand, cat), e["date"].as_str().unwrap_or("?"), format!("{mitte:.0}")));
+                hoch += 1;
+            }
+        }
+    }
+    // 4. Datum in der Zukunft (Tippfehler?)
+    if let Some(e) = aus.iter().find(|e| laufend && e["date"].as_str().is_some_and(|d| d > heute)) {
+        out.push(format!("Eine Buchung über {} € hat das Datum {} – das liegt in der Zukunft, Tippfehler?", format!("{:.2}", betrag(&e["amount"])).replace('.', ","), e["date"].as_str().unwrap_or("?")));
+    }
+    // 5. Größere Beträge ohne Kategorie
+    let ohne: Vec<&&Value> = aus.iter().filter(|e| e["cat"].as_str().unwrap_or("sonstiges") == "sonstiges" && betrag(&e["amount"]) >= 100.0).collect();
+    if !ohne.is_empty() {
+        out.push(format!("{} größere Ausgabe(n) stehen unter „Sonstiges“ – soll ich sie einer Kategorie zuordnen?", ohne.len()));
+    }
+    // 6. Lohn fehlt, obwohl der Monat schon weit ist (und es früher einen gab)
+    let lohn_da = |m: &str| stand["income"].as_object().is_some_and(|x| x.values().any(|i| i["month"] == m));
+    if !lohn_da(monat) && lohn_da(&v1) && heute_tag >= 10 {
+        out.push(format!("Der Lohn für {monat} ist noch nicht eingetragen."));
+    }
+    out
+}
+
 /// Kurzer, ehrlicher Überblick über einen Monat.
 pub fn zusammenfassen(stand: &Value, auswertung: Option<&Value>, monat: &str, jetzt: chrono::DateTime<chrono::Utc>) -> String {
     let b = buchungen(stand, monat);
@@ -132,8 +221,17 @@ pub fn zusammenfassen(stand: &Value, auswertung: Option<&Value>, monat: &str, je
             }
         }
     }
+    let heute = jetzt.with_timezone(&chrono::Local).format("%Y-%m-%d").to_string();
+    let auff = auffaelligkeiten(stand, monat, &heute);
+    if !auff.is_empty() {
+        out.push(AUFFAELLIG_KOPF.into());
+        out.extend(auff.into_iter().map(|a| format!("- {a}")));
+    }
     out.join("\n")
 }
+
+/// Überschrift über die geprüften Auffälligkeiten – Nova sagt ihm davon den wichtigsten Punkt.
+pub const AUFFAELLIG_KOPF: &str = "--- Auffällig (von Nova in seinen Buchungen geprüft – sag ihm den wichtigsten Punkt in einem Satz und ob er das nachkontrollieren will) ---";
 
 impl FinanzenPlugin {
     fn stand(&self) -> Result<Value, ToolError> {
@@ -242,6 +340,11 @@ impl Plugin for FinanzenPlugin {
                         e["note"].as_str().unwrap_or("")
                     ));
                 }
+                let auff = auffaelligkeiten(&stand, &monat, &chrono::Local::now().format("%Y-%m-%d").to_string());
+                if !auff.is_empty() {
+                    out.push(AUFFAELLIG_KOPF.into());
+                    out.extend(auff.into_iter().map(|a| format!("- {a}")));
+                }
                 Ok(out.join("\n"))
             }
             "buchung_aendern" => {
@@ -300,7 +403,9 @@ impl Plugin for FinanzenPlugin {
 
     fn context(&self) -> String {
         "Finanzen: Sein Finanz-Cockpit läuft in Nova, die Zahlen liegen nur auf seinem PC. Geldfragen immer mit dem Werkzeug \
-         finanzen beantworten (nie schätzen); nennt er eine Ausgabe, mit ausgabe_eintragen eintragen."
+         finanzen beantworten (nie schätzen); nennt er eine Ausgabe, mit ausgabe_eintragen eintragen. Steht im Ergebnis ein \
+         Abschnitt „Auffällig“, sag ihm den wichtigsten Punkt konkret (z. B. „Die Miete fehlt diesen Monat noch – magst du das \
+         nachschauen?“) statt einer allgemeinen Frage."
             .into()
     }
 }
@@ -367,5 +472,38 @@ mod tests {
         assert_eq!(kategorie(&stand, "streaming"), "abos");
         assert_eq!(kategorie(&stand, "tanken"), "transport");
         assert_eq!(kategorie(&stand, "quatsch"), "sonstiges");
+    }
+
+    #[test]
+    fn auffaelliges_wird_gefunden() {
+        let stand = json!({
+            "income": {"i": {"month": "2026-11", "net": 1600}},
+            "expenses": {
+                "m1": {"amount": 650, "cat": "miete", "date": "2026-10-01", "note": "Miete"},
+                "m2": {"amount": 650, "cat": "miete", "date": "2026-11-01", "note": "Miete"},
+                "n1": {"amount": 9.99, "cat": "abos", "date": "2026-10-20", "note": "Netflix"},
+                "n2": {"amount": 9.99, "cat": "abos", "date": "2026-11-20", "note": "Netflix"},
+                "e1": {"amount": 20, "cat": "lebensmittel", "date": "2026-10-03"},
+                "e2": {"amount": 25, "cat": "lebensmittel", "date": "2026-11-04"},
+                "e3": {"amount": 30, "cat": "lebensmittel", "date": "2026-11-09"},
+                "d1": {"amount": 12.5, "cat": "lebensmittel", "date": "2026-12-05", "note": "Pizza"},
+                "d2": {"amount": 12.5, "cat": "lebensmittel", "date": "2026-12-05", "note": "Pizza"},
+                "h": {"amount": 240, "cat": "lebensmittel", "date": "2026-12-08", "note": "Einkauf"},
+                "s": {"amount": 180, "cat": "sonstiges", "date": "2026-12-09"},
+                "z": {"amount": 5, "cat": "transport", "date": "2026-12-30"}
+            }
+        });
+        let a = auffaelligkeiten(&stand, "2026-12", "2026-12-12");
+        let alles = a.join("\n");
+        assert!(alles.contains("doppelt eingetragen") && alles.contains("12,50"), "{alles}");
+        assert!(alles.contains("„Miete“") && alles.contains("fehlt das?"), "{alles}");
+        assert!(!alles.contains("Netflix"), "Netflix kommt erst am 20., ist noch nicht fällig: {alles}");
+        assert!(alles.contains("240,00 € bei lebensmittel") && alles.contains("Stimmt der Betrag?"), "{alles}");
+        assert!(alles.contains("in der Zukunft"), "{alles}");
+        assert!(alles.contains("„Sonstiges“"), "{alles}");
+        assert!(alles.contains("Lohn für 2026-12"), "{alles}");
+        // Ein sauberer Monat meldet nichts
+        assert!(auffaelligkeiten(&stand, "2026-11", "2026-11-30").is_empty(), "{:?}", auffaelligkeiten(&stand, "2026-11", "2026-11-30"));
+        assert_eq!(vormonat("2027-01"), "2026-12");
     }
 }

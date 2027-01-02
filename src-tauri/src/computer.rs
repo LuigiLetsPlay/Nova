@@ -183,30 +183,28 @@ mod imp {
         });
     }
 
-    /// Ein Foto eines Bildschirms als JPEG (base64), höchstens 1600 Pixel breit. `nr`: 1 = ganz links, 2 = der
-    /// nächste … ; 0 = der Hauptbildschirm. Nur ansehen, nichts wird bedient.
-    pub fn bildschirm_jpeg(nr: i64) -> Result<String, String> {
+    /// Fotos mehrerer Bildschirme (Nummern wie oben, 1 = ganz links), kleiner (höchstens 1280 breit), damit mehrere
+    /// in eine Anfrage passen.
+    pub fn bildschirme_jpeg(nummern: &[usize]) -> Result<Vec<String>, String> {
         let mut all = Monitor::all().map_err(|e| format!("Bildschirm nicht gefunden: {e}"))?;
         all.sort_by_key(|m| (m.x().unwrap_or(0), m.y().unwrap_or(0)));
-        if all.is_empty() {
-            return Err("Kein Bildschirm gefunden".into());
+        let mut out = Vec::new();
+        for nr in nummern {
+            let Some(m) = all.get(nr.saturating_sub(1)) else { continue };
+            let img = m.capture_image().map_err(|e| format!("Screenshot fehlgeschlagen: {e}"))?;
+            let (w, h) = (img.width(), img.height());
+            // Hochformat: nach der Höhe begrenzen, sonst nach der Breite
+            let k = if h > w { (1400.0 / h as f64).min(1.0) } else { (1280.0 / w as f64).min(1.0) };
+            let klein = if k < 1.0 {
+                DynamicImage::ImageRgba8(image::imageops::resize(&img, (w as f64 * k) as u32, (h as f64 * k) as u32, FilterType::Triangle))
+            } else {
+                DynamicImage::ImageRgba8(img)
+            };
+            let mut buf = Vec::new();
+            image::codecs::jpeg::JpegEncoder::new_with_quality(&mut buf, 78).encode_image(&klein.to_rgb8()).map_err(|e| e.to_string())?;
+            out.push(base64::engine::general_purpose::STANDARD.encode(buf));
         }
-        let idx = if nr >= 1 {
-            (nr as usize - 1).min(all.len() - 1)
-        } else {
-            all.iter().position(|m| m.is_primary().unwrap_or(false)).unwrap_or(0)
-        };
-        let img = all[idx].capture_image().map_err(|e| format!("Screenshot fehlgeschlagen: {e}"))?;
-        let (w, h) = (img.width(), img.height());
-        let k = (1600.0 / w as f64).min(1.0);
-        let klein = if k < 1.0 {
-            DynamicImage::ImageRgba8(image::imageops::resize(&img, (w as f64 * k) as u32, (h as f64 * k) as u32, FilterType::Triangle))
-        } else {
-            DynamicImage::ImageRgba8(img)
-        };
-        let mut buf = Vec::new();
-        image::codecs::jpeg::JpegEncoder::new_with_quality(&mut buf, 80).encode_image(&klein.to_rgb8()).map_err(|e| e.to_string())?;
-        Ok(base64::engine::general_purpose::STANDARD.encode(buf))
+        Ok(out)
     }
 
     /// Der Bildschirm, auf dem Nova gerade arbeitet (gleiche Reihenfolge wie im Überblick: von links nach rechts).
@@ -690,7 +688,7 @@ mod imp {
         Err("Bildschirmsteuerung gibt es bisher nur unter Windows.".into())
     }
 
-    pub fn bildschirm_jpeg(_: i64) -> Result<String, String> {
+    pub fn bildschirme_jpeg(_: &[usize]) -> Result<Vec<String>, String> {
         Err("Bildschirm ansehen gibt es bisher nur unter Windows.".into())
     }
 
@@ -699,7 +697,22 @@ mod imp {
     }
 }
 
-/// Foto eines Bildschirms als JPEG (base64). Nur ansehen.
-pub fn bildschirm_jpeg(nr: i64) -> Result<String, String> {
-    imp::bildschirm_jpeg(nr)
+/// Fotos seiner Bildschirme für „bildschirm_ansehen“: `wunsch` leer oder „alle“ = alle (höchstens 4), sonst Nummer
+/// oder Wort („zweit“, „haupt“, „hochformat“ …). Jedes Foto mit Beschreibung, welcher Bildschirm das ist.
+pub fn bildschirme_fuer_ki(wunsch: &str) -> Result<Vec<(String, String)>, String> {
+    let schirme = crate::desktop::schirme();
+    if schirme.is_empty() {
+        return Err("Kein Bildschirm gefunden".into());
+    }
+    let w = wunsch.trim().to_lowercase();
+    let nummern: Vec<usize> = if w.is_empty() || w == "0" || w.contains("alle") || w.contains("beide") {
+        (1..=schirme.len().min(4)).collect()
+    } else {
+        match nova_core::hand::bildschirm_finden(&w, &schirme) {
+            Some(n) => vec![n],
+            None => return Err(format!("Welchen Bildschirm? „{wunsch}“ kenne ich nicht. {}", nova_core::hand::bildschirme_text(&schirme))),
+        }
+    };
+    let fotos = imp::bildschirme_jpeg(&nummern)?;
+    Ok(nummern.iter().zip(fotos).map(|(nr, b)| (nova_core::hand::bildschirm_name(*nr, &schirme), b)).collect())
 }
