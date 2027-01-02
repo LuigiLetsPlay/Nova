@@ -140,3 +140,42 @@ und die Oberfläche mit nachgestelltem Kern (keine Skriptfehler beim Start, loka
   model "openclaw", user "nova". Adresse nur localhost oder https. In HEIKEL.
 - Brillen-Brücke wieder da: `brille/` (MentraOS-App), Link `POST /brille` nur von 127.0.0.1 mit `brille.schluessel`
   im Datenordner (`Link::brille`), `brille_zugang` gibt den Schlüssel.
+
+## 0.67.11 (PC): schneller antworten, nur Geprüftes melden, einfache Aufträge zu Ende bringen
+
+Gemessen am 2.1.2027 mit nachgestelltem Google-Dienst und echtem Weckwort (nie mit echtem Gemini Live, nie unter
+Windows): Von seinem Satzende bis zum ersten Ton vergingen bei Nova selbst 2,3 s (Satzende erkennen 1,9 s, fertigen
+Ton zurückhalten 0,4 s). Jetzt rund 0,9 s, der Ton wird sofort abgespielt. Googles eigene Zeit kommt dazu.
+
+- Satzende (`ui/echtzeit.js`, `livePruefeEnde`, alle 20 ms statt je Tonstück): Tonstücke 64 ms statt 128 ms
+  (`LIVE_STUECK`). Smart Turn rechnet in einem eigenen Thread (`ui/smartturn.js`) und prüft eine Pause immer wieder,
+  sobald die vorige Prüfung fertig ist; wie sicher es sein muss, hängt an der Pausenlänge (`LIVE_ENDE`). Die erste
+  Prüfung beginnt nach 0,2 s Stille, auf einem langsamen PC (Prüfung über 0,18 s) erst nach 0,52 s, weil so früh
+  fast nie ein klares Urteil fällt und die vergebliche Prüfung die nächste aufhält. Spätestens nach 1,3 s Stille ist
+  Schluss (vorher 1,7 s). Leises im Hintergrund (unter 15 % seiner eigenen Lautstärke im Satz) hält den Satz nicht
+  mehr offen. „Nur Hey Nova gesagt“ gilt nur noch direkt nach dem Weckwort mit weniger als 0,6 s Sprache danach;
+  vorher warteten alle kurzen Sätze bis zu 1,7 s.
+- Vorlauf: Ab seinem Sprechbeginn (bis 1,66 s) statt fester 0,38 s, damit „Hey Nova“ ganz bei Google ankommt.
+- Erster Ton: `liveSofort()` gibt ihn frei, sobald feststeht, dass er Nova meint; sonst nach 0,25 s statt 0,6 s.
+- Direkte Werkzeuge (`Brain::LIVE_DIREKT`, 20 Stück: Gedächtnis, Kalender, Listen, Notizbuch, Discord, Finanzen,
+  Musik): Das Live-Modell ruft sie selbst auf (`live_werkzeuge`, `werkzeug_direkt`), die Wache gilt wie sonst.
+  Vorher lief jeder solche Satz über `nova_auftrag` durch eine zweite KI. Lehnt Google die Einrichtung mit ihnen
+  ab, verbindet Nova einmal ohne sie.
+- Hände statt Abo (`Brain::ask_mit_haenden`, Feld `haende_frei`): Kommt ein Auftrag aus dem Live-Gespräch mit
+  Händen und die freie KI will eine Kleinigkeit abgeben, geht er mit „HAENDE:“ sofort an das Live-Modell zurück.
+  Das Abo nahm dafür den Bildschirm (`Control::begin` minimiert Novas Fenster): Nova verschwand, es dauerte, und
+  oft war nichts getan. Ein Rest, den Novas Schnellweg nicht schafft, geht über `liveUebergeben` ebenfalls an die
+  Hände; Getipptes und Klicks auf Karten bleiben beim Gehirn (`liveVomSchnellweg`).
+- Musik ehrlich (`nova-core/medien.rs`, `src-tauri/medien.rs`): Nova liest aus der Medienanzeige von Windows
+  (GlobalSystemMediaTransportControls), ersatzweise aus dem Fenstertitel von Spotify, was läuft. Gedrückt wird nur
+  ein Abspielknopf, dessen Beschriftung zum Wunsch passt (`bester_knopf`), nie ein nacktes „Play“: So lief früher
+  das alte oder ein fremdes Lied, und Nova sagte trotzdem „läuft“. Der Bericht beginnt mit GEPRÜFT, NICHT GESTARTET
+  oder NICHT GEPRÜFT; ein neues Lied ohne eigenen Druck zählt nicht als Erfolg. Neues Werkzeug `musik_laeuft`.
+- Fenster schließen (`nova-core/rueckfrage.rs`, `desktop::fenster_schliessen`): Nach WM_CLOSE sieht Nova bis 2,5 s
+  nach, ob das Fenster weg ist oder eine Speichern-Rückfrage zeigt (erkannt an einem eindeutigen „Nicht speichern“,
+  Knöpfe „Speichern“/„Abbrechen“ nur direkt daneben). Ohne seine Ansage fragt Nova „Speichern oder verwerfen?“ und
+  drückt dann selbst; verworfen wird nie von allein. `pc_fenster` kennt dafür `speichern` (ja/nein/abbrechen).
+- Protokoll („Was macht Nova?“): „Tempo:“ je Antwort (Satzende, Google, Nova), „Tempo Auftrag:“ und „Tempo Gehirn:“
+  (womit die zweite KI ihre Zeit verbrachte), „Spotify …“ (gedrückter Knopf oder die gesehenen Abspielknöpfe).
+- Nie geprüft: echtes Windows (Medienanzeige, UI Automation in Spotify und Paint), echtes Gemini Live, echtes
+  Spotify. Geprüft: Rust-Tests, Windows-Übersetzung, nachgestellte Oberfläche (Playwright).

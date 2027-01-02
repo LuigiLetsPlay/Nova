@@ -751,7 +751,8 @@ async function einzelAuftrag(teil) {
     const suche = (m[1] || "").replace(/^(?:bitte\s+|mal\s+|mir\s+)+/i, "").trim();
     if (suche.length < 2) return null;
     const r = await invoke("musik_direkt", { suche }).catch(() => null);
-    return r && r.ok && /^Läuft/.test(r.text) ? `${r.name || suche} läuft` : null;
+    // Nur melden, was Nova wirklich nachgesehen hat („Läuft: Titel von Künstler.“)
+    return r && r.ok && r.sagen ? r.sagen.replace(/[.!]\s*$/, "") : null;
   }
   const a = teil.match(RX_APP) || teil.match(RX_APP2);
   if (!a || a[2]) return null;
@@ -806,21 +807,61 @@ function fensterWunsch(text) {
 // „Mach Spotify kleiner“, „maximier Chrome“, „minimier das Fenster“, „schließ Paint“ → { fenster, aktion }
 const RX_FENSTER_TUN = new RegExp(`^(maximier\\w*|minimier\\w*|verkleiner\\w*|vergr(?:ö|oe)(?:ß|ss)er\\w*|schlie(?:ß|ss)\\w*)\\s+${RX_FUELL}(.+?)\\s*(?:bitte)?\\s*[.!?]*$`, "i");
 const RX_FENSTER_MACH = new RegExp(`^mach\\w*\\s+${RX_FUELL}(.+?)\\s+(?:(?:ein\\s+)?(?:bisschen|wenig|stück|stueck|etwas)\\s+)?(kleiner|gr(?:ö|oe)(?:ß|ss)er|gro(?:ß|ss)|ganz gro(?:ß|ss)|klein|zu)\\s*(?:bitte)?\\s*[.!?]*$`, "i");
+// „… ohne zu speichern“, „… und verwirf es“ / „… und speicher vorher“: seine Ansage, falls das Programm nachfragt
+const RX_ZU_OHNE = /[\s,]+(?:(?:und|aber)\s+)?(?:ohne\s+(?:es\s+)?(?:zu\s+)?(?:speichern|sichern)|nicht\s+(?:speichern|sichern)|verw[ie]rf\w*(?:\s+(?:es|das|alles|die\s+(?:ä|ae)nderungen|das\s+bild))?|(?:es|das|alles)\s+verwerfen)\s*(?:bitte)?\s*[.!?]*$/i;
+const RX_ZU_MIT = /[\s,]+(?:(?:und|aber)\s+)?(?:(?:speicher|sicher)\w*(?:\s+(?:es|das|vorher|davor|erst|bitte|noch|ab))*|mit\s+speichern|(?:es|das)\s+(?:vorher\s+)?speichern)\s*[.!?]*$/i;
+// „Paint schließen“, „mach Paint zu“ steht oben; hier das Verb am Ende
+const RX_FENSTER_ZU_HINTEN = new RegExp(`^${RX_FUELL}(.+?)\\s+(?:schlie(?:ß|ss)en|zumachen|zu\\s+machen)\\s*(?:bitte)?\\s*[.!?]*$`, "i");
 function fensterAktion(text) {
-  const t = nurAuftrag(text).trim();
+  let t = nurAuftrag(text).trim(), speichern = "";
+  // Die Ansage zum Speichern gehört nur zum Schließen
+  if (/^schlie(?:ß|ss)|\bzu\b|schlie(?:ß|ss)en\b|zumachen\b/i.test(t)) {
+    if (RX_ZU_OHNE.test(t)) { speichern = "nein"; t = t.replace(RX_ZU_OHNE, "").trim(); }
+    else if (RX_ZU_MIT.test(t)) { speichern = "ja"; t = t.replace(RX_ZU_MIT, "").trim(); }
+  }
   let m = t.match(RX_FENSTER_TUN), wort, name;
   if (m) { wort = m[1].toLowerCase(); name = m[2]; }
   else if ((m = t.match(RX_FENSTER_MACH))) { wort = m[2].toLowerCase(); name = m[1]; }
+  else if ((m = t.match(RX_FENSTER_ZU_HINTEN))) { wort = "zu"; name = m[1]; }
   else return null;
   let fenster = name.replace(/^(?:das|den|die|mein|meinen|meine)\s+/i, "").replace(/[- ]?(?:fenster|app|programm)$/i, "").trim();
   if (/^(?:es|das|dieses|fenster|das hier|das da)?$/i.test(fenster)) fenster = "";
   // Nichts, was kein Fenster ist („mach die Musik leiser“ passt ohnehin nicht, aber „schließ die Tür“ schon)
-  if (fenster.split(/\s+/).length > 3 || /\b(und|dann|musik|ton|lautstärke|licht|tür|tuer|auge\w*|mund|schrift|text|bild|video|stream|karte|gehirn|cockpit|einstellung\w*|alles|alle)\b/i.test(fenster)) return null;
+  if (fenster.split(/\s+/).length > 3 || /\b(und|dann|musik|ton|lautstärke|licht|tür|tuer|auge\w*|mund|schrift|text|bild|video|stream|karte|gehirn|cockpit|einstellung\w*|alles|alle|gespr(?:ä|ae)ch|aufnahme|sitzung|frage|thema|sache|kapitel|datei|ordner|tab|reiter)\b/i.test(fenster)) return null;
   const aktion = /^maximier|^gro|^ganz gro/.test(wort) ? "maximieren" : /^minimier/.test(wort) ? "minimieren" : /^verkleiner|^klein/.test(wort) ? "kleiner"
     : /^vergr|^gr/.test(wort) ? "groesser" : "schliessen";
   // Schließen nur mit Namen (sonst träfe „mach zu“ irgendein Fenster)
   if (aktion === "schliessen" && !fenster) return null;
-  return { fenster, aktion };
+  return aktion === "schliessen" && speichern ? { fenster, aktion: speichern === "nein" ? "schliessen_verwerfen" : "schliessen_speichern" } : { fenster, aktion };
+}
+// Ein Programm hat beim Schließen gefragt, ob es speichern soll, und Nova hat die Frage an ihn weitergegeben:
+// Seine Antwort („verwerfen“, „speichern“, „lass offen“) gehört dazu. { fenster, bis }
+window.novaSchliessFrage = null;
+const RX_FRAGE_VERWERFEN = /^(?:(?:ja[,.]?\s+)?(?:nicht|nein|nee|n(?:ö|oe)|ne)\b[,.]?\s*(?:nicht\s+)?(?:speichern|sichern)?|verw[ie]rf\w*|weg\s+damit|ohne\s+(?:zu\s+)?speichern|l(?:ö|oe)sch\w*|egal[,.]?\s+(?:mach\s+)?zu|einfach\s+(?:zu|schlie(?:ß|ss)en)|schlie(?:ß|ss)\w*\s+(?:es\s+)?(?:einfach|trotzdem))\b/i;
+const RX_FRAGE_SICHERN = /^(?:ja\b|jo\b|jep\b|klar\b|speicher\w*|sicher\w*|bitte\s+speichern)/i;
+const RX_FRAGE_LASSEN = /^(?:abbrechen|abbruch|doch\s+nicht|lass\s+(?:es\s+|das\s+)?(?:offen|auf|sein)|nicht\s+schlie(?:ß|ss)en|vergiss\s+es|stopp?)\b/i;
+// Welche Antwort ist das? "" = keine Antwort auf die Frage
+function schliessAntwort(text) {
+  const f = window.novaSchliessFrage;
+  if (!f || Date.now() > f.bis) { window.novaSchliessFrage = null; return ""; }
+  const t = nurAuftrag(text).trim();
+  if (t.split(/\s+/).length > 7) return "";
+  if (RX_FRAGE_LASSEN.test(t)) return "schliessen_abbrechen";
+  // „ja, nicht speichern“ ist ein Nein: erst auf „nicht speichern“ prüfen
+  if (RX_FRAGE_VERWERFEN.test(t)) return "schliessen_verwerfen";
+  if (RX_FRAGE_SICHERN.test(t)) return "schliessen_speichern";
+  return "";
+}
+// Schließt ein Fenster (mit seiner Ansage zum Speichern) und merkt sich, wenn das Programm eine Antwort braucht
+async function fensterSchliessen(fenster, aktion) {
+  let r = String(await invoke("fenster_setzen", { fenster, bildschirm: "", aktion }));
+  window.novaPcAm = Date.now();
+  // Er sagt „Paint“, Windows nennt das Programm „mspaint“: so sagen, wie er es gesagt hat
+  if (fenster) r = r.replace(/^\S+(?=\s+(?:ist|fragt|will|bleibt)\b)/, fenster.charAt(0).toUpperCase() + fenster.slice(1));
+  window.novaSchliessFrage = /Speichern oder verwerfen\?/.test(r) ? { fenster, bis: Date.now() + 60000 } : null;
+  // Nova kam allein nicht weiter (unbekannte Rückfrage, Speichern-Fenster): Mit Händen schaut das Live-Modell selbst hin
+  if (/pc_schauen/.test(r) && window.liveUebergeben && window.liveUebergeben(`Er wollte: „${fenster} schließen“. Stand: ${r} Bring es mit deinen pc_-Werkzeugen zu Ende. Musst du etwas entscheiden, das er nicht gesagt hat (speichern, verwerfen, ein Name), frag ihn kurz.`)) return "";
+  return r.replace(/\s*\((?:pc_\w+)\)/g, "").replace(/:?\s*schau hin[^.]*\./i, ".").replace(/\s+Frag ihn nach dem Namen oder\s*\./, ".").replace(/\s+und drück ihn mit pc_element\./, ".");
 }
 // Führt so einen Wunsch aus und gibt den Satz zurück, den Nova sagt. Ist das Programm noch zu, öffnet Nova es erst.
 async function fensterVerschieben(w) {
@@ -849,10 +890,20 @@ async function localIntent(text, owner = true) {
   // Fenster auf einen anderen Bildschirm legen: sofort, ohne Maus und ohne KI
   { const w = owner && fensterWunsch(t);
     if (w) { statusEl.textContent = "Nova verschiebt das Fenster …"; return await fensterVerschieben(w); }
+    // Seine Antwort auf „Speichern oder verwerfen?“ (ein Programm hat beim Schließen nachgefragt)
+    const antwort = owner && schliessAntwort(t);
+    if (antwort) {
+      const f = window.novaSchliessFrage; window.novaSchliessFrage = null;
+      statusEl.textContent = antwort === "schliessen_speichern" ? "Nova speichert und schließt …" : antwort === "schliessen_abbrechen" ? "Nova lässt es offen …" : "Nova schließt ohne Speichern …";
+      try { return await fensterSchliessen(f.fenster, antwort); } catch (e) { return String(e).replace(/\s*\(.*$/, "") || "Das ging nicht."; }
+    }
     // Fenster größer, kleiner, maximieren, minimieren, schließen. Gibt es so ein Fenster nicht, entscheidet die KI.
     const a = owner && fensterAktion(t);
     if (a) {
-      try { const r = await invoke("fenster_setzen", { fenster: a.fenster, bildschirm: "", aktion: a.aktion }); window.novaPcAm = Date.now(); return String(r).replace(/\s*\(\d+x\d+ Punkte[^)]*\)/, ""); }
+      try {
+        if (a.aktion.startsWith("schliessen")) { statusEl.textContent = "Nova schließt " + a.fenster + " …"; return await fensterSchliessen(a.fenster, a.aktion); }
+        const r = await invoke("fenster_setzen", { fenster: a.fenster, bildschirm: "", aktion: a.aktion }); window.novaPcAm = Date.now(); return String(r).replace(/\s*\(\d+x\d+ Punkte[^)]*\)/, "");
+      }
       catch (e) { if (!/kein Fenster/i.test(String(e))) return String(e).replace(/\s*\(.*$/, ""); }
     } }
   if (owner && RX_FIN_COCKPIT.test(t) && !/wie (steh|sieht)|wie viel|ausgegeben/i.test(t)) {
@@ -895,11 +946,20 @@ async function localIntent(text, owner = true) {
       if (suche.length >= 2 && suche.split(/\s+/).length <= 8) {
         statusEl.textContent = "Spotify: " + suche + " …";
         const r = await invoke("musik_direkt", { suche }).catch((e) => ({ ok: false, text: String(e) }));
-        if (r && r.ok && /^Läuft/.test(r.text)) return "Läuft: " + (r.name || suche) + ".";
-        localIntent.hint = "musik:" + suche; // Spotify ist offen – Rest macht die KI
+        // Nova sagt nur, was in Windows wirklich als laufend steht (nie „läuft“ auf Verdacht)
+        if (r && r.ok) return r.sagen || "Ich habe es gestartet.";
+        localIntent.hint = "musik:" + suche; // Spotify zeigt die Suche, gestartet ist nichts – den Rest machen die Hände oder die KI
+        localIntent.musikStand = (r && r.sagen) || "";
         return null;
       }
     } }
+  // „Was läuft gerade?“, „wie heißt das Lied?“: Nova liest es aus Windows aus, statt zu raten
+  if (owner && (/\b(?:welche[rs]?|was\s+f(?:ü|ue)r\s+(?:ein|eine|n))\s+(?:lied|song|track|titel|st(?:ü|ue)ck|musik)\b.*\b(?:l(?:ä|ae)uft|spielt|ist\s+das|kommt)\b|^wie\s+hei(?:ß|ss)t\s+(?:das|der|dieses|dieser)\s+(?:lied|song|track|titel|st(?:ü|ue)ck)\b|^was\s+(?:l(?:ä|ae)uft|spielt)\s+(?:da\s+|denn\s+)?(?:gerade\s+|jetzt\s+|grad\s+)?(?:(?:in|auf|bei)\s+spotify|f(?:ü|ue)r\s+(?:ein\s+|eine\s+|n\s+)?(?:lied|song|musik))\b|^was\s+(?:l(?:ä|ae)uft|spielt)\s+(?:da\s+|denn\s+)?(?:gerade|jetzt|grad)\s*[?.!]*$/i.test(t))) {
+    const r = await invoke("musik_laeuft").catch(() => "");
+    const klar = /^GEPRÜFT:/.test(r);
+    // Läuft nichts und er hat nur „was läuft gerade?“ gefragt, meint er vielleicht etwas anderes: dann die KI
+    if (klar && !(/läuft nichts/.test(r) && !/lied|song|musik|spotify|track|titel/i.test(t))) return r.replace(/^GEPRÜFT:\s*/, "");
+  }
   // „mach Play“, „drück Play“, „Play“, „spiel weiter“: Medientaste, kein Programm namens „Play“ öffnen
   if (/^(?:(?:mach|drück|drueck|drücke|druecke)\s+(?:mal\s+)?(?:auf\s+)?)?(?:play|pause|abspielen|resume)\s*[.!]?$|^(?:spiel|mach)\s+(?:mal\s+)?weiter\s*[.!]?$/i.test(t)) {
     invoke("medientaste", { taste: "playpause" }).catch(() => {}); if (typeof actionFx === "function") actionFx(/pause/i.test(t) ? "pause" : "playpause", /pause/i.test(t) ? "Pause" : "Play"); return "";
@@ -1014,6 +1074,21 @@ async function runTurn(turn) {
       if (quick) { caption("nova", quick); turn.spoke = true; await say(quick); }
       if (!turn.aborted) setState("idle");
       return quick;
+    }
+    // Läuft das Live-Gespräch mit eigenen Händen, macht DAS den Rest am PC selbst: Es sieht den Bildschirm und klickt
+    // direkt. Vorher ging so ein Rest an die zweite KI – die gab an ein Abo ab, Nova verschwand dabei vom Bildschirm,
+    // es dauerte lange, und am Ende war oft nichts getan. (Chat- und Stream-Befehle bleiben bei Novas Werkzeugen.)
+    if (who.wer === "ich" && window.liveUebergeben && !/\b(chat|titel|clip\w*|klipp\w*|timeout\w*|time\s?out\w*|bann\w*|entbann\w*|unban\w*|pinn\w*|entpinn\w*|stream\w*|obs|auftrag|aufträge|auftraege)\b/i.test(text)) {
+      const h = localIntent.hint || "";
+      const rest = h.startsWith("musik:")
+        ? `Spotify zeigt schon die Suche „${h.slice(6)}“, aber gestartet ist es NICHT${localIntent.musikStand ? ` (nachgesehen: ${localIntent.musikStand})` : ""}. Starte den passenden Treffer jetzt mit deinen Händen: pc_schauen, dann Doppelklick auf die Zeile des Treffers (oder pc_element auf seinen Abspielknopf). Prüf danach mit musik_laeuft und sag ihm erst dann, was wirklich läuft.`
+        : h.startsWith("app:") ? `„${h.slice(4)}“ ist schon offen (nicht nochmal öffnen). Mach den Rest jetzt mit deinen pc_-Werkzeugen.`
+        : h.startsWith("erledigt:") ? `Schon erledigt (nicht nochmal machen): ${h.slice(9).split("|")[0]}. Mach nur noch mit deinen pc_-Werkzeugen: ${h.slice(9).split("|")[1] || ""}.`
+        : !h && window.liveVomSchnellweg && window.liveVomSchnellweg(text) ? "Novas Schnellweg konnte das nicht erledigen. Mach es jetzt selbst mit deinen pc_-Werkzeugen (erst pc_schauen, wenn du das Fenster noch nicht gesehen hast) und sag danach ehrlich, was du siehst." : "";
+      if (rest && window.liveUebergeben(`Er wollte: „${text.slice(0, 300)}“. ${rest}`)) {
+        if (!turn.aborted) setState("idle");
+        return "";
+      }
     }
     // Welt/Börse: Die Ansicht ist schon offen – die KI bekommt die echten Schlagzeilen/Kurse gleich mit, damit sie
     // sofort eine lockere Zusammenfassung sprechen kann (auch die freien Modelle ohne Werkzeug).

@@ -567,7 +567,7 @@ impl Hand {
             }
             Schritt::Fenster { fenster, aktion, bildschirm, bereich } => {
                 let (satz, nr) = desktop::fenster_tun(fenster, aktion, bildschirm, bereich, self.control.nova_window())?;
-                if nr >= 1 && *aktion != "minimieren" && *aktion != "schliessen" {
+                if nr >= 1 && *aktion != "minimieren" && !aktion.starts_with("schliessen") {
                     self.control.monitor.store(nr, Ordering::SeqCst);
                 }
                 std::thread::sleep(Duration::from_millis(150));

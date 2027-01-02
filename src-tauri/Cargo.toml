@@ -32,6 +32,8 @@ uiautomation = "0.25"
 # Mikrofon-Freigabe im WebView2-Profil (gleiche Version, die Tauri selbst mitbringt)
 webview2-com = "0.39"
 windows-core = "0.62"
+# Medienanzeige von Windows: was läuft gerade wirklich (gleiche Version, die Tauri selbst mitbringt)
+windows = { version = "0.62", features = ["Media_Control"] }
 windows-sys = { version = "0.59", features = [
   "Win32_Foundation",
   "Win32_Graphics_Gdi",

@@ -85,6 +85,9 @@ pub struct OeffnenAntwort {
     ok: bool,
     name: String,
     text: String,
+    /// Ein kurzer, wahrer Satz, den Nova so sagen kann (nur bei Musik gesetzt)
+    #[serde(skip_serializing_if = "String::is_empty")]
+    sagen: String,
 }
 
 #[tauri::command]
@@ -95,9 +98,9 @@ pub async fn programm_oeffnen(state: State<'_, AppState>, name: String) -> Resul
     Ok(match r {
         Ok(n) => {
             protokoll("werkzeug", &format!("Geöffnet: {n} (ohne KI)"));
-            OeffnenAntwort { ok: true, text: format!("{n} ist offen."), name: n }
+            OeffnenAntwort { ok: true, text: format!("{n} ist offen."), name: n, sagen: String::new() }
         }
-        Err(e) => OeffnenAntwort { ok: false, name, text: e },
+        Err(e) => OeffnenAntwort { ok: false, name, text: e, sagen: String::new() },
     })
 }
 
@@ -315,27 +318,44 @@ pub fn desktop_plugin(data_dir: &std::path::Path) -> std::sync::Arc<nova_core::t
             protokoll("fehler", &format!("agent-desktop ließ sich nicht ablegen: {e}"));
         }
     }
-    let plugin = std::sync::Arc::new(DesktopPlugin::new(
-        std::sync::Arc::new(AgentDesktop { exe }),
-        std::sync::Arc::new(|adresse: &str| open::that_detached(adresse).map_err(|e| e.to_string())),
-    ));
+    let plugin = std::sync::Arc::new(
+        DesktopPlugin::new(
+            std::sync::Arc::new(AgentDesktop { exe }),
+            std::sync::Arc::new(|adresse: &str| open::that_detached(adresse).map_err(|e| e.to_string())),
+        )
+        // Musik: Nova sieht in Windows nach, was wirklich läuft, und drückt den passenden Knopf selbst
+        .mit_musik(nova_core::tools::desktop::MusikHaken {
+            laeuft: std::sync::Arc::new(crate::medien::laeuft),
+            starten: std::sync::Arc::new(crate::medien::spotify_starten),
+            geduld: std::time::Duration::from_millis(4000),
+        }),
+    );
     let _ = DESKTOP.set(plugin.clone());
     plugin
 }
 
-/// „Spiel X“ ohne KI-Runde: Spotify-Suche öffnen und das oberste Ergebnis starten.
+/// „Spiel X“ ohne KI-Runde: Spotify-Suche öffnen, den passenden Treffer starten und nachsehen, was wirklich läuft.
+/// `ok` heißt: geprüft läuft das Gewünschte oder etwas Neues. `sagen` ist der wahre Satz dazu.
 #[tauri::command]
 pub async fn musik_direkt(suche: String) -> Result<OeffnenAntwort, String> {
     let Some(p) = DESKTOP.get().cloned() else {
-        return Ok(OeffnenAntwort { ok: false, name: suche, text: "Bedienung noch nicht bereit.".into() });
+        return Ok(OeffnenAntwort { ok: false, name: suche, text: "Bedienung noch nicht bereit.".into(), sagen: String::new() });
     };
     let s = suche.clone();
-    let r = tauri::async_runtime::spawn_blocking(move || p.musik(&s)).await.map_err(|e| e.to_string())?;
+    let ab = std::time::Instant::now();
+    let r = tauri::async_runtime::spawn_blocking(move || p.musik_bericht(&s)).await.map_err(|e| e.to_string())?;
     Ok(match r {
-        Ok(text) => {
-            protokoll("werkzeug", &format!("Spotify: {suche}"));
-            OeffnenAntwort { ok: true, name: suche, text }
+        Ok(b) => {
+            protokoll(if b.ok { "werkzeug" } else { "blockiert" }, &format!("Spotify „{suche}“ nach {:.1} s: {}", ab.elapsed().as_secs_f32(), b.sagen));
+            OeffnenAntwort { ok: b.ok, name: suche, text: b.text, sagen: b.sagen }
         }
-        Err(e) => OeffnenAntwort { ok: false, name: suche, text: e.to_string() },
+        Err(e) => OeffnenAntwort { ok: false, name: suche, text: e.to_string(), sagen: String::new() },
     })
+}
+
+/// Was läuft gerade wirklich? (für „was läuft?“ ohne KI-Runde)
+#[tauri::command]
+pub async fn musik_laeuft() -> Result<String, String> {
+    let stand = tauri::async_runtime::spawn_blocking(crate::medien::laeuft).await.map_err(|e| e.to_string())?;
+    Ok(nova_core::medien::stand_text(&stand))
 }

@@ -698,6 +698,34 @@ fn zurueck_weg(messages: &mut Vec<Value>, wo: &mut Option<usize>) {
 /// Werkzeug, mit dem ein freies Modell an Claude abgibt.
 const HANDOFF: &str = "an_claude_uebergeben";
 
+/// Misst ein Stück Arbeit des Gehirns: von `Brain::spur_ab` bis dieser Wert wegfällt (auch bei frühem `return`).
+struct Spur<'a> {
+    brain: &'a Brain,
+    was: String,
+    ab: Instant,
+}
+
+impl Drop for Spur<'_> {
+    fn drop(&mut self) {
+        let mut s = self.brain.spur.lock().unwrap_or_else(|e| e.into_inner());
+        if s.len() < 40 {
+            s.push((std::mem::take(&mut self.was), self.ab.elapsed().as_millis() as u64));
+        }
+    }
+}
+
+/// Die gemessenen Stücke als ein Satz: „freie KI 1,2 s · wetter 0,4 s · freie KI 0,9 s“.
+fn spur_satz(stuecke: &[(String, u64)]) -> String {
+    stuecke.iter().map(|(was, ms)| format!("{was} {}", format!("{:.1}", *ms as f64 / 1000.0).replace('.', ","))).map(|t| t + " s").collect::<Vec<_>>().join(" · ")
+}
+
+/// Antwort an das Live-Gespräch, wenn ein Auftrag den Bildschirm braucht: Das Live-Modell hat eigene Hände.
+pub const HAENDE_ZURUECK: &str = "HAENDE: Das geht nur direkt am Bildschirm. Mach es jetzt selbst mit deinen pc_-Werkzeugen \
+(pc_schauen, pc_element, pc_klick, pc_tippen, pc_fenster, pc_folge) und sag danach ehrlich, was du im Bild siehst.";
+/// Dasselbe für ein Abo (Claude Code, Codex), das gerade den Bildschirm nehmen wollte.
+const HAENDE_ABO: &str = "Den Bildschirm bedient gerade das Live-Gespräch selbst, du bekommst ihn nicht. Hör hier auf und antworte nur \
+mit einem Satz, der mit „HAENDE:“ beginnt und sagt, was am Bildschirm zu tun ist.";
+
 const FREE_NOTE: &str = "Du läufst gerade auf einem kostenlosen KI-Modell. Für alles Normale (Antworten, Fragen, \
 Merken, Listen, Kalender, Nachrichten, Programme, Musik) antwortest du selbst und benutzt deine Werkzeuge. Du hast aber auch starke Modelle: Claude (über sein \
 Claude-Abo mit Claude Code) und ChatGPT (über sein ChatGPT-Abo mit Codex). Rufe SOFORT an_claude_uebergeben auf \
@@ -750,6 +778,65 @@ fn plain_messages(messages: &[Value]) -> Vec<Value> {
         .collect()
 }
 
+/// Diese Werkzeuge ruft das Live-Modell (Gemini Live) am PC SELBST auf. Vorher lief jeder solche Wunsch über
+/// `nova_auftrag` und damit durch eine zweite KI: die las den Satz noch einmal, wählte das Werkzeug, und formulierte
+/// danach eine Antwort, die das Live-Modell dann nochmal umformulierte – zwei zusätzliche KI-Runden für „trag den
+/// Termin ein“. Alles hier ist schnell, braucht keinen Bildschirm und ist vom Eingabeformat her einfach.
+pub const LIVE_DIREKT: [&str; 20] = [
+    "fakt_merken",
+    "gedaechtnis_suchen",
+    "kalender_eintragen",
+    "kalender_anzeigen",
+    "kalender_suchen",
+    "kalender_loeschen",
+    "liste_hinzufuegen",
+    "liste_anzeigen",
+    "liste_entfernen",
+    "notiz_schreiben",
+    "notiz_lesen",
+    "notizen_suchen",
+    "tagebuch_eintragen",
+    "discord_lesen",
+    "discord_senden",
+    "discord_dm",
+    "finanzen",
+    "ausgabe_eintragen",
+    "musik_abspielen", "musik_laeuft",
+];
+
+/// Ein Eingabe-Schema im Claude-Format (JSON Schema, kleingeschriebene Typen) als Gemini-Schema: Typen groß,
+/// nur die Felder, die Gemini kennt.
+fn gemini_schema(v: &Value) -> Value {
+    let mut out = serde_json::Map::new();
+    out.insert("type".into(), json!(v["type"].as_str().unwrap_or("string").to_uppercase()));
+    if let Some(d) = v["description"].as_str().filter(|d| !d.is_empty()) {
+        out.insert("description".into(), json!(d));
+    }
+    if let Some(e) = v["enum"].as_array().filter(|e| !e.is_empty() && e.iter().all(Value::is_string)) {
+        out.insert("enum".into(), json!(e));
+    }
+    if let Some(p) = v["properties"].as_object().filter(|p| !p.is_empty()) {
+        out.insert("properties".into(), Value::Object(p.iter().map(|(k, x)| (k.clone(), gemini_schema(x))).collect()));
+    }
+    if let Some(r) = v["required"].as_array().filter(|r| !r.is_empty()) {
+        out.insert("required".into(), json!(r));
+    }
+    if let Some(i) = v.get("items").filter(|i| i.is_object()) {
+        out.insert("items".into(), gemini_schema(i));
+    }
+    Value::Object(out)
+}
+
+/// Eine Werkzeug-Definition (Claude-Format) als Funktionsdeklaration für Gemini Live.
+pub fn gemini_deklaration(def: &Value) -> Value {
+    let mut d = json!({"name": def["name"], "description": def["description"]});
+    // Ein Werkzeug ohne Eingaben bekommt gar kein Schema (ein leeres Objekt lehnt Gemini ab)
+    if def["input_schema"]["properties"].as_object().is_some_and(|p| !p.is_empty()) {
+        d["parameters"] = gemini_schema(&def["input_schema"]);
+    }
+    d
+}
+
 struct Session {
     messages: Vec<Value>,
     system: Vec<Value>,
@@ -784,6 +871,13 @@ pub struct Brain {
     quiet: AtomicBool,
     /// Läuft gerade ein Hintergrund-Auftrag, den er selbst aufgetragen hat? (Abo ohne Rückfrage, nie bezahlte API)
     auftrag: AtomicBool,
+    /// Das Live-Gespräch hat gerade eigene Hände (Maus und Tastatur): Dann nimmt das Gehirn den Bildschirm NICHT –
+    /// weder selbst noch über ein Abo. Sonst verschwand Nova mitten im Gespräch vom Bildschirm, es dauerte lange,
+    /// und am Ende war oft nichts getan. Gilt nur für den einen Auftrag.
+    haende_frei: AtomicBool,
+    /// Zeitmessung für den laufenden Auftrag: was das Gehirn der Reihe nach getan hat (freie KI, Werkzeug, Abo …)
+    /// und wie viele Millisekunden jedes Stück gedauert hat. Steht danach als „Tempo Gehirn“ im Protokoll.
+    spur: std::sync::Mutex<Vec<(String, u64)>>,
     /// Er hat gerade „ja“ zur bezahlten API gesagt: dieser eine Auftrag darf sie benutzen
     paid_once: AtomicBool,
     /// Auftrag, für den Nova gefragt hat, ob er die bezahlte API nehmen darf
@@ -851,6 +945,8 @@ impl Brain {
             abo_control: AtomicBool::new(false),
             quiet: AtomicBool::new(false),
             auftrag: AtomicBool::new(false),
+            haende_frei: AtomicBool::new(false),
+            spur: std::sync::Mutex::new(Vec::new()),
             paid_once: AtomicBool::new(false),
             paid_pending: Default::default(),
             claude_pending: Default::default(),
@@ -1162,11 +1258,37 @@ impl Brain {
         self.ask_as(text, log_user, Speaker::Owner).await
     }
 
+    /// Ab jetzt die Zeit für ein Stück Arbeit nehmen (endet, wenn der Rückgabewert wegfällt).
+    fn spur_ab(&self, was: impl Into<String>) -> Spur<'_> {
+        Spur { brain: self, was: was.into(), ab: Instant::now() }
+    }
+
+    /// Was das Gehirn beim letzten Auftrag der Reihe nach getan hat und wie lange jedes Stück dauerte (leert die
+    /// Messung). Leer, wenn nichts gemessen wurde.
+    pub fn spur_nehmen(&self) -> String {
+        let stuecke = std::mem::take(&mut *self.spur.lock().unwrap_or_else(|e| e.into_inner()));
+        spur_satz(&stuecke)
+    }
+
+    /// Ein Auftrag aus dem Live-Gespräch, das selbst Hände hat: Alles wie `ask`, aber das Gehirn fasst den Bildschirm
+    /// nicht an. Braucht der Auftrag den Bildschirm, kommt eine Antwort zurück, die mit „HAENDE:“ beginnt – dann
+    /// macht es das Live-Modell selbst (schneller, und Nova bleibt sichtbar).
+    pub async fn ask_mit_haenden(&self, text: &str, log_user: bool) -> String {
+        self.ask_mit(text, log_user, Speaker::Owner, true).await
+    }
+
     /// Wer spricht, wird erst *nach* dem Warten auf das Gespräch festgelegt: Sonst könnte ein zweiter Gast (oder
     /// ein zweiter mitgehörter Satz), der gerade wartet, nach dem ersten mit vollen Rechten laufen.
     async fn ask_as(&self, text: &str, log_user: bool, who: Speaker) -> String {
+        self.ask_mit(text, log_user, who, false).await
+    }
+
+    async fn ask_mit(&self, text: &str, log_user: bool, who: Speaker, haende: bool) -> String {
         let s = self.settings();
         let mut session = self.session.lock().await;
+        // Erst jetzt setzen (nach dem Warten aufs Gespräch), damit es nur für diesen einen Auftrag gilt
+        self.haende_frei.store(haende && who == Speaker::Owner, Ordering::SeqCst);
+        self.spur.lock().unwrap_or_else(|e| e.into_inner()).clear();
         self.guest.store(who == Speaker::Guest, Ordering::SeqCst);
         self.heard.store(who == Speaker::Heard, Ordering::SeqCst);
         // Handy-Steuerung: Das Handy darf nur abschicken, wenn er es selbst gerade gesagt hat.
@@ -1180,6 +1302,7 @@ impl Brain {
         let reply = self.ask_locked(&s, &mut session, text, log_user).await;
         self.guest.store(false, Ordering::SeqCst);
         self.heard.store(false, Ordering::SeqCst);
+        self.haende_frei.store(false, Ordering::SeqCst);
         reply
     }
 
@@ -1362,12 +1485,19 @@ impl Brain {
     /// Befehle geprüft.
     async fn guarded_call(&self, s: &Settings, name: &str, input: &Value) -> (String, bool) {
         use crate::wache::{self, Stufe};
+        let _messung = self.spur_ab(name);
         if !self.allowed(name) {
             if self.guest.load(Ordering::SeqCst) {
                 wache::wache().melden(Stufe::Info, "gast_blockiert", "fremde Stimme", &format!("Gast wollte {name} benutzen."));
             }
             return ("Nicht erlaubt: Das darf nur er selbst.".to_string(), true);
         }
+        self.bewacht(s, name, input).await
+    }
+
+    /// Der Teil der Wache, der für jeden Aufruf gilt – egal, welche KI das Werkzeug verlangt hat.
+    async fn bewacht(&self, s: &Settings, name: &str, input: &Value) -> (String, bool) {
+        use crate::wache::{self, Stufe};
         let w = wache::wache();
         if wache::HEIKEL.contains(&name) && w.strict() {
             w.melden(Stufe::Info, "werkzeug_blockiert", name, "Heikles Werkzeug blockiert (verdächtiger Text im Gespräch oder Sicherheitssperre).");
@@ -1405,6 +1535,35 @@ impl Brain {
         (out, err)
     }
 
+    /// Die Werkzeuge, die das Live-Modell selbst aufrufen darf, im Format der Gemini-Funktionsdeklarationen.
+    pub fn live_werkzeuge(&self) -> Vec<Value> {
+        self.registry
+            .definitions()
+            .iter()
+            .filter(|t| LIVE_DIREKT.contains(&t["name"].as_str().unwrap_or("")))
+            .map(gemini_deklaration)
+            .collect()
+    }
+
+    /// Das Live-Modell ruft ein Werkzeug direkt auf – ohne dass eine zweite KI den Satz erst nochmal liest. Nur für
+    /// die Werkzeuge in `LIVE_DIREKT`; die Wache gilt genauso wie sonst. `er_sprach`: Er hat eben selbst einen neuen
+    /// Satz gesagt (wie bei `ask`): Eine Sperre durch fremden Text endet damit.
+    pub async fn werkzeug_direkt(&self, name: &str, input: &Value, er_sprach: bool) -> (String, bool) {
+        if !LIVE_DIREKT.contains(&name) {
+            return (format!("„{name}“ gibt es hier nicht direkt. Nimm dafür nova_auftrag."), true);
+        }
+        let s = self.settings();
+        if er_sprach {
+            crate::wache::wache().owner_spoke();
+        }
+        let start = Instant::now();
+        let empty = json!({});
+        let input = if input.is_object() { input } else { &empty };
+        let (out, err) = self.bewacht(&s, name, input).await;
+        log::info!("Werkzeug direkt (Live): {name} {input} – {} ms", start.elapsed().as_millis());
+        (out, err)
+    }
+
     fn tool_list(&self) -> Vec<Value> {
         self.registry
             .definitions()
@@ -1416,7 +1575,7 @@ impl Brain {
     fn request_body(&self, s: &Settings, messages: &[Value], system: &[Value]) -> Value {
         let mut tools = self.tool_list();
         let guest = self.guest_mode();
-        if self.computer.is_some() && s.computer_use && !guest {
+        if self.computer.is_some() && s.computer_use && !guest && !self.haende_frei.load(Ordering::SeqCst) {
             tools.push(computer::toolset_definition());
         }
         let servers: Vec<Value> = s
@@ -1554,7 +1713,9 @@ impl Brain {
             }
             log::info!("{name} über sein Abo");
             self.abo_active.store(true, Ordering::SeqCst);
+            let messung = self.spur_ab(format!("Abo {name}"));
             let r = abo.run(&prompt, owner, self.stop.clone()).await;
+            drop(messung);
             self.abo_active.store(false, Ordering::SeqCst);
             if self.abo_control.swap(false, Ordering::SeqCst) {
                 if let Some(d) = self.computer.clone() {
@@ -1619,6 +1780,7 @@ impl Brain {
             Some(_) if !s.computer_use => (json!("Computer Use ist ausgeschaltet."), true),
             Some(_) if self.stopped() => (json!("Vom Nutzer gestoppt."), true),
             Some(_) if self.guest_mode() => (json!("Nicht erlaubt: Das darf nur er selbst."), true),
+            Some(_) if self.haende_frei.load(Ordering::SeqCst) => (json!(HAENDE_ABO), true),
             Some(_) if crate::wache::wache().strict() => (
                 json!("Von der Wache blockiert: verdächtiger Text von außen im Gespräch oder Sicherheitssperre. Frag Sir."),
                 true,
@@ -1708,12 +1870,14 @@ impl Brain {
             if use_free {
                 let free = self.free.as_ref().expect("free");
                 // Freie KIs dürfen nicht lange warten lassen: nach 15 s übernimmt Claude
+                let messung = self.spur_ab("freie KI");
                 let sent = tokio::time::timeout(
                     FREE_TIMEOUT,
                     free.send_stream(&s.freellm_key, None, &self.free_body(messages, system, crate::tools::ki::model_for(if schnell { "schnell" } else { "" })), &on_text),
                 )
                 .await
                 .unwrap_or_else(|_| Err(ApiError::Connection("zu langsam".into())));
+                drop(messung);
                 match sent {
                     Ok(r) => {
                         let tokens = r["usage"]["input_tokens"].as_u64().unwrap_or(0) + r["usage"]["output_tokens"].as_u64().unwrap_or(0);
@@ -1738,6 +1902,12 @@ impl Brain {
                             })
                             .collect();
                         let handoff = blocks.iter().any(|b| b["name"] == HANDOFF);
+                        // Im Live-Gespräch mit eigenen Händen: Gibt die freie KI eine Kleinigkeit ab, bräuchte sie dafür
+                        // den Bildschirm. Den bedient das Live-Modell selbst – sofort zurück, kein Abo, kein Verschwinden.
+                        if handoff && leicht && self.haende_frei.load(Ordering::SeqCst) {
+                            log::info!("Freie KI gibt ab: Die Hände des Live-Gesprächs übernehmen");
+                            return (HAENDE_ZURUECK.to_string(), false);
+                        }
                         // Kleinigkeiten macht die freie KI selbst: das erste Abgeben geht zurück (schont die Abos und
                         // ist schneller als Claude Code oder Codex zu starten). Gibt sie nochmal ab, braucht sie es wirklich.
                         if handoff && leicht && zurueck.is_none() {
@@ -1804,7 +1974,10 @@ impl Brain {
                 }
             }
             let body = self.request_body(s, messages, system);
-            let response = match self.transport.send_stream(&s.anthropic_api_key, beta, &body, &on_text).await {
+            let messung = self.spur_ab("Claude-API");
+            let gesendet = self.transport.send_stream(&s.anthropic_api_key, beta, &body, &on_text).await;
+            drop(messung);
+            let response = match gesendet {
                 Ok(r) => r,
                 Err(ApiError::Auth) => {
                     return ("Mein API-Schlüssel für Claude funktioniert nicht. Bitte prüf die Einstellungen.".into(), false)
@@ -2147,6 +2320,86 @@ mod tests {
         brain.settings.write().unwrap().abo_reihe = "claude".into();
         let a = Arc::new(FakeAbo { answers: StdMutex::new(abo), prompts: StdMutex::new(vec![]) });
         (brain.with_abo(a.clone()), claude, a)
+    }
+
+    #[tokio::test]
+    async fn live_mit_haenden_nimmt_kein_abo_fuer_den_bildschirm() {
+        let handoff = || Ok(json!({
+            "content": [{"type": "tool_use", "id": "h", "name": HANDOFF, "input": {}}],
+            "stop_reason": "tool_use"
+        }));
+        // Eine Kleinigkeit aus dem Live-Gespräch mit Händen: Gibt die freie KI ab, geht es sofort zurück an die Hände
+        let (brain, claude, abo) = setup_abo(vec![handoff()], vec![Ok("Ich habe geklickt.".into())]);
+        let r = brain.ask_mit_haenden("Klick in Spotify auf das Herz", true).await;
+        assert!(r.starts_with("HAENDE:"), "{r}");
+        assert!(abo.prompts.lock().unwrap().is_empty(), "kein Abo: Nova verschwindet nicht");
+        assert!(claude.calls.lock().unwrap().is_empty(), "keine bezahlte API");
+        assert!(!brain.haende_frei.load(Ordering::SeqCst), "gilt nur für diesen einen Auftrag");
+        // Derselbe Satz ohne Live-Hände: wie bisher (erst nochmal selbst versuchen, dann das Abo)
+        let (brain, _, abo) = setup_abo(vec![handoff(), handoff()], vec![Ok("Ich habe geklickt.".into())]);
+        brain.settings.write().unwrap().vor_claude_fragen = false;
+        assert!(!brain.ask("Klick in Spotify auf das Herz", true).await.starts_with("HAENDE:"));
+        assert_eq!(abo.prompts.lock().unwrap().len(), 1);
+        // Echte Arbeit geht auch aus dem Live-Gespräch an das Abo (das ist kein Fall für Maus und Tastatur)
+        let (brain, _, abo) = setup_abo(vec![handoff()], vec![Ok("Fertig programmiert.".into())]);
+        brain.settings.write().unwrap().vor_claude_fragen = false;
+        assert_eq!(brain.ask_mit_haenden("Bau mir eine neue Fähigkeit", true).await, "Fertig programmiert.");
+        assert_eq!(abo.prompts.lock().unwrap().len(), 1);
+        // Die Zeitmessung nennt der Reihe nach, womit das Gehirn beschäftigt war – und ist danach leer
+        let spur = brain.spur_nehmen();
+        assert!(spur.starts_with("freie KI ") && spur.contains(" · Abo ") && spur.ends_with(" s"), "{spur}");
+        assert_eq!(brain.spur_nehmen(), "");
+        // Will ein Abo trotzdem den Bildschirm: abgelehnt, ohne dass Novas Fenster weggeräumt wird
+        brain.haende_frei.store(true, Ordering::SeqCst);
+        let (inhalt, fehler) = brain.screen_call(&brain.settings(), &json!({"action": "screenshot"})).await;
+        assert!(fehler);
+        assert!(inhalt.to_string().contains("Live-Gespräch") || inhalt.to_string().contains("ausgeschaltet"), "{inhalt}");
+    }
+
+    #[test]
+    fn zeitmessung_als_satz() {
+        assert_eq!(spur_satz(&[("freie KI".into(), 1234), ("wetter".into(), 40), ("Abo Claude".into(), 14050)]), "freie KI 1,2 s · wetter 0,0 s · Abo Claude 14,1 s");
+        assert_eq!(spur_satz(&[]), "");
+    }
+
+    #[test]
+    fn werkzeuge_fuer_das_live_modell() {
+        // Claude-Format → Gemini-Funktionsdeklaration: Typen groß, Pflichtfelder bleiben, leere Eingabe ohne parameters
+        let d = gemini_deklaration(&json!({
+            "name": "kalender_eintragen",
+            "description": "Trägt einen Termin ein.",
+            "input_schema": {"type": "object", "properties": {
+                "titel": {"type": "string", "description": "Worum es geht"},
+                "dauer": {"type": "integer"},
+                "ganztags": {"type": "boolean"},
+                "wer": {"type": "array", "items": {"type": "string"}}
+            }, "required": ["titel"]}
+        }));
+        assert_eq!(d["name"], "kalender_eintragen");
+        assert_eq!(d["parameters"]["type"], "OBJECT");
+        assert_eq!(d["parameters"]["properties"]["titel"]["type"], "STRING");
+        assert_eq!(d["parameters"]["properties"]["dauer"]["type"], "INTEGER");
+        assert_eq!(d["parameters"]["properties"]["ganztags"]["type"], "BOOLEAN");
+        assert_eq!(d["parameters"]["properties"]["wer"]["items"]["type"], "STRING");
+        assert_eq!(d["parameters"]["required"], json!(["titel"]));
+        let leer = gemini_deklaration(&json!({"name": "musik_laeuft", "description": "x", "input_schema": {"type": "object", "properties": {}}}));
+        assert!(leer.get("parameters").is_none(), "Gemini lehnt ein leeres Objekt ab");
+        assert!(LIVE_DIREKT.contains(&"musik_laeuft") && LIVE_DIREKT.contains(&"kalender_eintragen"));
+        assert!(!LIVE_DIREKT.contains(&"computer") && !LIVE_DIREKT.contains(&"skill_erstellen"), "nur Harmloses und Schnelles direkt");
+    }
+
+    #[tokio::test]
+    async fn direktes_werkzeug_nur_von_der_liste_und_mit_wache() {
+        let (brain, _, memory) = setup(vec![], false);
+        // Ein Werkzeug von der Liste läuft sofort, ohne zweites Modell
+        let (r, fehler) = brain.werkzeug_direkt("fakt_merken", &json!({"fakt": "Er mag Pizza", "text": "Er mag Pizza", "inhalt": "Er mag Pizza"}), true).await;
+        assert!(!fehler || r.contains("fehlt"), "{r}");
+        // Alles andere ist gesperrt, egal was das Modell verlangt
+        let (r, fehler) = brain.werkzeug_direkt("skill_erstellen", &json!({}), true).await;
+        assert!(fehler && r.contains("nicht"), "{r}");
+        let (r, fehler) = brain.werkzeug_direkt("computer", &json!({"action": "screenshot"}), true).await;
+        assert!(fehler, "{r}");
+        let _ = memory;
     }
 
     #[tokio::test]
