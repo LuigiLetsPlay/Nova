@@ -179,3 +179,28 @@ Ton zurückhalten 0,4 s). Jetzt rund 0,9 s, der Ton wird sofort abgespielt. Goog
   (womit die zweite KI ihre Zeit verbrachte), „Spotify …“ (gedrückter Knopf oder die gesehenen Abspielknöpfe).
 - Nie geprüft: echtes Windows (Medienanzeige, UI Automation in Spotify und Paint), echtes Gemini Live, echtes
   Spotify. Geprüft: Rust-Tests, Windows-Übersetzung, nachgestellte Oberfläche (Playwright).
+
+## 0.67.12 (PC): nur auf „Hey Nova“, Zweitbildschirm sehen, keine allgemeinen Fragen, Hinweise zum Thema
+
+Sein Wunsch (2.1.2027): Nova redet rein, obwohl er nicht „Hey Nova“ gesagt hat; Nova sieht nur den Hauptbildschirm,
+nicht den Zweitbildschirm (Hochformat, ganz links); keine Fragen wie „Was steht heute noch an?“; stattdessen Hinweise
+zum Thema (z. B. bei Finanzen: fehlt etwas, sieht etwas komisch aus).
+
+- Zuhören (`ui/echtzeit.js`, `liveDarf`): Nach gemeinsamer Arbeit am PC galt 45 s lang jeder Satz auch ohne „Nova“
+  (`zusammen`) – weg. Antwort auf Novas eigene Frage nur noch kurz (bis 8 Wörter) und in den ersten 10 s (vorher 20 s,
+  beliebig lang). Das Ohr bleibt nach einer Antwort nur offen, wenn Nova etwas gefragt hat (nicht mehr nach PC-Arbeit).
+  „Du bist nicht gemeint“ / „ich rede nicht mit dir“ → still, auch mit Namen (`liveNichtGemeint`,
+  `angesprochen::nicht_gemeint`).
+- Bildschirme: Die Bildschirme zählen von links. Bei ihm ist der Zweitbildschirm (Hochformat) Nummer 1 und der
+  Hauptbildschirm Nummer 2 – die Anweisung sagte dem Live-Modell aber „bildschirm=2 für den zweiten Monitor“, also sah
+  es immer den Hauptbildschirm. Jetzt nimmt `pc_schauen` auch Wörter (`zweit`, `haupt`, `hochformat` …,
+  `hand::bildschirm_wunsch`), ein Bildschirm im Hochformat gilt als Zweitbildschirm. Und: Nach `pc_schauen` auf dem
+  Zweitbildschirm sprang der nächste Klick zum Bildschirm mit dem vorderen Fenster zurück (Klick landete auf dem
+  falschen Bildschirm) – eine ausdrückliche Wahl gilt jetzt 90 s ab dem letzten Schritt dort (`bildschirm_gewaehlt`).
+  `bildschirm_ansehen` (Gehirn) nimmt ohne Angabe ALLE Bildschirme (je mit Beschriftung), sonst Wort oder Nummer.
+- Fragen: PERSONA, PROACTIVE, GREETING und Live-Anweisung verbieten allgemeine Fragen; stattdessen konkrete Hinweise
+  zum laufenden Thema oder nichts.
+- Finanzen: `tools::finanzen::auffaelligkeiten` prüft seine echten Buchungen (doppelt eingetragen, was die letzten zwei
+  Monate kam und jetzt fehlt, ungewöhnlich hoch gegenüber den Vormonaten, Datum in der Zukunft, größere Beträge unter
+  „Sonstiges“, Lohn fehlt). Steht unter „Auffällig“ in `finanzen`/`finanz_buchungen`; beim Öffnen des Cockpits sagt
+  Nova den wichtigsten Punkt (`finanz_hinweise`).

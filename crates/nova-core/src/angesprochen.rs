@@ -27,10 +27,24 @@ const GREET: [&str; 9] = ["hey", "hallo", "hi", "ok", "okay", "ja", "also", "jo"
 /// Wörter, mit denen man jemanden direkt anspricht oder um etwas bittet.
 const YOU: [&str; 12] = ["du", "dir", "dich", "dein", "deine", "kannst", "bitte", "mach", "zeig", "sag", "schreib", "spiel"];
 
+/// „Nein Nova, du bist nicht gemeint“, „ich rede nicht mit dir“: Er sagt ausdrücklich, dass Nova still sein soll –
+/// dann zählt auch der Name nicht als Anrede.
+pub fn nicht_gemeint(text: &str) -> bool {
+    let t: String = text.to_lowercase().chars().map(|c| if c.is_alphanumeric() || c == ' ' { c } else { ' ' }).collect();
+    let t = format!(" {} ", t.split_whitespace().collect::<Vec<_>>().join(" "));
+    [
+        " du bist nicht gemeint", " du bist doch nicht gemeint", " du bist gar nicht gemeint", " bist du nicht gemeint",
+        " rede nicht mit dir", " red nicht mit dir", " rede doch nicht mit dir", " spreche nicht mit dir", " sprech nicht mit dir",
+        " dich mein ich nicht", " dich meine ich nicht", " ich mein nicht dich", " ich meine nicht dich", " nova nicht du ",
+    ]
+    .iter()
+    .any(|m| t.contains(m))
+}
+
 /// Schnelle Regel. `followup`: Satz ohne Weckwort direkt nach Novas Antwort.
 pub fn quick(text: &str, wake_word: &str, followup: bool) -> Verdict {
     let words: Vec<String> = text.split_whitespace().map(norm).filter(|w| !w.is_empty()).collect();
-    if words.is_empty() {
+    if words.is_empty() || nicht_gemeint(text) {
         return Verdict::Nein;
     }
     if followup {
@@ -157,6 +171,8 @@ mod tests {
         assert_eq!(quick("Was machst du heute Abend?", "nova", false), Verdict::Nein);
         assert_eq!(quick("Und morgen?", "nova", true), Verdict::Unsicher);
         assert_eq!(quick("", "nova", true), Verdict::Nein);
+        assert_eq!(quick("Nein, Nova, du bist nicht gemeint.", "nova", false), Verdict::Nein);
+        assert_eq!(quick("Nova, ich rede nicht mit dir", "nova", true), Verdict::Nein);
         assert_eq!(parse_answer("JA."), Some(true));
         assert_eq!(parse_answer("Nein"), Some(false));
         assert_eq!(parse_answer("vielleicht"), None);

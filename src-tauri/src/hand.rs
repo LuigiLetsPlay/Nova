@@ -23,6 +23,8 @@ use std::time::{Duration, Instant};
 use tauri::State;
 
 /// Nova hat vor und nach dem Zeichnen ein Foto verglichen: An der Stelle hat sich nichts geändert.
+/// So lange bleibt ein ausdrücklich gewählter Bildschirm (z. B. sein Zweitbildschirm) gewählt, nachdem zuletzt dort gearbeitet wurde.
+const BILDSCHIRM_MERKEN: Duration = Duration::from_secs(90);
 const LEERES_BLATT: &str = "Die Maus ist die Striche gefahren, aber auf dem Bildschirm hat sich dort NICHTS verändert – es ist nichts gezeichnet.     Sag ihm das ehrlich und behaupte nicht, es sei etwas zu sehen. Mögliche Gründe: Die Stelle liegt nicht in der Zeichenfläche,     es ist kein Stift oder Pinsel gewählt, oder das Malprogramm ist nicht vorne. Schau mit pc_schauen genau hin und versuch es anders.";
 
 const GESTOPPT: &str = "Gestoppt: Er hat Esc oder Stopp gedrückt. Fass nichts mehr an, sag ihm in einem kurzen Satz, dass du aufgehört hast, und warte, bis er wieder etwas sagt.";
@@ -58,6 +60,10 @@ pub struct Hand {
     zeiger_nr: AtomicU64,
     /// Gerade läuft ein Schritt (dann kein Zwischenbild)
     arbeitet: AtomicBool,
+    /// Wann das Modell zuletzt ausdrücklich einen Bildschirm gewählt hat (ms seit `start`, 0 = nie). Solange das frisch
+    /// ist, springt Nova nicht von selbst zum Bildschirm mit dem vorderen Fenster zurück – sonst galten Klicks, die das
+    /// Modell im Bild des Zweitbildschirms gezielt hat, plötzlich für den Hauptbildschirm.
+    bildschirm_gewaehlt: AtomicU64,
     /// Fingerabdruck des zuletzt geschickten Bildes: Ein Zwischenbild geht nur raus, wenn sich etwas geändert hat
     letztes_bild: AtomicU64,
     /// Die Bedienelemente, die das Modell zuletzt gezeigt bekam: Ein Klick darauf braucht kein neues Durchsuchen
@@ -117,6 +123,7 @@ impl Hand {
             budget: Mutex::new(Budget::default()),
             zeiger_nr: AtomicU64::new(0),
             arbeitet: AtomicBool::new(false),
+            bildschirm_gewaehlt: AtomicU64::new(0),
             letztes_bild: AtomicU64::new(0),
             gemerkt: Mutex::new(None),
             gedrueckt: Mutex::new(None),
@@ -505,10 +512,24 @@ impl Hand {
         let gesehen = self.control.ausschnitt_jetzt();
         // Erst der richtige Bildschirm, dann die Bildgröße dazu: Darauf beziehen sich die Klick-Koordinaten
         let vorher = self.control.monitor.load(Ordering::SeqCst);
+        let gewaehlt = self.bildschirm_gewaehlt.load(Ordering::SeqCst);
+        let frisch = gewaehlt > 0 && self.jetzt().saturating_sub(gewaehlt) < BILDSCHIRM_MERKEN.as_millis() as u64;
         if name == "pc_schauen" {
-            self.bildschirm(args.get("bildschirm").and_then(Value::as_u64).map(|n| n as usize).filter(|n| (1..=8).contains(n)));
-        } else if !self.sitzung.load(Ordering::SeqCst) {
+            // Zahl (1 = ganz links) oder Wort („zweit“, „haupt“, „hochformat“): Sein Zweitbildschirm ist oft nicht Nummer 2
+            match hand::bildschirm_wunsch(args, &desktop::schirme()) {
+                Some(nr) => {
+                    self.bildschirm(Some(nr));
+                    self.bildschirm_gewaehlt.store(self.jetzt().max(1), Ordering::SeqCst);
+                }
+                None if !frisch => self.bildschirm(None),
+                None => {}
+            }
+        } else if !self.sitzung.load(Ordering::SeqCst) && !frisch {
             self.bildschirm(None);
+        }
+        if frisch && name != "pc_schauen" {
+            // Er arbeitet weiter auf dem gewählten Bildschirm: die Wahl bleibt frisch
+            self.bildschirm_gewaehlt.store(self.jetzt().max(1), Ordering::SeqCst);
         }
         let bildschirm_gewechselt = vorher != self.control.monitor.load(Ordering::SeqCst);
         let (b, h) = self.bild_groesse();
@@ -569,6 +590,7 @@ impl Hand {
                 let (satz, nr) = desktop::fenster_tun(fenster, aktion, bildschirm, bereich, self.control.nova_window())?;
                 if nr >= 1 && *aktion != "minimieren" && !aktion.starts_with("schliessen") {
                     self.control.monitor.store(nr, Ordering::SeqCst);
+                    self.bildschirm_gewaehlt.store(self.jetzt().max(1), Ordering::SeqCst);
                 }
                 std::thread::sleep(Duration::from_millis(150));
                 satz

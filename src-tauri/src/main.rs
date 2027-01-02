@@ -1150,7 +1150,7 @@ fn main() {
             // Dateien: ansehen, finden, in den Papierkorb (nie endgültig)
             registry.register(Arc::new(nova_core::tools::dateien::DateienPlugin { papierkorb: Arc::new(laufwerk::in_den_papierkorb) }))?;
             // Welt: Wege, Wetter überall, Flugzeuge, Raketen und der Blick auf den Bildschirm
-            registry.register(Arc::new(nova_core::tools::welt::WeltPlugin { settings: settings.clone(), bildschirm: Arc::new(computer::bildschirm_jpeg) }))?;
+            registry.register(Arc::new(nova_core::tools::welt::WeltPlugin { settings: settings.clone(), bildschirm: Arc::new(computer::bildschirme_fuer_ki) }))?;
             // Finanzen: Nova liest und schreibt denselben Speicher wie das Cockpit-Fenster
             registry.register(Arc::new(nova_core::tools::finanzen::FinanzenPlugin {
                 dir: data_dir.clone(),
@@ -1396,6 +1396,7 @@ fn main() {
             finanz::cockpit_bild,
             finanz::cockpit_ki,
             finanz::cockpit_oeffnen,
+            finanz::finanz_hinweise,
             finanz::bruecke_einrichten,
             finanz::brille_zugang,
             finanz::brille_web_link,

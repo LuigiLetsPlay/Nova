@@ -69,6 +69,14 @@ pub fn cockpit_oeffnen(app: tauri::AppHandle) -> Result<(), String> {
         .map_err(|e| e.to_string())
 }
 
+/// Was in seinen Finanzen diesen Monat fehlt oder komisch aussieht (geprüft, nicht geschätzt). Leer = alles unauffällig.
+#[tauri::command]
+pub fn finanz_hinweise(state: State<'_, AppState>) -> Result<Vec<String>, String> {
+    let stand = cockpit::lesen(&state.data_dir)?;
+    let jetzt = chrono::Local::now();
+    Ok(nova_core::tools::finanzen::auffaelligkeiten(&stand, &jetzt.format("%Y-%m").to_string(), &jetzt.format("%Y-%m-%d").to_string()))
+}
+
 /// Die frühere Brücke zum Claude-Cockpit braucht es nicht mehr.
 #[tauri::command]
 pub fn bruecke_einrichten() -> Result<String, String> {
