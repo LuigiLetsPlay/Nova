@@ -43,3 +43,25 @@ console.log("Brille rechnet wie der PC: ok");
   if (!/Gefragt war: Morgen/.test(s) || !/Morgen: Regen, 0 bis 5 Grad, Regen 80 %/.test(s) || /null/.test(s)) throw new Error("Wetter-Satz: " + s);
   console.log("ok: Wetter");
 }
+
+// Wetterwunsch ohne Modell erkennen, auch diktiert
+{
+  const { wetterWunsch, kurzSatz } = await import("./wetter.js");
+  const sa = new Date(2027, 0, 2, 10);
+  const w = (t) => { const x = wetterWunsch(t, sa); return x && `${x.ort}|${x.tag}`; };
+  const faelle = { "Wie ist das Wetter?": "|0", "Hey Nova, wie wird das Wetter morgen": "|1", "Wetter": "|0", "Wie wird das Wetter übermorgen in Rom?": "Rom|2", "Regnet es morgen in New York": "New York|1",
+    "Wetter in Rom Morgen": "Rom|1", "Wie wird das Wetter am Montag?": "|2", "Brauche ich einen Regenschirm?": "|0", "Wie warm ist es in Tokio?": "Tokio|0", "Guten Morgen, wie ist das Wetter": "|0",
+    "Zeig mir die Wetterkarte für Bozen": "Bozen|0", "Wie wird das Wetter am Freitag?": null, "Merk dir, dass ich Regen mag": null, "Wie spät ist es?": null, "Schreib Max, dass es regnet": null, "Wer hat mir geschrieben?": null };
+  for (const [t, soll] of Object.entries(faelle)) assert.equal(w(t), soll, t);
+  const k = kurzSatz({ ort: "Bozen", zeit: 0, jetzt: { code: 0, grad: 4 }, tage: [{ name: "Heute", code: 0, hoch: 8, tief: -3, regen: 0 }, { name: "Morgen", code: 61, hoch: 5, tief: 0, regen: 80 }] }, 1);
+  assert.equal(k, "Morgen in Bozen: Regen, 0 bis 5 Grad, Regenrisiko 80 Prozent.");
+}
+// Google lehnt leere „parameters“ ab: Kein Werkzeug darf so etwas enthalten
+{
+  const { werkzeugListe } = await import("./direkt.js");
+  const l = werkzeugListe({ werkzeuge: [{ name: "liste_anzeigen", description: "x", input_schema: { type: "object", properties: {} } }, { name: "kalender_eintragen", description: "x", input_schema: { type: "object", properties: { titel: { type: "string" }, extra: { type: "object", properties: {} } } } }] });
+  const leer = (s) => !!s && typeof s === "object" && ((s.type === "OBJECT" && !Object.keys(s.properties || {}).length) || Object.values(s).some(leer));
+  assert.ok(l.length >= 10 && !leer(l), JSON.stringify(l.filter(leer)));
+  assert.ok(l.find((f) => f.name === "kamera_foto") && !l.find((f) => f.name === "kamera_foto").parameters);
+  console.log("ok: Werkzeuge und Wetterwunsch");
+}

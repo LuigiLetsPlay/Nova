@@ -15,18 +15,24 @@ const NEU = "gemini-4-live", ALT = "gemini-3.1-flash-live-preview", MITTE = "gem
 const VERSUCHE = [
   { model: NEU, suche: true, manuell: true },
   { model: NEU, suche: false, manuell: true },
+  // Stört Google etwas an den Werkzeugen: mit wenigen, dann ganz ohne (schnell reden geht auch so)
+  { model: NEU, suche: false, manuell: true, leicht: true },
+  { model: NEU, suche: false, manuell: true, nackt: true },
   { model: ALT, suche: true, manuell: true },
   { model: ALT, suche: false, manuell: true },
   { model: MITTE, suche: true, manuell: true },
   { model: MITTE, suche: false, manuell: true },
+  { model: MITTE, suche: false, manuell: true, nackt: true },
   { model: NEU, suche: false },
   { model: ALT, suche: false },
   { model: MITTE, suche: false },
   { model: "gemini-2.5-flash-native-audio-preview-12-2025", suche: false },
 ];
-const MERK = "nova-direkt-versuch";
+const MERK = "nova-direkt-versuch2";
 // „Nova“, auch wie Googles Abschrift es manchmal schreibt (dieselbe Liste wie am PC)
-const NOVA_RX = /(^|[^a-zäöüß])(no[vw]a[hs]?|noah|nuova|nueva|(hey|he|ei|ai|hi|hei|ey|ge|je|che|e)no[vwb]a)([^a-zäöüß]|$)/i;
+// „Hey Meta, frag Nova …“ gilt Meta AI. Die ruft Nova dann selbst (siehe META_WERKZEUGE in nova.js).
+export const META_RX = /^\W*(hey|hei|hi|he|ey|ok|okay)\W+(met+a|mehta)([^a-zäöüß]|$)/i;
+export const NOVA_RX = /(^|[^a-zäöüß])(no[vw]a[hs]?|noah|nuova|nueva|(hey|he|ei|ai|hi|hei|ey|ge|je|che|e)no[vwb]a)([^a-zäöüß]|$)/i;
 const STILL_RX = /^\W*still\b/i;
 // Nur der Name, noch keine Frage („Hey Nova“)
 const NUR_NAME_RX = /^\W*(hey|he|hi|ok|okay|ey|hallo)?\W*(no[vw]a[hs]?|noah)\W*$/i;
@@ -48,6 +54,8 @@ function handyWerkzeuge(liste, schonDa) {
     if (Array.isArray(s.enum)) o.enum = s.enum.map(String).slice(0, 20);
     if (s.items) o.items = typ(s.items, tiefe + 1);
     if (s.properties) o.properties = Object.fromEntries(Object.entries(s.properties).map(([k, v]) => [k, typ(v, tiefe + 1)]));
+    // Ein Objekt ohne Felder lehnt Google ab
+    if (o.type === "OBJECT" && !Object.keys(o.properties || {}).length && tiefe) return { type: "STRING", ...(o.description ? { description: o.description } : {}) };
     if (Array.isArray(s.required) && s.required.length) o.required = s.required;
     return o;
   };
@@ -55,13 +63,35 @@ function handyWerkzeuge(liste, schonDa) {
     .map((w) => ({ name: w.name, description: String(w.description || "").slice(0, 400), parameters: typ(w.input_schema) }));
 }
 
-const pcm16 = (f) => {
+/** Alle Werkzeuge in Googles Schreibweise. Ohne Angaben fehlt „parameters“ ganz: Ein leeres lehnt Google ab. */
+export function werkzeugListe(paket) {
+  const l = [
+    { name: "nova_auftrag", description: "Lässt Nova auf seinem Handy etwas tun oder nachschauen (Musik, Kalender, Listen, Notizen, Gedächtnis, Wecker, Timer, Apps), mit am_pc auf seinem PC. Gibt das Ergebnis als Text zurück.",
+      parameters: { type: "OBJECT", properties: { auftrag: { type: "STRING", description: "Sein Wunsch als ganzer Satz, z. B. „mach Spotify an“" },
+        am_pc: { type: "BOOLEAN", description: "true nur, wenn es an seinem PC passieren muss (PC-Programme, Dateien am PC)" } }, required: ["auftrag"] } },
+    { name: "nachrichten_zeigen", description: "Öffnet seine Nachrichten im Display (WhatsApp, Discord, Telegram, Instagram, SMS). Gibt dir nur zurück, wer geschrieben hat, nicht was.",
+      parameters: { type: "OBJECT", properties: { app: { type: "STRING", description: "z. B. WhatsApp oder Discord; weglassen = alle" }, von: { type: "STRING", description: "Person oder Gruppe; weglassen = alle" } } } },
+    { name: "nachrichten_vorlesen", description: "Gibt dir den Inhalt seiner neuen Nachrichten, damit du sie vorliest oder zusammenfasst. Nur, wenn er hören will, was drinsteht.",
+      parameters: { type: "OBJECT", properties: { app: { type: "STRING" }, von: { type: "STRING" } } } },
+    { name: "nachricht_antworten", description: "Bereitet eine Antwort auf eine Nachricht vor und zeigt sie ihm zum Bestätigen. Verschickt noch nichts.",
+      parameters: { type: "OBJECT", properties: { an: { type: "STRING", description: "Person oder Gruppe, die geschrieben hat" }, text: { type: "STRING", description: "Die Antwort, so wie er sie haben will" }, app: { type: "STRING" } }, required: ["an", "text"] } },
+    { name: "antwort_senden", description: "Verschickt die vorbereitete Antwort. Nur direkt nachdem er Ja gesagt hat.", parameters: { type: "OBJECT", properties: {} } },
+    { name: "wetter_zeigen", description: "Zeigt ihm das Wetter als Karte im Display und gibt dir die genauen Werte zurück. Nimm das bei JEDER Frage nach Wetter, Temperatur, Regen oder Schnee.",
+      parameters: { type: "OBJECT", properties: { ort: { type: "STRING", description: "Ort; weglassen, wenn er keinen nennt (dann Bozen)" }, tag: { type: "NUMBER", description: "0 = heute, 1 = morgen, 2 = übermorgen, bis 5" } } } },
+    { name: "tempo_zeigen", description: "Zeigt, wie lange deine letzten Antworten gedauert haben und woran es lag. Nur wenn er fragt, wie schnell oder warum du langsam bist.", parameters: { type: "OBJECT", properties: {} } },
+    { name: "kamera_foto", description: "Macht ein Foto mit der Kamera der Brille, damit du siehst, was er gerade vor sich hat.", parameters: { type: "OBJECT", properties: {} } },
+  ];
+  l.push(...handyWerkzeuge(paket?.werkzeuge, l.map((f) => f.name)));
+  return l.map(({ parameters, ...f }) => (Object.keys(parameters?.properties || {}).length ? { ...f, parameters } : f));
+}
+
+export const pcm16 = (f) => {
   const o = new Int16Array(f.length);
   for (let i = 0; i < f.length; i++) { const v = Math.max(-1, Math.min(1, f[i])); o[i] = v < 0 ? v * 0x8000 : v * 0x7fff; }
   return new Uint8Array(o.buffer);
 };
 
-function anweisung(p, pcDa, handyDa) {
+export function anweisung(p, pcDa, handyDa) {
   const jetzt = new Date().toLocaleString("de-DE", { weekday: "long", day: "numeric", month: "long", year: "numeric", hour: "2-digit", minute: "2-digit" });
   const termine = (p.termine || []).filter(Boolean).slice(0, 20);
   const fakten = (p.fakten || []).filter(Boolean).slice(-60);
@@ -146,6 +176,9 @@ export class Direkt {
 
   get an() { return !!this.paket && !this.kaputt; }
 
+  /** Steht die Leitung zu Google, oder kommt sie voraussichtlich gleich? Nach zwei vergeblichen Versuchen nicht mehr. */
+  get geht() { return this.an && (this.bereit || (this.vergeblich || 0) < 2); }
+
   /** Er hat gerade eine Pause gemacht, Nova hat noch nichts gesagt: Redet er jetzt weiter, gehört es noch zum selben Satz. */
   get kannWeiter() {
     const z = this.zug;
@@ -164,30 +197,16 @@ export class Direkt {
     this.ws = ws;
     this.bereit = false;
     const dekoder = new TextDecoder();
+    // Manche Netze lassen die Verbindung einfach hängen: dann nicht ewig warten
+    const haengt = setTimeout(() => { if (this.ws === ws && !fertig) { try { ws.close(); } catch {} } }, 7000);
     ws.onopen = () => {
       const gen = { responseModalities: ["AUDIO"], speechConfig: { voiceConfig: { prebuiltVoiceConfig: { voiceName: this.paket.stimme || "Charon" } }, ...(this.ohneSprache ? {} : { languageCode: "de-DE" }) } };
-      const tools = [{ functionDeclarations: [
-        { name: "nova_auftrag", description: "Lässt Nova auf seinem Handy etwas tun oder nachschauen (Musik, Kalender, Listen, Notizen, Gedächtnis, Wecker, Timer, Apps), mit am_pc auf seinem PC. Gibt das Ergebnis als Text zurück.",
-          parameters: { type: "OBJECT", properties: { auftrag: { type: "STRING", description: "Sein Wunsch als ganzer Satz, z. B. „mach Spotify an“" },
-            am_pc: { type: "BOOLEAN", description: "true nur, wenn es an seinem PC passieren muss (PC-Programme, Dateien am PC)" } }, required: ["auftrag"] } },
-        { name: "nachrichten_zeigen", description: "Öffnet seine Nachrichten im Display (WhatsApp, Discord, Telegram, Instagram, SMS). Gibt dir nur zurück, wer geschrieben hat, nicht was.",
-          parameters: { type: "OBJECT", properties: { app: { type: "STRING", description: "z. B. WhatsApp oder Discord; weglassen = alle" }, von: { type: "STRING", description: "Person oder Gruppe; weglassen = alle" } } } },
-        { name: "nachrichten_vorlesen", description: "Gibt dir den Inhalt seiner neuen Nachrichten, damit du sie vorliest oder zusammenfasst. Nur, wenn er hören will, was drinsteht.",
-          parameters: { type: "OBJECT", properties: { app: { type: "STRING" }, von: { type: "STRING" } } } },
-        { name: "nachricht_antworten", description: "Bereitet eine Antwort auf eine Nachricht vor und zeigt sie ihm zum Bestätigen. Verschickt noch nichts.",
-          parameters: { type: "OBJECT", properties: { an: { type: "STRING", description: "Person oder Gruppe, die geschrieben hat" }, text: { type: "STRING", description: "Die Antwort, so wie er sie haben will" }, app: { type: "STRING" } }, required: ["an", "text"] } },
-        { name: "antwort_senden", description: "Verschickt die vorbereitete Antwort. Nur direkt nachdem er Ja gesagt hat.", parameters: { type: "OBJECT", properties: {} } },
-        { name: "wetter_zeigen", description: "Zeigt ihm das Wetter als Karte im Display und gibt dir die genauen Werte zurück. Nimm das bei JEDER Frage nach Wetter, Temperatur, Regen oder Schnee.",
-          parameters: { type: "OBJECT", properties: { ort: { type: "STRING", description: "Ort; weglassen, wenn er keinen nennt (dann Bozen)" }, tag: { type: "NUMBER", description: "0 = heute, 1 = morgen, 2 = übermorgen, bis 5" } } } },
-        { name: "tempo_zeigen", description: "Zeigt, wie lange deine letzten Antworten gedauert haben und woran es lag. Nur wenn er fragt, wie schnell oder warum du langsam bist.", parameters: { type: "OBJECT", properties: {} } },
-        { name: "kamera_foto", description: "Macht ein Foto mit der Kamera der Brille, damit du siehst, was er gerade vor sich hat.", parameters: { type: "OBJECT", properties: {} } },
-      ] }];
-      tools[0].functionDeclarations.push(...handyWerkzeuge(this.paket.werkzeuge, tools[0].functionDeclarations.map((f) => f.name)));
+      const tools = v.nackt ? [] : [{ functionDeclarations: werkzeugListe(v.leicht ? { ...this.paket, werkzeuge: [] } : this.paket) }];
       if (v.suche) tools.push({ googleSearch: {} });
       ws.send(JSON.stringify({ setup: {
         model: `models/${v.model}`, generationConfig: gen,
         systemInstruction: { parts: [{ text: anweisung(this.paket, this.pcDa(), this.handyDa()) }] },
-        tools,
+        ...(tools.length ? { tools } : {}),
         ...(v.manuell ? { realtimeInputConfig: { automaticActivityDetection: { disabled: true } } } : {}),
         inputAudioTranscription: {}, outputAudioTranscription: {}, contextWindowCompression: { slidingWindow: {} },
         sessionResumption: this.handle ? { handle: this.handle } : {},
@@ -202,8 +221,11 @@ export class Direkt {
         this.bereit = true;
         this.modell = v.model;
         this.fehlversuche = 0;
+        this.vergeblich = 0;
+        this.letzterGrund = "";
+        clearTimeout(haengt);
         try { localStorage.setItem(MERK, `${this.versuch}:${Date.now()}`); } catch {}
-        this.onSpur(`Google verbunden (${v.model}${v.manuell ? ", manuell" : ""}${v.suche ? ", Suche" : ""})`);
+        this.onSpur(`Google verbunden (${v.model}${v.manuell ? ", manuell" : ""}${v.suche ? ", Suche" : ""}${v.leicht ? ", wenige Werkzeuge" : v.nackt ? ", ohne Werkzeuge" : ""})`);
         this.onStand(true);
         for (const s of this.warten.splice(0)) { const t = this.#marke(s); if (t) ws.send(t); }
         return;
@@ -215,6 +237,7 @@ export class Direkt {
       if (m.serverContent) this.#inhalt(m.serverContent);
     };
     ws.onclose = (e) => {
+      clearTimeout(haengt);
       if (this.ws !== ws) return;
       this.ws = null;
       this.bereit = false;
@@ -222,6 +245,7 @@ export class Direkt {
       clearTimeout(this.nachlaufTimer);
       this.onStand(false);
       const grund = String(e.reason || "");
+      if (!fertig) this.letzterGrund = `${e.code}${grund ? " " + grund.slice(0, 120) : ""}`;
       this.onSpur(`Google getrennt (${e.code}${grund ? " " + grund.slice(0, 80) : ""})`);
       if (!fertig) {
         // Stört nur die Sprach-Angabe: dieselbe Einrichtung ohne sie (Deutsch steht ohnehin in der Anweisung)
@@ -234,6 +258,7 @@ export class Direkt {
           this.versuch = 0;
           return this.#aufgeben(`Google hat keine Einrichtung angenommen${grund ? ` (${grund.slice(0, 100)})` : ""}.`);
         }
+        this.vergeblich = (this.vergeblich || 0) + 1;
         this.fehlversuche = (this.fehlversuche || 0) + 1;
         if (this.fehlversuche >= 3 && (this.zug || this.warten.length)) { this.fehlversuche = 0; return this.#zugFehler("Google ist gerade nicht erreichbar."); }
       }
@@ -564,7 +589,8 @@ export class Direkt {
     const z = this.zug;
     if (z && sc.inputTranscription?.text && !z.text) {
       z.gehoert += sc.inputTranscription.text;
-      if (!z.darf && NOVA_RX.test(z.gehoert)) z.darf = true;
+      if (META_RX.test(z.gehoert)) { z.darf = false; z.verworfen = true; z.puffer = []; this.#stumm(); }
+      else if (!z.darf && NOVA_RX.test(z.gehoert)) z.darf = true;
       if (!z.verworfen) this.onGehoert(z.gehoert.trim(), z.darf, z.fertig);
     }
     if (this.nachlauf) {
@@ -614,6 +640,9 @@ export class Direkt {
     if (this.zug !== z) return;
     // Die Antwort ist schon ganz da, aber er redet vielleicht gerade weiter
     z.wartetNoch = z.darf && !z.frei && !z.verworfen && (this.#unklar() || (NUR_NAME_RX.test(z.gehoert) && !z.text && Date.now() < (z.endeAm || 0) + 900));
+    // Die Antwort ist fertig, aber die Abschrift seiner Worte fehlt noch: kurz warten, sonst ginge sie verloren
+    z.zuEndeAm = z.zuEndeAm || Date.now();
+    if (!z.darf && !z.verworfen && !z.text && !z.gehoert.trim() && Date.now() < z.zuEndeAm + 800) z.wartetNoch = true;
     if (z.wartetNoch) { setTimeout(() => this.#fertig(z), 50); return; }
     // Ohne Abschrift der Antwort (kam nicht oder zu spät): jetzt freigeben, wenn er Nova gemeint hat
     if (z.darf && !z.frei && !z.verworfen && z.puffer.length && !STILL_RX.test(z.sagt.trim())) this.#freigeben();

@@ -19,6 +19,7 @@ pub mod hearing;
 pub mod link;
 pub mod medien;
 pub mod memory;
+pub mod nachpruefen;
 pub mod nutzung;
 pub mod programme;
 pub mod relay;

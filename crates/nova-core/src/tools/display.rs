@@ -58,6 +58,71 @@ pub enum BoardEvent {
 
 pub type Emit = Arc<dyn Fn(BoardEvent) + Send + Sync>;
 
+// ---------------------------------------------------------------------------------------------------------------
+// Quittung: Die Oberfläche meldet zurück, ob die Karte wirklich auf dem Bildschirm ist. Erst dann sagt Nova „da“.
+// ---------------------------------------------------------------------------------------------------------------
+
+use std::collections::HashMap;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Condvar, Mutex};
+
+static QUITTUNGEN: Mutex<Option<HashMap<String, Result<(), String>>>> = Mutex::new(None);
+static NEU: Condvar = Condvar::new();
+/// Erst wenn die Oberfläche einmal quittiert hat, wird gewartet (Tests und das Handy haben keine).
+static OBERFLAECHE: AtomicBool = AtomicBool::new(false);
+
+/// Die Oberfläche meldet: Karte `id` ist zu sehen (`fehler` = None) oder ging nicht. Leere id = „ich bin bereit“.
+pub fn quittieren(id: &str, fehler: Option<String>) {
+    OBERFLAECHE.store(true, Ordering::SeqCst);
+    if id.is_empty() {
+        return;
+    }
+    let mut q = QUITTUNGEN.lock().unwrap_or_else(|e| e.into_inner());
+    let m = q.get_or_insert_with(HashMap::new);
+    if m.len() > 50 {
+        m.clear();
+    }
+    m.insert(id.to_string(), fehler.map_or(Ok(()), Err));
+    NEU.notify_all();
+}
+
+fn vergessen(id: &str) {
+    if let Some(m) = QUITTUNGEN.lock().unwrap_or_else(|e| e.into_inner()).as_mut() {
+        m.remove(id);
+    }
+}
+
+/// Wartet höchstens `ms` auf die Quittung. None = keine Oberfläche oder keine Antwort.
+fn warte(id: &str, ms: u64) -> Option<Result<(), String>> {
+    if !OBERFLAECHE.load(Ordering::SeqCst) {
+        return None;
+    }
+    let bis = std::time::Instant::now() + std::time::Duration::from_millis(ms);
+    let mut q = QUITTUNGEN.lock().unwrap_or_else(|e| e.into_inner());
+    loop {
+        if let Some(r) = q.as_mut().and_then(|m| m.remove(id)) {
+            return Some(r);
+        }
+        let jetzt = std::time::Instant::now();
+        if jetzt >= bis {
+            return None;
+        }
+        q = NEU.wait_timeout(q, bis - jetzt).unwrap_or_else(|e| e.into_inner()).0;
+    }
+}
+
+/// Das Urteil nach dem Zeigen/Wegnehmen.
+fn urteil(id: &str, was: &str) -> Result<String, ToolError> {
+    match warte(id, 2500) {
+        Some(Ok(())) => Ok(format!("GEPRÜFT: {was} ist jetzt auf dem Bildschirm zu sehen (id {id}).")),
+        Some(Err(e)) => Err(ToolError::new(format!("NICHT GESCHAFFT: {was} ging auf dem Bildschirm nicht ({e}). Sag ihm das ehrlich."))),
+        None if OBERFLAECHE.load(Ordering::SeqCst) => Ok(format!(
+            "NICHT GEPRÜFT: {was} ist an die Oberfläche geschickt, aber sie hat nicht bestätigt, dass es zu sehen ist (id {id})."
+        )),
+        None => Ok(format!("Karte angezeigt (id {id}).")),
+    }
+}
+
 pub struct DisplayPlugin {
     pub emit: Emit,
 }
@@ -193,15 +258,31 @@ impl Plugin for DisplayPlugin {
                         .unwrap_or_default(),
                     daten,
                 };
+                vergessen(&id);
                 (self.emit)(BoardEvent::Show(card));
-                Ok(format!("Karte angezeigt (id {id})."))
+                urteil(&id, "Die Karte")
             }
             "karte_entfernen" => {
-                match arg_str(args, "id") {
-                    Some(id) => (self.emit)(BoardEvent::Remove { id: slug(id) }),
-                    None => (self.emit)(BoardEvent::Clear),
+                let q = match arg_str(args, "id") {
+                    Some(id) => {
+                        let id = slug(id);
+                        let q = format!("weg:{id}");
+                        vergessen(&q);
+                        (self.emit)(BoardEvent::Remove { id });
+                        q
+                    }
+                    None => {
+                        vergessen("weg:");
+                        (self.emit)(BoardEvent::Clear);
+                        "weg:".to_string()
+                    }
+                };
+                match warte(&q, 1500) {
+                    Some(Ok(())) => Ok("GEPRÜFT: ist vom Bildschirm weg.".into()),
+                    Some(Err(e)) => Err(ToolError::new(format!("NICHT GESCHAFFT: Wegnehmen ging nicht ({e})."))),
+                    None if OBERFLAECHE.load(Ordering::SeqCst) => Ok("NICHT GEPRÜFT: Wegnehmen geschickt, die Oberfläche hat es nicht bestätigt.".into()),
+                    None => Ok("Erledigt.".into()),
                 }
-                Ok("Erledigt.".into())
             }
             _ => Err(ToolError::new(format!("Unbekannt: {tool}"))),
         }

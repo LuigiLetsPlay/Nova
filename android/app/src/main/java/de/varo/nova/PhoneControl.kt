@@ -155,7 +155,7 @@ object PhoneControl {
                 }.onFailure { return "Instagram ließ sich nicht öffnen." }
                 delay(2500)
                 val hand = Hand.instance ?: return noHand()
-                hand.type(null, text).let { if (!it.startsWith("Eingetippt")) return "Der Instagram-Chat ist offen, aber $it Navigier selbst mit bildschirm_lesen." }
+                hand.type(null, text).let { if (!it.startsWith("GEPRÜFT")) return "Der Instagram-Chat ist offen, aber $it Navigier selbst mit bildschirm_lesen." }
                 delay(400)
                 val send = hand.waitFor("Senden", 2500) ?: hand.waitFor("Send", 800)
                     ?: return "Text steht im Instagram-Chat, aber ich finde den Senden-Knopf nicht. Lies den Bildschirm und tippe ihn an."
@@ -220,7 +220,7 @@ object PhoneControl {
         ) { a ->
             val h = Hand.instance ?: return@Tool noHand()
             var r = h.type(a.optString("element").ifBlank { null }, a.optString("text"))
-            if (a.optBoolean("abschicken") && r.startsWith("Eingetippt")) {
+            if (a.optBoolean("abschicken") && r.startsWith("GEPRÜFT")) {
                 // Enter in einer Suche ist harmlos; in einem Chat wäre es Senden -> nur mit Freigabe
                 val pkg = h.currentPackage
                 val chatApp = Messages.APPS.containsKey(pkg)

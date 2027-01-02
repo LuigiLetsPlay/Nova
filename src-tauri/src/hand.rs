@@ -51,6 +51,26 @@ fn fingerabdruck(b64: &str) -> u64 {
     }
     h
 }
+/// Genauer Fingerabdruck über alle Bytes: gleich = das Bild ist Pixel für Pixel dasselbe.
+fn genau(b64: &str) -> u64 {
+    use std::hash::{Hash, Hasher};
+    if b64.is_empty() {
+        return 0;
+    }
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    b64.hash(&mut h);
+    h.finish()
+}
+
+/// Hat die Aktion etwas am Bildschirm verändern sollen (Klick, Tippen, Taste, Element drücken, Folge)?
+fn soll_sichtbar_wirken(s: &Schritt) -> bool {
+    match s {
+        Schritt::Treiber { aktion, .. } => matches!(*aktion, "left_click" | "right_click" | "double_click" | "triple_click" | "middle_click" | "type" | "key" | "left_click_drag"),
+        Schritt::Element { .. } | Schritt::Folge(_) => true,
+        _ => false,
+    }
+}
+
 pub struct Hand {
     pub control: Arc<Control>,
     start: Instant,
@@ -73,6 +93,8 @@ pub struct Hand {
     bildschirm_gewaehlt: AtomicU64,
     /// Fingerabdruck des zuletzt geschickten Bildes: Ein Zwischenbild geht nur raus, wenn sich etwas geändert hat
     letztes_bild: AtomicU64,
+    /// Genauer Fingerabdruck (alle Bytes) des Bildes, das das Modell zuletzt bekam: für „hat sich gar nichts getan?“
+    letztes_genau: AtomicU64,
     /// Die Bedienelemente, die das Modell zuletzt gezeigt bekam: Ein Klick darauf braucht kein neues Durchsuchen
     gemerkt: Mutex<Option<Gemerkt>>,
     /// Die Beschriftung des Elements, das dieser Schritt gedrückt hat (für „gelernte Wege“: Namen statt Koordinaten)
@@ -132,6 +154,7 @@ impl Hand {
             arbeitet: AtomicBool::new(false),
             bildschirm_gewaehlt: AtomicU64::new(0),
             letztes_bild: AtomicU64::new(0),
+            letztes_genau: AtomicU64::new(0),
             gemerkt: Mutex::new(None),
             gedrueckt: Mutex::new(None),
         })
@@ -426,6 +449,7 @@ impl Hand {
         let r = self.schritt_innen(name, args, apps, geheim);
         if let Ok(v) = &r {
             self.letztes_bild.store(fingerabdruck(v["bild"].as_str().unwrap_or("")), Ordering::SeqCst);
+            self.letztes_genau.store(genau(v["bild"].as_str().unwrap_or("")), Ordering::SeqCst);
         }
         self.arbeitet.store(false, Ordering::SeqCst);
         r
@@ -442,6 +466,7 @@ impl Hand {
         if self.arbeitet.load(Ordering::SeqCst) || self.letztes_bild.swap(f, Ordering::SeqCst) == f {
             return String::new();
         }
+        self.letztes_genau.store(genau(&data_b64), Ordering::SeqCst);
         data_b64
     }
 
@@ -751,6 +776,18 @@ impl Hand {
             _ => {}
         }
         let ergebnis = if schirme.len() > 1 && !matches!(schritt, Schritt::Schauen { .. }) { format!("{ergebnis} (Das ist auf Bildschirm {hier}.)") } else { ergebnis };
+        // Nachprüfen: Ist das neue Bild Pixel für Pixel dasselbe wie das, das das Modell vorher sah? Dann hat die Aktion
+        // sichtbar nichts bewirkt – das soll es wissen, bevor es „erledigt“ sagt.
+        let vorher = self.letztes_genau.load(Ordering::SeqCst);
+        let ergebnis = if soll_sichtbar_wirken(&schritt) && vorher != 0 && !bild.is_empty() && genau(&bild) == vorher && !nova_core::nachpruefen::hat_urteil(&ergebnis) {
+            crate::schnell::protokoll("info", &format!("Nachprüfung: {name} hat am Bildschirm nichts verändert"));
+            format!(
+                "NICHT GESCHAFFT (nachgesehen): Das Bild ist Pixel für Pixel genau wie vorher – das hat sichtbar nichts bewirkt. \
+                 Sag nicht „erledigt“: nimm einen anderen Weg (pc_element mit Namen, andere Stelle) oder sag ehrlich, dass es nicht geht. ({ergebnis})"
+            )
+        } else {
+            ergebnis
+        };
         Ok(json!({
             "text": hand::rueckmeldung(&ergebnis, &vorne, elemente.as_deref(), !bild.is_empty()),
             "gedrueckt": sperre(&self.gedrueckt).take(),

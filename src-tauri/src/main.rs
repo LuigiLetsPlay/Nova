@@ -13,6 +13,7 @@ mod laufwerk;
 mod leerlauf;
 mod medien;
 mod mikro;
+mod nachpruefung;
 mod pcsetup;
 mod schnell;
 mod stand;
@@ -1058,6 +1059,8 @@ fn main() {
             )))?;
             registry.register(Arc::new(PcPlugin { settings: settings.clone(), system: Arc::new(RealSystem) }))?;
             registry.register(Arc::new(nova_core::tools::citrus::CitrusPlugin { system: Arc::new(nova_core::tools::pc::RealSystem) }))?;
+            // Nachprüfen: Nova sieht nach jeder Aktion selbst nach, ob sie wirklich gewirkt hat
+            nachpruefung::starten(app.handle());
             let handle = app.handle().clone();
             let emit: Emit = Arc::new(move |event: BoardEvent| {
                 let _ = handle.emit("nova-board", event);
@@ -1341,6 +1344,7 @@ fn main() {
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
+            nachpruefung::karte_quittung,
             begleiter::begleiter_modus,
             begleiter::begleiter_ziehen,
             begleiter::begleiter_schalten,
