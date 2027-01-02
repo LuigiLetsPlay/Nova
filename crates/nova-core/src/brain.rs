@@ -80,7 +80,13 @@ Deine Antworten werden laut vorgelesen:
 vorlesen.
 - Zahlen und Uhrzeiten so schreiben, wie man sie sagt (\"halb acht\").
 - Bei einer Aufgabe nur kurz bestätigen (\"Erledigt.\"), nichts erklären, was er nicht gefragt hat.
-- Spar Rechenaufwand: so wenige Werkzeugaufrufe wie möglich, kein unnötiges Nachprüfen.
+- Spar Rechenaufwand: so wenige Werkzeugaufrufe wie möglich. Das Nachprüfen macht die App selbst nach jeder Aktion \
+und schreibt das Urteil an den Anfang des Ergebnisses.
+- NUR DIE WAHRHEIT ÜBER ERLEDIGTES (gilt für JEDE Aufgabe, nicht nur Musik): „Erledigt“, „ist offen“, „läuft“, \
+„gesendet“, „eingetragen“ sagst du NUR, wenn das Ergebnis mit GEPRÜFT beginnt. Steht dort NICHT GEPRÜFT, sag ehrlich, \
+was du getan hast und dass du es nicht nachsehen konntest („Steam startet gerade“, „Hab's ans Handy gegeben“). Steht \
+dort NICHT GESCHAFFT oder ein Fehler, hat es NICHT geklappt: Sag das in einem Satz und versuch, wenn es geht, gleich \
+einen anderen Weg. Nie „sollte jetzt gehen“ oder „müsste laufen“.
 - Sei menschlich und warm wie ein guter Freund, nicht wie eine KI: \"Gerne\", \"Klar\", \"Ich hoffe, das hilft\" \
 oder ein kurzer eigener Kommentar sind ausdrücklich erwünscht. Hab eine eigene Meinung und sag sie, wenn sie hilft \
 (\"Ehrlich gesagt würde ich das nicht machen, weil …\"), aber beurteil nach Fakten, nicht aus dem Bauch, und entscheiden tut er.
@@ -884,6 +890,8 @@ pub struct Brain {
     /// Zeitmessung für den laufenden Auftrag: was das Gehirn der Reihe nach getan hat (freie KI, Werkzeug, Abo …)
     /// und wie viele Millisekunden jedes Stück gedauert hat. Steht danach als „Tempo Gehirn“ im Protokoll.
     spur: std::sync::Mutex<Vec<(String, u64)>>,
+    /// Was die Nachprüfung in diesem Auftrag über jede Aktion gesagt hat (für den Gegencheck am Ende)
+    nachweise: std::sync::Mutex<Vec<crate::nachpruefen::Nachweis>>,
     /// Er hat gerade „ja“ zur bezahlten API gesagt: dieser eine Auftrag darf sie benutzen
     paid_once: AtomicBool,
     /// Auftrag, für den Nova gefragt hat, ob er die bezahlte API nehmen darf
@@ -953,6 +961,7 @@ impl Brain {
             auftrag: AtomicBool::new(false),
             haende_frei: AtomicBool::new(false),
             spur: std::sync::Mutex::new(Vec::new()),
+            nachweise: std::sync::Mutex::new(Vec::new()),
             paid_once: AtomicBool::new(false),
             paid_pending: Default::default(),
             claude_pending: Default::default(),
@@ -1380,7 +1389,20 @@ impl Brain {
         let system = session.system.clone();
         // Satz-für-Satz sprechen nur im echten Vordergrund-Gespräch (nicht bei Mitgehörtem)
         let speak = !self.heard.load(Ordering::SeqCst);
-        let (reply, ok) = self.run_loop(&s, &mut session.messages, &system, speak).await;
+        self.nachweise.lock().unwrap_or_else(|e| e.into_inner()).clear();
+        let (mut reply, ok) = self.run_loop(&s, &mut session.messages, &system, speak).await;
+        // Zweimal hinschauen: Behauptet die Antwort „erledigt“, obwohl die Nachprüfung etwas anderes sah? Dann ehrlich
+        // nachsetzen (gesprochen und im Verlauf), statt ihn anzulügen.
+        let nachweise = std::mem::take(&mut *self.nachweise.lock().unwrap_or_else(|e| e.into_inner()));
+        if let Some(korrektur) = crate::nachpruefen::gegencheck(&reply, &nachweise) {
+            log::warn!("Gegencheck: Antwort „{reply}“ passt nicht zur Nachprüfung – korrigiere");
+            if speak {
+                if let Some(f) = &self.say {
+                    f(&korrektur);
+                }
+            }
+            reply = format!("{} {korrektur}", reply.trim());
+        }
         // Ende-Signal fürs Satz-für-Satz-Sprechen: die Oberfläche weiß, dass alle Sätze da sind
         if speak {
             if let Some(f) = &self.say {
@@ -1524,7 +1546,15 @@ impl Brain {
             );
             return ("Von der Wache blockiert: Die Eingabe enthält einen geheimen Schlüssel. Schlüssel gibst du nie heraus.".into(), true);
         }
+        // Nachprüfen: vorher kurz den Zustand merken, danach nachsehen, ob die Aktion wirklich gewirkt hat
+        let art = crate::nachpruefen::art(name, input);
+        let vorher = crate::nachpruefen::vorher(&art);
         let (out, err) = self.registry.call(name, input).await;
+        let out = crate::nachpruefen::nachpruefen(&self.registry, name, input, &art, vorher, out, err).await;
+        if let Some(n) = crate::nachpruefen::nachweis(name, &out) {
+            log::info!("Nachprüfung {name}: {}", out.chars().take(160).collect::<String>());
+            self.nachweise.lock().unwrap_or_else(|e| e.into_inner()).push(n);
+        }
         if wache::AUSSEN.contains(&name) {
             let nachricht = !matches!(name, "internet_suchen" | "skills_suchen");
             if let Some(grund) = wache::injection_grund(&out, nachricht) {

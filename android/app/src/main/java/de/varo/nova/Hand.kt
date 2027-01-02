@@ -161,11 +161,36 @@ class Hand : AccessibilityService() {
         val n = find(target) ?: return "Kein Element „$target“ gefunden. Lies den Bildschirm neu."
         val what = describe(n)
         if (looksLikeSend(what) && !sendOk) return Sendeschutz.REFUSED
+        val vorher = bildschirmStand()
         var c: AccessibilityNodeInfo? = n
         while (c != null && !c.isClickable) c = c.parent
-        if (c != null && c.performAction(AccessibilityNodeInfo.ACTION_CLICK)) return "Angetippt: ${label(n).ifEmpty { what }.take(60)}"
+        if (c != null && c.performAction(AccessibilityNodeInfo.ACTION_CLICK)) return nachgesehen(vorher, "Angetippt: ${label(n).ifEmpty { what }.take(60)}")
         val r = Rect().also { n.getBoundsInScreen(it) }
-        return if (tapAt(r.centerX().toFloat(), r.centerY().toFloat())) "Angetippt (per Geste): ${label(n).take(60)}" else "Antippen ging nicht."
+        return if (tapAt(r.centerX().toFloat(), r.centerY().toFloat())) nachgesehen(vorher, "Angetippt (per Geste): ${label(n).take(60)}") else "NICHT GESCHAFFT: Antippen ging nicht."
+    }
+
+    /** Kurzer Fingerabdruck des Bildschirms (App + sichtbare Beschriftungen und Zustände), um „hat sich was getan?“ zu prüfen. */
+    private fun bildschirmStand(): Int {
+        val r = root() ?: return 0
+        val sb = StringBuilder(r.packageName?.toString().orEmpty())
+        var n = 0
+        fun walk(x: AccessibilityNodeInfo?, depth: Int) {
+            if (x == null || n > 300 || depth > 40 || !x.isVisibleToUser) return
+            n++
+            sb.append('|').append(label(x)).append(x.isChecked).append(x.isSelected).append(x.isFocused)
+            for (i in 0 until x.childCount) walk(x.getChild(i), depth + 1)
+        }
+        walk(r, 0)
+        return sb.toString().hashCode()
+    }
+
+    /** Nachprüfen: Hat sich der Bildschirm nach dem Antippen verändert? Nur dann ist es bestätigt. */
+    private suspend fun nachgesehen(vorher: Int, was: String): String {
+        for (i in 0 until 6) {
+            delay(150)
+            if (bildschirmStand() != vorher) return "GEPRÜFT: $was – der Bildschirm hat sich danach verändert."
+        }
+        return "NICHT GEPRÜFT: $was – aber am Bildschirm hat sich nichts verändert. Lies ihn neu, bevor du „erledigt“ sagst."
     }
 
     suspend fun longPress(target: String): String {
@@ -185,7 +210,13 @@ class Hand : AccessibilityService() {
         field.performAction(AccessibilityNodeInfo.ACTION_FOCUS)
         field.performAction(AccessibilityNodeInfo.ACTION_CLICK)
         val args = Bundle().apply { putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, text) }
-        return if (field.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, args)) "Eingetippt." else "Das Feld nimmt keinen Text an."
+        if (!field.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, args)) return "NICHT GESCHAFFT: Das Feld nimmt keinen Text an."
+        // Nachprüfen: Steht der Text jetzt wirklich im Feld?
+        field.refresh()
+        val drin = field.text?.toString().orEmpty()
+        val stueck = text.trim().take(20)
+        return if (stueck.isEmpty() || drin.contains(stueck, ignoreCase = true)) "GEPRÜFT: Eingetippt – der Text steht im Feld."
+        else "NICHT GESCHAFFT: Eingetippt, aber im Feld steht danach „${drin.take(40)}“ statt des Textes."
     }
 
     private fun firstEditable(n: AccessibilityNodeInfo?): AccessibilityNodeInfo? {

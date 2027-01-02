@@ -80,6 +80,38 @@ pub fn oeffnen(apps: &std::collections::BTreeMap<String, String>, wunsch: &str) 
     Ok(p.name)
 }
 
+/// Öffnen und nachsehen: Ist das Fenster wirklich da? (Name, Satz für ihn, geprüft)
+/// Nicht gesehen heißt ehrlich „startet gerade“. Dann schaut Nova im Hintergrund noch 25 Sekunden weiter und sagt von
+/// selbst Bescheid, falls es doch nicht aufgeht.
+pub fn oeffnen_geprueft(apps: &std::collections::BTreeMap<String, String>, wunsch: &str) -> Result<(String, String, bool), String> {
+    use nova_core::nachpruefen::{augen, warte_auf_programm};
+    let Some(a) = augen() else {
+        let n = oeffnen(apps, wunsch)?;
+        return Ok((n.clone(), format!("{n} wird gestartet."), false));
+    };
+    let vorher = a.fenster().unwrap_or_default();
+    let n = oeffnen(apps, wunsch)?;
+    let suche = if n.chars().count() >= 3 { n.clone() } else { wunsch.to_string() };
+    if let Some(f) = warte_auf_programm(a.as_ref(), &suche, &vorher, 3000).or_else(|| {
+        // Startmenü-Name und Wunsch können verschieden sein („Rechner“ ↔ „Calculator“): den Wunsch auch probieren
+        a.fenster().and_then(|l| l.into_iter().find(|f| nova_core::nachpruefen::fenster_passt(f, wunsch)))
+    }) {
+        protokoll("werkzeug", &format!("Nachgeprüft: {n} ist offen (Fenster „{}“)", f.titel.chars().take(60).collect::<String>()));
+        return Ok((n.clone(), format!("{n} ist offen."), true));
+    }
+    let (name, w) = (n.clone(), wunsch.to_string());
+    std::thread::spawn(move || {
+        if warte_auf_programm(a.as_ref(), &name, &vorher, 25_000).is_some()
+            || a.fenster().is_some_and(|l| l.iter().any(|f| nova_core::nachpruefen::fenster_passt(f, &w)))
+        {
+            protokoll("werkzeug", &format!("Nachgeprüft: {name} ist jetzt offen (hat etwas gedauert)"));
+        } else {
+            crate::nachpruefung::nachmelden(&format!("{name} ist leider nicht aufgegangen – ich sehe kein Fenster davon."));
+        }
+    });
+    Ok((n.clone(), format!("{n} startet gerade, das Fenster ist aber noch nicht zu sehen."), false))
+}
+
 #[derive(Serialize)]
 pub struct OeffnenAntwort {
     ok: bool,
@@ -88,19 +120,21 @@ pub struct OeffnenAntwort {
     /// Ein kurzer, wahrer Satz, den Nova so sagen kann (nur bei Musik gesetzt)
     #[serde(skip_serializing_if = "String::is_empty")]
     sagen: String,
+    /// Nova hat nachgesehen: Das Fenster ist wirklich da
+    geprueft: bool,
 }
 
 #[tauri::command]
 pub async fn programm_oeffnen(state: State<'_, AppState>, name: String) -> Result<OeffnenAntwort, String> {
     let apps = state.settings().apps;
     let wunsch = name.clone();
-    let r = tokio::task::spawn_blocking(move || oeffnen(&apps, &wunsch)).await.map_err(|e| e.to_string())?;
+    let r = tokio::task::spawn_blocking(move || oeffnen_geprueft(&apps, &wunsch)).await.map_err(|e| e.to_string())?;
     Ok(match r {
-        Ok(n) => {
-            protokoll("werkzeug", &format!("Geöffnet: {n} (ohne KI)"));
-            OeffnenAntwort { ok: true, text: format!("{n} ist offen."), name: n, sagen: String::new() }
+        Ok((n, text, geprueft)) => {
+            protokoll("werkzeug", &format!("Geöffnet: {n} (ohne KI, {})", if geprueft { "nachgeprüft" } else { "noch nicht zu sehen" }));
+            OeffnenAntwort { ok: true, text, name: n, sagen: String::new(), geprueft }
         }
-        Err(e) => OeffnenAntwort { ok: false, name, text: e, sagen: String::new() },
+        Err(e) => OeffnenAntwort { ok: false, name, text: e, sagen: String::new(), geprueft: false },
     })
 }
 
@@ -130,8 +164,14 @@ impl Plugin for SchnellPlugin {
             return Err(ToolError::new(format!("Unbekannt: {tool}")));
         }
         let apps = self.settings.read().unwrap_or_else(|e| e.into_inner()).apps.clone();
-        oeffnen(&apps, arg_str(args, "name").unwrap_or(""))
-            .map(|n| format!("{n} ist offen."))
+        oeffnen_geprueft(&apps, arg_str(args, "name").unwrap_or(""))
+            .map(|(_, text, geprueft)| {
+                if geprueft {
+                    format!("GEPRÜFT: {text} (Fenster nachgesehen)")
+                } else {
+                    format!("NICHT GEPRÜFT: {text} Sag ihm ehrlich, dass es gerade startet – nicht, dass es offen ist.")
+                }
+            })
             .map_err(ToolError::new)
     }
 }
@@ -339,7 +379,7 @@ pub fn desktop_plugin(data_dir: &std::path::Path) -> std::sync::Arc<nova_core::t
 #[tauri::command]
 pub async fn musik_direkt(suche: String) -> Result<OeffnenAntwort, String> {
     let Some(p) = DESKTOP.get().cloned() else {
-        return Ok(OeffnenAntwort { ok: false, name: suche, text: "Bedienung noch nicht bereit.".into(), sagen: String::new() });
+        return Ok(OeffnenAntwort { ok: false, name: suche, text: "Bedienung noch nicht bereit.".into(), sagen: String::new(), geprueft: false });
     };
     let s = suche.clone();
     let ab = std::time::Instant::now();
@@ -347,9 +387,9 @@ pub async fn musik_direkt(suche: String) -> Result<OeffnenAntwort, String> {
     Ok(match r {
         Ok(b) => {
             protokoll(if b.ok { "werkzeug" } else { "blockiert" }, &format!("Spotify „{suche}“ nach {:.1} s: {}", ab.elapsed().as_secs_f32(), b.sagen));
-            OeffnenAntwort { ok: b.ok, name: suche, text: b.text, sagen: b.sagen }
+            OeffnenAntwort { ok: b.ok, name: suche, text: b.text, sagen: b.sagen, geprueft: b.geprueft }
         }
-        Err(e) => OeffnenAntwort { ok: false, name: suche, text: e.to_string(), sagen: String::new() },
+        Err(e) => OeffnenAntwort { ok: false, name: suche, text: e.to_string(), sagen: String::new(), geprueft: false },
     })
 }
 

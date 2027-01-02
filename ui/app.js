@@ -759,7 +759,8 @@ async function einzelAuftrag(teil) {
   const name = a[1].replace(/\s+(app|programm)$/i, (x) => (/app/i.test(x) ? " app" : "")).trim();
   if (name.length < 2 || name.split(/\s+/).length > 4 || /^(das|die|den|es|mal|bitte|musik|licht|update|fenster|ein lied|einen song|was|etwas)$/i.test(name)) return null;
   const r = await invoke("programm_oeffnen", { name }).catch(() => null);
-  return r && r.ok ? `${r.name} ist offen` : null;
+  // Nur sagen, was Nova nachgesehen hat („Steam ist offen“ oder ehrlich „Steam startet gerade …“)
+  return r && r.ok ? (r.text || `${r.name} startet`).replace(/[.!]\s*$/, "") : null;
 }
 // undefined = kein Mehrfach-Auftrag; String = fertig; null = Teil erledigt, Rest an die KI (localIntent.hint)
 async function mehrereAuftraege(t) {
@@ -981,7 +982,7 @@ async function localIntent(text, owner = true) {
         statusEl.textContent = "Nova startet " + name + " …"; setState("thinking");
         const r = await invoke("programm_oeffnen", { name }).catch((e) => ({ ok: false, text: String(e) }));
         if (r && r.ok) {
-          if (!m[2]) return `${r.name} ist offen.`;
+          if (!m[2]) return r.text || `${r.name} startet.`;
           localIntent.hint = "app:" + r.name;
           return null;
         }
@@ -1625,8 +1626,25 @@ function refreshLiveCards() {
   }
 }
 
-listen("nova-board", (e) => {
+// Nachprüfen: Nova sagt „da ist die Karte“ erst, wenn die Oberfläche bestätigt, dass sie wirklich zu sehen ist.
+function karteSichtbar(ev) {
+  if (ev.type === "boerse" || ev.type === "welt" || ev.type === "flugzeuge" || (ev.type === "wetter" && !RX_WX_REGION.test(`${ev.text} ${ev.title}`))) return ckEl.classList.contains("open");
+  if (ev.type === "gehirn") return !!document.querySelector(".brain-open");
+  if (["notiz", "liste", "kalender", "gedaechtnis", "ort", "hinweis", "link"].includes(ev.type)) return !!cardsEl.querySelector(`[data-id="${CSS.escape(ev.id)}"]`);
+  return true; // Bühne, Karte, Ordner …: ohne Fehler aufgerufen
+}
+function karteQuittieren(id, fehler) { invoke("karte_quittung", { id, fehler: fehler || null }).catch(() => {}); }
+setTimeout(() => karteQuittieren(""), 0); // „Oberfläche ist da“: ab jetzt wartet Nova auf Quittungen
+listen("nova-board", async (e) => {
   const ev = e.payload;
+  try { await boardEreignis(ev); }
+  catch (err) { karteQuittieren(ev.action === "show" ? ev.id : "weg:" + (ev.id || ""), String(err).slice(0, 200)); return; }
+  // Einen Bildaufbau abwarten, dann nachsehen
+  await new Promise((r) => requestAnimationFrame(() => setTimeout(r, 30)));
+  if (ev.action === "show") karteQuittieren(ev.id, karteSichtbar(ev) ? null : "die Ansicht ist nicht aufgegangen");
+  else karteQuittieren("weg:" + (ev.id || ""));
+});
+async function boardEreignis(ev) {
   if (ev.action === "show") {
     // Börse und Welt-Netz öffnen das große Vollbild-Cockpit statt einer kleinen Karte
     if (ev.type === "boerse") openCockpit("markt", ev.text || "");
@@ -1646,14 +1664,14 @@ listen("nova-board", (e) => {
       else openCockpit("welt", "ort:" + (ev.place || ev.title));
     }
     else if (ev.type === "gehirn") openBrain();
-    else showCard(ev);
+    else await showCard(ev);
   } else if (ev.action === "remove") {
     if (ev.id === "boerse" || ev.id === "welt" || ev.id === "wetter") closeCockpit();
     else if (ev.id === "gehirn") closeBrain();
     else if (/^(buehne|bühne|laufwerke|wetterkarte|diagramm|flug)/.test(ev.id)) closeStage();
     else removeCard(ev.id);
   } else if (ev.action === "clear") { closeCockpit(); closeBrain(); closeStage(); clearBoard(); }
-});
+}
 
 // ---------------------------------------------------------------------------
 // „Zeig mir dein Gehirn“: 3D-Neon-Netz von Novas Modulen (Welt-Netz, Märkte, was er über dich/andere
@@ -3796,8 +3814,8 @@ $("#composer").addEventListener("submit", (e) => {
 // Erinnerungen & eigene Gedanken -> Hinweis-Karte + Stimme
 // ---------------------------------------------------------------------------
 const noticeQueue = [];
-const NOTICE_SPRECHEN = new Set(["termin", "geburtstag", "sicherheit", "trinken", "handy", "chat", "auftrag"]);
-const NOTICE_TITLE = { auftrag: "Im Hintergrund erledigt", chat: "Twitch-Chat", gelernt: "Gelernt", termin: "Erinnerung", geburtstag: "Geburtstag", trinken: "Trinken", gedanke: "Idee", handy: "Handy", sicherheit: "Sicherheit", leistung: "Leistung", leise: "Info" };
+const NOTICE_SPRECHEN = new Set(["termin", "geburtstag", "sicherheit", "trinken", "handy", "chat", "auftrag", "nachpruefung"]);
+const NOTICE_TITLE = { nachpruefung: "Nachgeprüft", auftrag: "Im Hintergrund erledigt", chat: "Twitch-Chat", gelernt: "Gelernt", termin: "Erinnerung", geburtstag: "Geburtstag", trinken: "Trinken", gedanke: "Idee", handy: "Handy", sicherheit: "Sicherheit", leistung: "Leistung", leise: "Info" };
 listen("nova-notice", (e) => { noticeQueue.push(e.payload); drainNotices(); });
 async function drainNotices() {
   if (drainNotices.running) return;
