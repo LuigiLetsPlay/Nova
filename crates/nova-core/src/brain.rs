@@ -1551,7 +1551,7 @@ impl Brain {
         let vorher = crate::nachpruefen::vorher(&art);
         let (out, err) = self.registry.call(name, input).await;
         let out = crate::nachpruefen::nachpruefen(&self.registry, name, input, &art, vorher, out, err).await;
-        if let Some(n) = crate::nachpruefen::nachweis(name, &out) {
+        if let Some(n) = crate::nachpruefen::nachweis(name, &out).filter(|_| art != crate::nachpruefen::Art::Lesen) {
             log::info!("Nachprüfung {name}: {}", out.chars().take(160).collect::<String>());
             self.nachweise.lock().unwrap_or_else(|e| e.into_inner()).push(n);
         }
