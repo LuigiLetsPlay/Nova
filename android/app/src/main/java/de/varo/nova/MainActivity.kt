@@ -32,6 +32,18 @@ class MainActivity : Activity() {
     private lateinit var permInfo: TextView
     private lateinit var pairInfo: TextView
     private lateinit var startBtn: Button
+    private lateinit var startStatus: TextView
+    private lateinit var start: android.view.View
+    private lateinit var einstellungen: android.view.View
+    private var inEinstellungen = false
+
+    private fun zeigeStart() { inEinstellungen = false; window.statusBarColor = Color.rgb(10, 18, 32); setContentView(start) }
+    private fun zeigeEinstellungen() { inEinstellungen = true; setContentView(einstellungen) }
+
+    @Deprecated("Android-Zurück: aus den Einstellungen zurück zu den Augen")
+    override fun onBackPressed() {
+        if (inEinstellungen) zeigeStart() else @Suppress("DEPRECATION") super.onBackPressed()
+    }
     private var voice: Voice? = null
     @Volatile private var enrolling = false
 
@@ -129,19 +141,22 @@ class MainActivity : Activity() {
             orientation = LinearLayout.VERTICAL
             setPadding(dp(16f), dp(24f), dp(16f), dp(40f))
         }
-        val kopf = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            gravity = android.view.Gravity.CENTER_HORIZONTAL
-            background = glas("blau", 30f)
-            setPadding(dp(20f), dp(22f), dp(20f), dp(20f))
+        // Einstellungen: oben Zurück + Titel, dann Nova an/aus, dann die Glaskarten
+        val leiste = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = android.view.Gravity.CENTER_VERTICAL
+            setPadding(0, 0, 0, dp(6f))
         }
-        kopf.addView(EyesView(this).apply { layoutParams = LinearLayout.LayoutParams(dp(92f), dp(92f)) })
-        kopf.addView(text("Nova", 30f, bold = true).apply { gravity = android.view.Gravity.CENTER })
-        status = text("", 14f, cText2).apply { gravity = android.view.Gravity.CENTER }
-        kopf.addView(status)
+        leiste.addView(text("‹", 30f, cText).apply {
+            setPadding(dp(6f), 0, dp(14f), dp(4f))
+            setOnClickListener { zeigeStart() }
+        })
+        leiste.addView(text("Einstellungen", 24f, cText, true))
+        col.addView(leiste)
+        status = text("", 14f, cText2).apply { setPadding(dp(6f), 0, dp(6f), 0) }
+        col.addView(status)
         startBtn = button("Nova starten", primary = true) { toggleNova() }
-        kopf.addView(startBtn)
-        col.addView(kopf)
+        col.addView(startBtn)
 
         // Einstellungen als aufklappbare Gruppen: nur die Überschriften sind sichtbar, Tippen klappt auf
         var box: LinearLayout = col
@@ -342,7 +357,30 @@ class MainActivity : Activity() {
 
         col.addView(text("Tipp: Halte das Symbol gedrückt, um hierher zu kommen. Ziehen verschiebt es in eine andere Ecke.", 13f, cText3).apply { setPadding(dp(6f), dp(20f), dp(6f), 0) })
         window.statusBarColor = Color.rgb(10, 18, 32)
-        setContentView(ScrollView(this).apply { background = hintergrund(); isVerticalScrollBarEnabled = false; addView(col) })
+        einstellungen = ScrollView(this).apply { background = hintergrund(); isVerticalScrollBarEnabled = false; addView(col) }
+
+        // Startseite: nur die Augen. Tippen = Nova an/aus, oben rechts ein kleines Zahnrad für die Einstellungen.
+        val augen = EyesView(this).apply {
+            scheibe = false
+            isClickable = true
+            setOnClickListener { toggleNova() }
+            contentDescription = "Nova an oder aus"
+        }
+        startStatus = text("", 14f, cText3).apply { gravity = android.view.Gravity.CENTER; alpha = 0.85f }
+        val zahnrad = text("⚙", 20f, cText2).apply {
+            gravity = android.view.Gravity.CENTER
+            background = glas("karte", 999f)
+            contentDescription = "Einstellungen"
+            setOnClickListener { zeigeEinstellungen() }
+        }
+        start = android.widget.FrameLayout(this).apply {
+            background = hintergrund()
+            addView(augen, android.widget.FrameLayout.LayoutParams(dp(260f), dp(260f), android.view.Gravity.CENTER))
+            addView(startStatus, android.widget.FrameLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT,
+                android.view.Gravity.CENTER).apply { topMargin = dp(150f); leftMargin = dp(32f); rightMargin = dp(32f) })
+            addView(zahnrad, android.widget.FrameLayout.LayoutParams(dp(46f), dp(46f), android.view.Gravity.TOP or android.view.Gravity.END).apply { topMargin = dp(18f); rightMargin = dp(18f) })
+        }
+        zeigeStart()
     }
 
     override fun onDestroy() {
@@ -369,6 +407,7 @@ class MainActivity : Activity() {
     @SuppressLint("SetTextI18n")
     private fun refresh() {
         status.text = if (NovaService.running) NovaService.status else "Nova schläft"
+        startStatus.text = if (NovaService.running) NovaService.status else "Nova schläft – tipp auf die Augen"
         startBtn.text = if (NovaService.running) "Nova beenden" else "Nova starten"
         val missing = mutableListOf<String>()
         if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) missing += "Mikrofon"

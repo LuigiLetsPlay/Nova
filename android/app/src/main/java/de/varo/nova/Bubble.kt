@@ -48,6 +48,8 @@ class EyesView(context: Context) : View(context) {
     private val bands = FloatArray(4)
     private val phase = floatArrayOf(0.3f, 1.9f, 4.1f, 2.7f)
     private var animating = false
+    /** false = nur die Augen, ohne dunkle Scheibe dahinter (Startseite der App) */
+    var scheibe = true
 
     private val bg = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.argb(235, 2, 3, 5) }
     private val eye = Paint(Paint.ANTI_ALIAS_FLAG)
@@ -95,7 +97,7 @@ class EyesView(context: Context) : View(context) {
         val t = System.currentTimeMillis() / 1000f
         val w = width.toFloat(); val h = height.toFloat()
         val cx = w / 2; val cy = h / 2; val r = minOf(w, h) / 2
-        c.drawCircle(cx, cy, r * 0.8f, bg)
+        if (scheibe) c.drawCircle(cx, cy, r * 0.8f, bg)
 
         val active = mood == Mood.LISTENING || mood == Mood.SPEAKING || hearing
         val target = when (mood) {
