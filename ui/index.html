@@ -169,6 +169,8 @@
         <label>Unified Key (freellmapi-…) <small>FreeLLMAPI → Schlüssel → „Einheitlicher API-Schlüssel“</small> <input name="freellm_key" type="password" autocomplete="off"></label>
         <div id="frei-status" class="security-status"><small>Prüfe FreeLLMAPI …</small></div>
         <div class="row"><button type="button" class="ghost" id="btn-freellm-start">FreeLLMAPI jetzt starten</button></div>
+        <label>Google AI Studio <small>(nötig für schnelle Antworten am PC und auf der Brille: das Live-Gespräch und der schnelle Weg der Brille laufen direkt über diesen Schlüssel. Ein Google-Schlüssel nur in FreeLLMAPI reicht dafür nicht. Kostenlos: aistudio.google.com → Get API key)</small>
+          <input name="frei_google_key" type="password" autocomplete="off"></label>
         <details class="optional">
           <summary>Erweitert <small>(musst du nicht ausfüllen)</small></summary>
           <label>Modus
@@ -181,8 +183,7 @@
           <label>Adresse <input name="freellm_url" placeholder="http://127.0.0.1:31415"></label>
           <label>FreeLLMAPI starten mit <small>nur falls Nova die App nicht selbst findet: Pfad zur .exe oder Verknüpfung</small>
             <input name="freellm_start" placeholder="leer lassen = Nova sucht die FreeLLMAPI-App selbst" autocomplete="off"></label>
-          <p class="hint">Nur fürs Handy, wenn der PC aus ist (dann läuft FreeLLMAPI nicht). Einer reicht, alle leer ist auch okay.</p>
-          <label>Google AI Studio <input name="frei_google_key" type="password" autocomplete="off"></label>
+          <p class="hint">Nur fürs Handy, wenn der PC aus ist (dann läuft FreeLLMAPI nicht). Leer lassen ist okay.</p>
           <label>Groq <small>(auch für schnellere Spracherkennung)</small> <input name="frei_groq_key" type="password" autocomplete="off"></label>
           <label>OpenRouter <input name="frei_openrouter_key" type="password" autocomplete="off"></label>
         </details>

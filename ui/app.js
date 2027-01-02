@@ -4034,8 +4034,8 @@ function fillSettings(s) {
 const SCHLUESSEL_INFO = {
   freellm_key: ["FreeLLMAPI", "alle freien KIs", true],
   anthropic_api_key: ["Claude API", "bezahlt – nur nach deinem Ja"],
-  frei_google_key: ["Google", "Handy ohne PC"],
-  frei_groq_key: ["Groq", "Handy ohne PC + Spracherkennung"],
+  frei_google_key: ["Google AI Studio", "schnelle Antworten am PC und auf der Brille", true],
+  frei_groq_key: ["Groq", "Handy ohne PC + schnellere Spracherkennung"],
   frei_openrouter_key: ["OpenRouter", "Handy ohne PC"],
   aisstream_key: ["aisstream", "Schiffe auf der Karte"],
   google_maps_key: ["Google Maps", "3D-Karte + Street View in Nova"],
