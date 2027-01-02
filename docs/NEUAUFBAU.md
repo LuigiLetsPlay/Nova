@@ -204,3 +204,11 @@ zum Thema (z. B. bei Finanzen: fehlt etwas, sieht etwas komisch aus).
   Monate kam und jetzt fehlt, ungewöhnlich hoch gegenüber den Vormonaten, Datum in der Zukunft, größere Beträge unter
   „Sonstiges“, Lohn fehlt). Steht unter „Auffällig“ in `finanzen`/`finanz_buchungen`; beim Öffnen des Cockpits sagt
   Nova den wichtigsten Punkt (`finanz_hinweise`).
+
+## 0.67.14 (PC): Spiele ohne Knöpfe (Minecraft)
+
+Sein Beispiel (2.1.2027): Minecraft-Serverliste, „BLOCKIFY“ steht ganz oben, Nova sagt „ich find Blockify dort
+nicht“. Spiele melden über Windows keine Knöpfe; `pc_element`/`pc_folge` fanden den Namen nicht, und das Modell gab
+auf, statt ins Bild zu schauen. Jetzt sagt das Ergebnis ausdrücklich, dass es trotzdem im Bild sein kann und mit
+`pc_klick`/`pc_doppelklick` angeklickt werden soll (`BILD_STATT_LISTE`), und die Live-Anweisung sagt: In Spielen nur
+mit dem Bild arbeiten, nie „nicht gefunden“ sagen, solange es im Bild steht. Enthält 0.67.13 (Glas-Look, db4ego).

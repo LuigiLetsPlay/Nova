@@ -23,6 +23,13 @@ use std::time::{Duration, Instant};
 use tauri::State;
 
 /// Nova hat vor und nach dem Zeichnen ein Foto verglichen: An der Stelle hat sich nichts geändert.
+/// Wenn ein Name nicht in der Knopf-Liste steht: Spiele (Minecraft …) und manche Programme melden gar keine Knöpfe,
+/// das Gesuchte ist trotzdem im Bild. Früher sagte Nova dann „ich find Blockify nicht“, obwohl es ganz oben stand.
+const BILD_STATT_LISTE: &str = "Das heißt NICHT, dass es fehlt: Spiele wie Minecraft und viele Programme melden ihre Knöpfe gar nicht. \
+    Schau jetzt GENAU ins neue Bild (auch ganz oben und am Rand). Siehst du es dort, klick es mit pc_klick an (Einträge in Listen wie einer \
+    Serverliste: pc_doppelklick, oder anklicken und dann den Knopf darunter, z. B. „Join Server“). Sag nur, dass es nicht da ist, wenn es \
+    auch im Bild wirklich nicht zu sehen ist. Steht es in der Liste unten unter anderem Namen, nimm diesen.";
+
 /// So lange bleibt ein ausdrücklich gewählter Bildschirm (z. B. sein Zweitbildschirm) gewählt, nachdem zuletzt dort gearbeitet wurde.
 const BILDSCHIRM_MERKEN: Duration = Duration::from_secs(90);
 const LEERES_BLATT: &str = "Die Maus ist die Striche gefahren, aber auf dem Bildschirm hat sich dort NICHTS verändert – es ist nichts gezeichnet.     Sag ihm das ehrlich und behaupte nicht, es sei etwas zu sehen. Mögliche Gründe: Die Stelle liegt nicht in der Zeichenfläche,     es ist kein Stift oder Pinsel gewählt, oder das Malprogramm ist nicht vorne. Schau mit pc_schauen genau hin und versuch es anders.";
@@ -626,7 +633,7 @@ impl Hand {
                                 if e == GESTOPPT {
                                     e
                                 } else {
-                                    format!("„{element}“ gibt es im vorderen Fenster nicht (oder noch nicht). Such es in der Liste der Bedienelemente unten und mach von dort weiter.")
+                                    format!("„{element}“ meldet das vordere Fenster nicht als Knopf (oder noch nicht). {BILD_STATT_LISTE}")
                                 }
                             }),
                             150,
@@ -653,7 +660,7 @@ impl Hand {
                     Ok(t) => t,
                     Err(e) if e == GESTOPPT => return Err(e),
                     // Nicht gefunden ist kein Abbruch: Das Modell bekommt gleich die frische Liste und das Bild dazu
-                    Err(e) => format!("NICHT GEMACHT – am PC ist dadurch nichts passiert: {e} Nimm einen Namen oder eine Nummer aus der Liste der Bedienelemente unten, oder klick mit pc_klick auf die Stelle im Bild."),
+                    Err(e) => format!("NICHT GEMACHT – am PC ist dadurch nichts passiert: {e} {BILD_STATT_LISTE}"),
                 };
                 std::thread::sleep(Duration::from_millis(110));
                 r
